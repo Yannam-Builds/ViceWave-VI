@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title ViceWave Radio Setup
+title ViceWave Setup
 set "NODE=%~dp0node.exe"
 if exist "%NODE%" goto run
 where node.exe >nul 2>nul

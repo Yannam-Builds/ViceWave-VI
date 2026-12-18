@@ -33,7 +33,7 @@ ViceWave puts your own music on a real radio station in GTA VI. Play Spotify or 
 
 Get `ViceWave-1.0.zip` from [ViceWave v1.0](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.0). `SHA256SUMS.txt` covers it.
 
-1. Close the game. Extract the whole zip and open **ViceWave Radio Setup.exe**. It runs the setup in a terminal with its own copy of Node.js, so nothing else needs installing.
+1. Close the game. Extract the whole zip and double-click **Install ViceWave.bat**. It runs the setup in a terminal with the copy of Node.js in the zip, so nothing else needs installing. If Windows shows a SmartScreen warning, press More info, then Run anyway.
 2. Paste your game folder and your build folder (VODKA or another Kerosene build). Setup finds `game_scarlett_master.exe`, `ViceHook.dll` and `Kerosene.asi` on its own.
 3. If an older Spotify Radio or ViceWave station add-on is installed, setup lists it and asks to move it to a backup folder. Nothing is deleted.
 4. Confirm. Setup copies `SpotifyRadio.asi` into `mods` and puts the ViceWave icon on the WKTT slot of the radio wheel. The original icon file is kept as a backup.

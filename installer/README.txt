@@ -6,7 +6,7 @@ Your music on the Vice Spotify station in GTA VI.
 Install
 -------
 1. Close the game. Extract this whole folder.
-2. Open "ViceWave Radio Setup.exe" (or Install-SpotifyRadio.bat). It uses the Node.js copy in this folder.
+2. Double-click "Install ViceWave.bat". It uses the Node.js copy in this folder.
 3. Paste the game folder and your build folder (VODKA or another Kerosene build).
 4. If an older Spotify Radio or ViceWave station add-on is found, setup asks to move it to a backup folder.
 5. Confirm. Then in the game open Kerosene > Addons > ViceWave, switch on Enabled, and tune a radio to Vice Spotify.
