@@ -34,7 +34,8 @@ std::wstring targetApp = L"spotify.exe";   // empty: any app playing on a separa
 std::thread worker;
 std::atomic<bool> stopping{false};
 std::atomic<Status> playback{Status::Idle};
-std::atomic<float> inPeak{0}, outPeak{0};   // loudest sample since the last level() read, 0..1
+std::atomic<float> inPeak{0}, outPeak{0};
+std::atomic<float> recent{0};   // the latest captured block's peak, for the visualizer   // loudest sample since the last level() read, 0..1
 
 struct Route {
     DWORD pid = 0;
@@ -214,6 +215,7 @@ public:
                     if (b > peakOut) peakOut = b;
                 }
             }
+            if (available) recent = peakIn;
             if (peakIn > inPeak.load()) inPeak = peakIn;
             if (peakOut > outPeak.load()) outPeak = peakOut;
             peakIn = peakOut = 0;
@@ -344,5 +346,7 @@ void set(Mix mix, const wchar_t* app) {
 Status status() { return playback.load(); }
 
 Level level() { return {inPeak.exchange(0), outPeak.exchange(0)}; }
+
+float loudness() { return playback.load() == Status::Playing ? recent.load() : 0.f; }
 
 } // namespace spatial

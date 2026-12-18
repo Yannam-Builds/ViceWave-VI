@@ -1,8 +1,8 @@
 101 RCDATA "ViceWaveLogo.png"
 
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,0,1,0
+PRODUCTVERSION 1,0,1,0
 FILEFLAGSMASK 0x3F
 FILEFLAGS 0x0
 FILEOS 0x40004
@@ -15,12 +15,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Yannam-Builds"
             VALUE "FileDescription", "ViceWave radio station add-on for Kerosene"
-            VALUE "FileVersion", "1.0.0"
+            VALUE "FileVersion", "1.0.1-rc1"
             VALUE "InternalName", "SpotifyRadio"
             VALUE "LegalCopyright", "Copyright (c) 2026 Pranav Yannam. GPL-3.0-or-later."
             VALUE "OriginalFilename", "SpotifyRadio.asi"
             VALUE "ProductName", "ViceWave"
-            VALUE "ProductVersion", "1.0.0"
+            VALUE "ProductVersion", "1.0.1-rc1"
             VALUE "Comments", "https://github.com/Yannam-Builds/spotify-radio-kerosene"
         END
     END

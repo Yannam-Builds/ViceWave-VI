@@ -22,6 +22,7 @@
 #include "wktt_station.h"
 #include "native_listening.h"
 #include "spatial.h"
+#include "vicefx.h"
 #include <algorithm>
 
 namespace {
@@ -31,6 +32,7 @@ constexpr int kOnDemandIndex = 140;  // the radio menu's ON DEMAND tab is statio
 const char* const kModes[5]     = {"Radio OFF", "ON DEMAND", "Any Vehicle", "Button Only", "Vice Spotify"};
 const char* const kSources[3]   = {"Any App", "Spotify (desktop)", "Spotifast"};
 const char* const kCards[3]     = {"Off", "When Track Changes (5 sec)", "Always"};
+const char* const kStyles[2]    = {"Classic", "Animated"};
 
 // The pad, through ViceHook's getPadState (newer than ViceHook 0.3.2, so looked up at run time).
 struct Pad { unsigned short buttons; unsigned char lt, rt; short lx, ly, rx, ry; };
@@ -57,6 +59,10 @@ double g_clock = 0;
 double g_showUntil = 0;
 int g_lastStatus = media::NOT_RUNNING;
 double g_previewUntil = 0;
+int  g_style = 1;          // 0 classic (ViceHook overlay), 1 animated (ViceFX)
+bool g_viz = false;        // visualizer bars on the animated card
+bool g_fxFailed = false;   // ViceFX couldn't start: the classic card stands in
+vicefx::State g_fxLast;
 media::State g_st{};
 char g_lastTrack[192] = "";
 
@@ -285,7 +291,10 @@ int artTexture(const char* path) {
 }
 
 // The player card. Laid out in reference pixels at 1080p and scaled to the window and the Size setting.
+bool animatedCard() { return g_style == 1 && !g_fxFailed && vicefx::running(); }
+
 void drawCard() {
+    if (animatedCard()) return;
     const bool preview = g_clock < g_previewUntil;
     if (!preview) {
         if (!g_enabled || g_card == 0 || !mediaHere()) return;
@@ -368,6 +377,57 @@ void drawCard() {
     if (frac > 0) roundPx(bx0, by, (bx1 - bx0) * frac, 4 * s, 2 * s, col(0xFFFFFF));
 }
 
+// ---- the animated card ----------------------------------------------------------------------------------------------
+std::wstring wide(const char* utf8) {
+    if (!utf8 || !*utf8) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
+    std::wstring out(n > 0 ? n - 1 : 0, L'\0');
+    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, utf8, -1, out.data(), n);
+    return out;
+}
+
+// Show Card decides when it's on screen, as for the classic card. Always: the full card for 5 s after a change,
+// while paused, or with a radio wheel open on Vice Spotify, and the pill the rest of the time.
+void pushCard() {
+    if (g_style != 1 || g_fxFailed) { if (vicefx::running()) { vicefx::State off; vicefx::update(off); } return; }
+    if (!vicefx::running()) {
+        static bool tried = false;
+        if (tried) { g_fxFailed = true; logInfo("vicewave: animated card unavailable, using the classic card"); return; }
+        tried = true;
+        if (!vicefx::start()) { g_fxFailed = true; logInfo("vicewave: animated card could not start, using the classic card"); return; }
+    }
+    const media::State& st = g_st;
+    const bool preview = g_clock < g_previewUntil;
+    const bool listening = g_enabled && mediaHere() && st.status != media::NOT_RUNNING;
+    const bool recent = g_clock < g_showUntil;
+    const bool wheel = g_nativeReady && native_listening::channel.load() == native_listening::Channel::Wktt &&
+                       GetTickCount64() - native_listening::uiAt.load() < 1500;
+    vicefx::State s;
+    s.show = preview || (listening && safeNow() && (g_card == 2 || (g_card == 1 && recent)));
+    s.expanded = preview || g_card == 1 || recent || wheel || st.status == media::PAUSED;
+    s.playing = st.status == media::PLAYING;
+    s.visualizer = g_viz && spatial::status() == spatial::Status::Playing;
+    s.level = s.visualizer ? spatial::loudness() : 0;
+    s.title = wide(st.title[0] ? st.title : (st.track[0] ? st.track : "Nothing playing"));
+    s.artist = wide(st.artist[0] ? st.artist : st.app);
+    s.art = wide(st.art);
+    s.fallbackArt = wide(media::icon(media::ICON_BRAND));
+    s.position = st.posMs >= 0 ? st.posMs / 1000.0 : -1;
+    s.duration = st.durMs > 0 ? st.durMs / 1000.0 : -1;
+    s.stamp = st.stamp;
+    s.cardX = static_cast<float>(g_cardX);
+    s.cardY = static_cast<float>(g_cardY);
+    s.size = static_cast<float>(g_size);
+    // Only when something changed: the card runs its own clock between updates.
+    const auto& l = g_fxLast;
+    const bool same = s.show == l.show && s.expanded == l.expanded && s.playing == l.playing && s.visualizer == l.visualizer &&
+        !s.visualizer && s.title == l.title && s.artist == l.artist && s.art == l.art && s.duration == l.duration &&
+        s.cardX == l.cardX && s.cardY == l.cardY && s.size == l.size && std::abs(s.position - l.position) < 0.01;
+    if (same) return;
+    g_fxLast = s;
+    vicefx::update(s);
+}
+
 // ---- the pad ---------------------------------------------------------------------------------------------------------
 // In a radio wheel showing Vice Spotify, while it plays: B next track, X previous track, Y volume High / Medium / Low
 // (the Radio prop keeps its own volume prompt). The wheel counts as open while it keeps updating its labels.
@@ -389,6 +449,9 @@ void readButtons() {
     }
 }
 
+void rules();
+void pushCard();
+
 void KEROSENE_CALL onTick(void*, double dt) {
     g_clock += dt;
     if (g_clock - g_winCheck > 2.0) { g_winCheck = g_clock; readWindow(); }
@@ -398,7 +461,12 @@ void KEROSENE_CALL onTick(void*, double dt) {
     g_timer += dt;
     if (g_timer < 0.25) return;
     g_timer = 0;
+    rules();
+    pushCard();
+    for (const auto& line : vicefx::takeLog()) logInfo(line.c_str());
+}
 
+void rules() {
     const media::State st = media::get();
     g_st = st;
     if (st.status != g_lastStatus || strcmp(st.track, g_lastTrack) != 0) {
@@ -639,6 +707,8 @@ void KEROSENE_CALL onCardX(void*, int32_t v) { g_cardX = std::clamp(v, 0, 100); 
 void KEROSENE_CALL onCardY(void*, int32_t v) { g_cardY = std::clamp(v, 0, 100); preview(); }
 void KEROSENE_CALL onSize(void*, int32_t v)      { g_size = v < 50 ? 50 : (v > 200 ? 200 : v); preview(); }
 void KEROSENE_CALL onPreview(void*)              { preview(); }
+void KEROSENE_CALL onStyle(void*, int32_t v)     { g_style = v == 0 ? 0 : 1; preview(); }
+void KEROSENE_CALL onViz(void*, int32_t v)       { g_viz = v != 0; }
 
 void KEROSENE_CALL onVolume(void*, int32_t v) {
     if (g_volShown < 0) return;   // nothing read from the mixer yet: never push the row's default (100) onto the app
@@ -695,7 +765,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "local.pranav.spotify-radio");
     snprintf(out->name, sizeof out->name, "ViceWave");
-    snprintf(out->version, sizeof out->version, "1.0.0");
+    snprintf(out->version, sizeof out->version, "1.0.1-rc1");
     return KEROSENE_OK;
 }
 
@@ -734,6 +804,8 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     api->item_set_saved(c, api->add_int(c, page, "Radio Prop Range", "How far the Radio prop carries, in metres.", 35, 5, 100, 5, "%d m", onRange, nullptr), 1);
 
     api->add_header(c, page, "Player Card");
+    api->item_set_saved(c, api->add_list(c, page, "Card Style", "Animated: the card shrinks into a pill and slides, fades and morphs smoothly (drawn on the GPU in its own small window). Classic: the original card drawn by ViceHook.", kStyles, 2, 1, onStyle, nullptr), 1);
+    api->item_set_saved(c, api->add_toggle(c, page, "Visualizer", "Animated card only: bars behind the card that move with the music's loudness.", 0, onViz, nullptr), 1);
     api->item_set_saved(c, api->add_list(c, page, "Show Card", "When the player card is on screen: always while listening, off, or for 5 seconds when the track changes.", kCards, 3, 1, onCard, nullptr), 1);
     api->item_set_saved(c, api->add_int(c, page, "Card X", "Horizontal position. 0% is left, 100% is right. Previews while you adjust.", 100, 0, 100, 1, "%d%%", onCardX, nullptr), 1);
     api->item_set_saved(c, api->add_int(c, page, "Card Y", "Vertical position. 0% is top, 100% is bottom. Previews while you adjust.", 0, 0, 100, 1, "%d%%", onCardY, nullptr), 1);
@@ -758,6 +830,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
 
 KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
     g_enabled = false;
+    vicefx::stop();
     g_station.restore();
     g_api = nullptr;
     spatial::stop();
