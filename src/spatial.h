@@ -13,7 +13,8 @@ struct Mix {
 
 void start();
 void stop();
-void set(Mix mix, bool spotifast);
+// app: "spotify.exe", "spotifast.exe", or empty for any app playing on a separate output.
+void set(Mix mix, const wchar_t* app);
 Status status();
 struct Level { float in, out; };
 Level level();   // peaks since the last call: captured from the app, sent to your speakers

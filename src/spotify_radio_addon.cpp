@@ -414,7 +414,7 @@ void KEROSENE_CALL onTick(void*, double dt) {
         g_api->item_set_int(g_api->context, g_volItem, st.volume);
     }
 
-    if (!safeNow()) { spatial::set({}, false); return; }
+    if (!safeNow()) { spatial::set({}, nullptr); return; }
     if (g_enabled && !g_stationReady && !g_stationReported) {
         const int tuned = AUDIO::GET_PLAYER_RADIO_STATION_INDEX();
         const auto result = g_station.prepare(tuned);
@@ -465,7 +465,7 @@ void KEROSENE_CALL onTick(void*, double dt) {
     else if (r.off) snprintf(g_radio, sizeof g_radio, "Radio off (station %d)", r.index);
     else snprintf(g_radio, sizeof g_radio, "Station %d", r.index);
 
-    if (!g_enabled) { g_wanted = false; g_played = false; g_warned = false; spatial::set({}, false); return; }
+    if (!g_enabled) { g_wanted = false; g_played = false; g_warned = false; spatial::set({}, nullptr); return; }
 
     if (r.inCar && g_stationReady && AUDIO::IS_RADIO_RETUNING()) return;
 
@@ -537,8 +537,11 @@ void KEROSENE_CALL onTick(void*, double dt) {
     const bool carSelected = (r.spotify && r.powered) || (g_mode == 0 && r.off) || (g_mode == 1 && r.onDemand) || g_mode == 2;
     g_listening = listening::choose(r.inCar, carSelected, headgear, g_speakerNearby);
     const bool want = g_listening != listening::Source::None;
-    const bool spotifast = strcmp(st.app, "Spotifast") == 0;
-    const bool capture = want && (spotifast || strcmp(st.app, "Spotify") == 0);
+    // Spotify and Spotifast are captured by name; any other player (a browser, VLC...) is found as
+    // whatever app plays on an output other than the default one.
+    const wchar_t* target = strcmp(st.app, "Spotifast") == 0 ? L"spotifast.exe" :
+                            strcmp(st.app, "Spotify") == 0 ? L"spotify.exe" : L"";
+    const bool capture = want && st.status != media::NOT_RUNNING;
     spatial::Mix mix{};
     if (capture && g_listening == listening::Source::Speaker) {
         const auto cam = CAM::GET_GAMEPLAY_CAM_ROT(2);
@@ -552,7 +555,7 @@ void KEROSENE_CALL onTick(void*, double dt) {
         const float v = kLevels[g_level] / 100.f;
         mix = {spatial::Mode::Cabin, v, v};
     }
-    spatial::set(mix, spotifast);
+    spatial::set(mix, target);
 
     // While listening: a line when what plays changes, or when it plays but nothing reaches the speakers.
     if (want && g_clock - g_levelLog >= 3.0) {
@@ -592,7 +595,7 @@ void KEROSENE_CALL onTick(void*, double dt) {
     if (want) {
         if (!g_played) {
             if (st.status == media::NOT_RUNNING) {
-                if (!g_warned) { g_warned = true; toast("ViceWave: open Spotify, Spotifast or a video and I'll play it."); }
+                if (!g_warned) { g_warned = true; toast("ViceWave: open Spotify, a video or any music app and I'll play it."); }
             } else {
                 g_played = true;
                 g_ride = true;
@@ -609,7 +612,7 @@ void KEROSENE_CALL onTick(void*, double dt) {
 }
 
 void resetRide() {
-    spatial::set({}, false);
+    spatial::set({}, nullptr);
     g_wanted = false; g_played = false; g_warned = false; g_ride = false;
     g_listening = listening::Source::None;
     g_showUntil = 0;
@@ -663,7 +666,7 @@ void KEROSENE_CALL txtRoute(void*, char* out, uint32_t cap) {
     const char* text = "Idle";
     switch (spatial::status()) {
         case spatial::Status::Idle: break;
-        case spatial::Status::NeedsRoute: text = "Waiting for Spotify or Spotifast on a separate Windows output"; break;
+        case spatial::Status::NeedsRoute: text = "Waiting for your music app on a separate Windows output"; break;
         case spatial::Status::WaitingForAudio: text = "Waiting for audio samples"; break;
         case spatial::Status::Playing: text = "Routed audio playing"; break;
         case spatial::Status::Unavailable: text = "Windows audio capture or playback failed"; break;
@@ -749,7 +752,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     api->add_info(c, page, "Playing", "What is being controlled, and its state.", txtStatus, nullptr);
     api->add_info(c, page, "Title", "The current track or video.", txtTrack, nullptr);
     api->add_info(c, page, "Radio", "What the game reports for the car radio.", txtRadio, nullptr);
-    api->add_info(c, page, "Audio Route", "Routed playback uses a separate silent Windows output for Spotify or Spotifast.", txtRoute, nullptr);
+    api->add_info(c, page, "Audio Route", "Send your music app (Spotify, Spotifast, a browser, VLC...) to a separate Windows output you don't listen to, and ViceWave plays it in the game.", txtRoute, nullptr);
     return KEROSENE_OK;
 }
 

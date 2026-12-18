@@ -13,7 +13,7 @@ Install
 
 Audio routing
 -------------
-In Windows Volume mixer, send Spotify or Spotifast to an output you aren't listening to and keep it unmuted.
+In Windows Volume mixer, send your music app (Spotify, Spotifast, a browser, VLC...) to an output you aren't listening to and keep it unmuted.
 Leave the game on your normal output. Kerosene > ViceWave > Now > Audio Route shows "Routed audio playing".
 Without this, playback control still works and the music plays through Windows as usual.
 

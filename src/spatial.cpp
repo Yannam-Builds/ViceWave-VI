@@ -30,7 +30,7 @@ constexpr UINT32 maxFrames = 4096;
 
 std::mutex requestLock;
 Mix requested;
-bool useSpotifast = false;
+std::wstring targetApp = L"spotify.exe";   // empty: any app playing on a separate output
 std::thread worker;
 std::atomic<bool> stopping{false};
 std::atomic<Status> playback{Status::Idle};
@@ -66,7 +66,10 @@ std::wstring deviceId(IMMDevice& device) {
     return result;
 }
 
-Route findRoute(IMMDeviceEnumerator& devices, const wchar_t* app, const std::wstring& sink) {
+// The app to capture: one named process (Spotify, Spotifast) or, with app empty, any app playing on an
+// output other than the default one. In "any" mode Windows system sounds and the game itself are skipped,
+// and the app already being captured is kept while it still plays there.
+Route findRoute(IMMDeviceEnumerator& devices, const std::wstring& app, const std::wstring& sink, const Route& current) {
     ComPtr<IMMDevice> output;
     ComPtr<IMMDeviceCollection> collection;
     if (FAILED(devices.GetDefaultAudioEndpoint(eRender, eConsole, &output)) ||
@@ -75,6 +78,9 @@ Route findRoute(IMMDeviceEnumerator& devices, const wchar_t* app, const std::wst
 
     Route route;
     route.output = deviceId(*output.Get());
+    const bool any = app.empty();
+    const DWORD self = GetCurrentProcessId();
+    Route keep;
     UINT count = 0;
     if (FAILED(collection->GetCount(&count))) return {};
     for (UINT i = 0; i < count; ++i) {
@@ -97,14 +103,21 @@ Route findRoute(IMMDeviceEnumerator& devices, const wchar_t* app, const std::wst
                 FAILED(control->GetState(&state)) || state != AudioSessionStateActive ||
                 FAILED(control.As(&identity)) || FAILED(identity->GetProcessId(&pid)) || !pid)
                 continue;
+            if (any) {
+                if (pid == self || identity->IsSystemSoundsSession() == S_OK || id == route.output ||
+                    (!sink.empty() && id != sink)) continue;
+                if (pid == current.pid && id == current.sink) { keep = route; keep.pid = pid; keep.sink = id; }
+                if (!route.pid) { route.pid = pid; route.sink = id; }
+                continue;
+            }
             const auto exe = pathForProcess(pid);
-            if (_wcsicmp(exe.c_str(), app) != 0) continue;
+            if (_wcsicmp(exe.c_str(), app.c_str()) != 0) continue;
             if ((!sink.empty() && id != sink) || id == route.output || (route.pid && (route.pid != pid || route.sink != id))) return {};
             route.pid = pid;
             route.sink = id;
         }
     }
-    return route;
+    return keep.pid ? keep : route;
 }
 
 class Activation final : public Microsoft::WRL::RuntimeClass<
@@ -260,14 +273,14 @@ void run() {
             std::unique_ptr<Stream> stream;
             Route route;
             ULONGLONG recheck = 0;
-            bool previousApp = false;
+            std::wstring previousApp = L"spotify.exe";
             while (!stopping) {
                 Mix mix;
-                bool app;
+                std::wstring app;
                 {
                     const std::lock_guard<std::mutex> guard(requestLock);
                     mix = requested;
-                    app = useSpotifast;
+                    app = targetApp;
                 }
                 if (mix.mode == Mode::Silent || app != previousApp) {
                     stream.reset();
@@ -277,7 +290,7 @@ void run() {
                 previousApp = app;
                 if (mix.mode == Mode::Silent) { Sleep(25); continue; }
                 if (GetTickCount64() >= recheck) {
-                    const auto found = findRoute(*devices.Get(), app ? L"spotifast.exe" : L"spotify.exe", sink);
+                    const auto found = findRoute(*devices.Get(), app, sink, route);
                     if (!found.valid()) {
                         stream.reset();
                         playback = Status::NeedsRoute;
@@ -318,14 +331,14 @@ void start() {
 void stop() {
     stopping = true;
     if (worker.joinable()) worker.join();
-    set({}, false);
+    set({}, nullptr);
     playback = Status::Idle;
 }
 
-void set(Mix mix, bool spotifast) {
+void set(Mix mix, const wchar_t* app) {
     const std::lock_guard<std::mutex> guard(requestLock);
     requested = mix;
-    useSpotifast = spotifast;
+    targetApp = app ? app : L"";
 }
 
 Status status() { return playback.load(); }

@@ -25,7 +25,7 @@
   <a href="#credits">Credits</a>
 </p>
 
-ViceWave puts your own music on a real radio station in GTA VI. Play Spotify or Spotifast on your PC, tune to **Vice Spotify** in the radio wheel, and the song comes out of the car, your Clef headphones or a Radio you tuned on the street. Switch the radio off in the wheel and it pauses. Walk away from a car you left running and it gets quieter and duller until you're out of range.
+ViceWave puts your own music on a real radio station in GTA VI. Play Spotify, Spotifast, a YouTube tab or any music app on your PC, tune to **Vice Spotify** in the radio wheel, and the song comes out of the car, your Clef headphones or a Radio you tuned on the street. Switch the radio off in the wheel and it pauses. Walk away from a car you left running and it gets quieter and duller until you're out of range.
 
 > **Spotify Radio is now ViceWave.** This repository used to ship the Spotify Radio Kerosene add-on (v0.7). From 1.0 it carries the ViceWave name, and the separate ViceWave repository is folded in here. The add-on file is still `SpotifyRadio.asi`, and your saved Kerosene settings carry over.
 
@@ -78,7 +78,7 @@ Play / Pause, Next, Previous and the player's own Windows volume are also in the
 ViceWave plays the music through the game's side of your speakers. To hear it only from the radio, and not twice:
 
 1. Open Windows **Volume mixer**.
-2. Send **Spotify** or **Spotifast** to an output you're not listening to (a second device, a virtual cable, a muted monitor) and keep the app unmuted.
+2. Send your music app (Spotify, Spotifast, Chrome, Edge, Firefox, VLC...) to an output you're not listening to (a second device, a virtual cable, a muted monitor) and keep the app unmuted.
 3. Leave the game on your normal speakers or headphones.
 
 ViceWave finds that output, captures the app from it and plays it in the game. Check **Kerosene > ViceWave > Now > Audio Route** for *Routed audio playing*. If you skip this step, playback control still works and the music plays normally through Windows.
@@ -111,7 +111,7 @@ Everything lives in **Kerosene > Addons > ViceWave** and is saved by Kerosene.
 
 - Windows 10 or 11, x64.
 - GTA VI Xbox build 1.0.2.1 on a runner with ViceHook and [Kerosene](https://github.com/ACDevkit/Kerosene) (tested with 0.13.0-alpha).
-- Spotify desktop or Spotifast for routed audio. Any app in Windows' media controls for playback control.
+- Any app that shows in Windows' media controls: Spotify, Spotifast, a browser tab, VLC. It plays in the game once it sits on a separate output.
 
 Tested on VODKA 0.7.7 with VISE 0.7.0 and Kerosene 0.13.0-alpha. Other Kerosene builds should work but haven't been tried. ViceWave checks the game code it reads before using it, and turns a feature off rather than guessing when something doesn't match. If something misbehaves, run **Make ViceWave Log.bat** and attach the file it saves to an issue.
 

@@ -266,7 +266,7 @@ async function main() {
         ui.row('Open', 'Kerosene > Addons > ViceWave, switch on Enabled');
         ui.row('Tune', 'Any radio to Vice Spotify: car, Clef headphones or a Radio prop.');
         ui.section('Audio routing');
-        ui.note(ui.accent('FOR IN-GAME RADIO PLAYBACK, ROUTE SPOTIFY OR SPOTIFAST', 'gold'));
+        ui.note(ui.accent('FOR IN-GAME RADIO PLAYBACK, ROUTE YOUR MUSIC APP', 'gold'));
         ui.note(ui.accent('TO A SEPARATE, SILENT WINDOWS OUTPUT. KEEP THE APP UNMUTED.', 'gold'));
         ui.note('ON DEFAULT OUTPUT, MUSIC STILL PLAYS THROUGH WINDOWS.');
         ui.note('Look for Routed audio playing in Kerosene > ViceWave > Now > Audio Route.');
