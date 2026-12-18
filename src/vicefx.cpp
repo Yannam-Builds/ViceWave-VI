@@ -602,10 +602,13 @@ class Renderer {
         const float in = unit(entry.x), pill = unit(morph.x);
         if (in > .0001f && hasTrack) {
             const float w = mix(360, 250, pill), h = mix(112, 48, pill), r = mix(16, 24, pill);
-            const float x = margin, y = height - margin - h, base = y + h;
+            // The pill rests where the card was: centred on it, or on its left or right edge (bottom-aligned).
+            const float ax = st.shrink == 0 ? 0.f : st.shrink == 2 ? 1.f : .5f, ay = st.shrink == 1 ? .5f : 1.f;
+            const float x = margin + (360 - w) * ax, y = margin + (112 - h) * ay, base = y + h;
             const auto card = RectF(x, y, x + w, base);
             const float sc = mix(.92f, 1, in);
-            dc->SetTransform(Matrix3x2F::Scale(sc, sc, Point2F(x, base)) * Matrix3x2F::Translation(-6 * (1 - in), 15 * (1 - in)));
+            const float drift = st.shrink == 2 ? 6.f : st.shrink == 1 ? 0.f : -6.f;
+            dc->SetTransform(Matrix3x2F::Scale(sc, sc, Point2F(x + w * ax, y + h * ay)) * Matrix3x2F::Translation(drift * (1 - in), 15 * (1 - in)));
             const bool fade = in < .999f;
             if (fade) dc->PushLayer(LayerParameters1(InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, Matrix3x2F::Identity(), in), wholeLayer.Get());
             for (int i = 10; i >= 0; --i) {

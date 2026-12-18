@@ -33,6 +33,7 @@ const char* const kModes[5]     = {"Radio OFF", "ON DEMAND", "Any Vehicle", "But
 const char* const kSources[3]   = {"Any App", "Spotify (desktop)", "Spotifast"};
 const char* const kCards[3]     = {"Off", "When Track Changes (5 sec)", "Always"};
 const char* const kStyles[2]    = {"Classic", "Animated"};
+const char* const kShrinks[3]   = {"Left", "Center", "Right"};
 
 // The pad, through ViceHook's getPadState (newer than ViceHook 0.3.2, so looked up at run time).
 struct Pad { unsigned short buttons; unsigned char lt, rt; short lx, ly, rx, ry; };
@@ -60,6 +61,7 @@ double g_showUntil = 0;
 int g_lastStatus = media::NOT_RUNNING;
 double g_previewUntil = 0;
 int  g_style = 1;          // 0 classic (ViceHook overlay), 1 animated (ViceFX)
+int g_shrink = 1;          // where the animated card shrinks to: 0 left, 1 centre, 2 right
 bool g_viz = false;        // visualizer bars on the animated card
 bool g_fxFailed = false;   // ViceFX couldn't start: the classic card stands in
 vicefx::State g_fxLast;
@@ -418,11 +420,12 @@ void pushCard() {
     s.cardX = static_cast<float>(g_cardX);
     s.cardY = static_cast<float>(g_cardY);
     s.size = static_cast<float>(g_size);
+    s.shrink = g_shrink;
     // Only when something changed: the card runs its own clock between updates.
     const auto& l = g_fxLast;
     const bool same = s.show == l.show && s.expanded == l.expanded && s.playing == l.playing && s.visualizer == l.visualizer &&
         !s.visualizer && s.title == l.title && s.artist == l.artist && s.art == l.art && s.duration == l.duration &&
-        s.cardX == l.cardX && s.cardY == l.cardY && s.size == l.size && std::abs(s.position - l.position) < 0.01;
+        s.cardX == l.cardX && s.cardY == l.cardY && s.size == l.size && s.shrink == l.shrink && std::abs(s.position - l.position) < 0.01;
     if (same) return;
     g_fxLast = s;
     vicefx::update(s);
@@ -709,6 +712,7 @@ void KEROSENE_CALL onSize(void*, int32_t v)      { g_size = v < 50 ? 50 : (v > 2
 void KEROSENE_CALL onPreview(void*)              { preview(); }
 void KEROSENE_CALL onStyle(void*, int32_t v)     { g_style = v == 0 ? 0 : 1; preview(); }
 void KEROSENE_CALL onViz(void*, int32_t v)       { g_viz = v != 0; }
+void KEROSENE_CALL onShrink(void*, int32_t v)    { g_shrink = std::clamp(v, 0, 2); }
 
 void KEROSENE_CALL onVolume(void*, int32_t v) {
     if (g_volShown < 0) return;   // nothing read from the mixer yet: never push the row's default (100) onto the app
@@ -805,6 +809,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
 
     api->add_header(c, page, "Player Card");
     api->item_set_saved(c, api->add_list(c, page, "Card Style", "Animated: the card shrinks into a pill and slides, fades and morphs smoothly (drawn on the GPU in its own small window). Classic: the original card drawn by ViceHook.", kStyles, 2, 1, onStyle, nullptr), 1);
+    api->item_set_saved(c, api->add_list(c, page, "Shrink To", "Animated card only: where the card shrinks into the pill. Center keeps it in place; Left or Right pulls it to that edge.", kShrinks, 3, 1, onShrink, nullptr), 1);
     api->item_set_saved(c, api->add_toggle(c, page, "Visualizer", "Animated card only: bars behind the card that move with the music's loudness.", 0, onViz, nullptr), 1);
     api->item_set_saved(c, api->add_list(c, page, "Show Card", "When the player card is on screen: always while listening, off, or for 5 seconds when the track changes.", kCards, 3, 1, onCard, nullptr), 1);
     api->item_set_saved(c, api->add_int(c, page, "Card X", "Horizontal position. 0% is left, 100% is right. Previews while you adjust.", 100, 0, 100, 1, "%d%%", onCardX, nullptr), 1);

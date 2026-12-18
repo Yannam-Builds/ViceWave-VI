@@ -21,6 +21,7 @@ struct State {
     unsigned long long stamp = 0;  // GetTickCount64() when position was read
     float cardX = 0, cardY = 100;  // percent of the free space in the game window, as the classic card
     float size = 100;              // percent
+    int shrink = 1;                // where the pill rests inside the card's space: 0 left, 1 centre, 2 right
 };
 
 bool start();        // starts the render thread; false if it couldn't (the add-on then uses the classic card)
