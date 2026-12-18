@@ -11,6 +11,38 @@ const competitors = ['SpotifyRadioAmbient.asi', 'SpotifyRadioVise.asi', 'zSpotif
 // Helpers an older Spotify Radio / ViceWave install keeps next to its adapter. Moved only with an adapter.
 const companions = ['SpotifyRadioMetadata.exe', 'SpotifySpatialAudio.exe', 'SpotifyRadio.ini'];
 const local = fileURLToPath(new URL('.', import.meta.url));
+const pathsFile = path.join(local, 'vicewave-paths.json');
+
+// The folders from the last successful setup, so the uninstaller and log maker can offer them.
+export function loadPaths(file = pathsFile) {
+    try {
+        const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return { game: String(saved.game || ''), build: String(saved.build || '') };
+    } catch { return { game: '', build: '' }; }
+}
+
+export function savePaths(game, build, file = pathsFile) {
+    try { fs.writeFileSync(file, JSON.stringify({ game, build }, null, 2)); } catch {}
+}
+
+// Asks for the game and build folders (Enter keeps the saved ones), finds the mods folder.
+export async function chooseFolders(ui, answer, saved = loadPaths()) {
+    const ask = async (label, fallback) => {
+        const value = (await answer(fallback ? label + ' [Enter: ' + fallback + ']' : label)).replace(/^"([^"]+)"$/, '$1');
+        return value || fallback;
+    };
+    const game = await ask('Game folder', saved.game);
+    const build = await ask('Build folder (VODKA, SHADDER, etc.)', saved.build);
+    const found = discover(game, build);
+    let mods = found.mods[0];
+    if (found.mods.length > 1) {
+        ui.section('Choose the mods folder');
+        found.mods.forEach((dir, index) => ui.row('[' + (index + 1) + ']', dir));
+        mods = found.mods[Number(await answer('Mods folder number, or Enter to cancel')) - 1];
+        if (!mods) return null;
+    }
+    return { game: found.game, mods, gameInput: game, buildInput: build };
+}
 
 function checkedDir(input) {
     const dir = path.resolve(input);
@@ -182,16 +214,10 @@ async function main() {
         ui.note('Close the game. Keep Kerosene and ViceHook installed.');
         ui.note('ViceRPF is not required.');
         ui.write('');
-        const game = await inputPath('Game folder');
-        const build = await inputPath('Build folder (VODKA, SHADDER, etc.)');
-        const found = discover(game, build);
-        let mods = found.mods[0];
-        if (found.mods.length > 1) {
-            ui.section('Choose the mods folder');
-            found.mods.forEach((dir, index) => ui.row('[' + (index + 1) + ']', dir));
-            mods = found.mods[Number(await answer('Mods folder number, or Enter to cancel')) - 1];
-            if (!mods) { ui.note('Cancelled. No files changed.'); return; }
-        }
+        const chosen = await chooseFolders(ui, answer);
+        if (!chosen) { ui.note('Cancelled. No files changed.'); return; }
+        const found = { game: chosen.game };
+        const mods = chosen.mods;
         checkMods(mods);
         const old = findOldAddons(mods);
         if (old.length) {
@@ -234,6 +260,7 @@ async function main() {
         }
         if (backup) ui.row('Old add-on', backup);
         if (icon) ui.row('Icon backup', icon.backup);
+        savePaths(chosen.gameInput, chosen.buildInput);
 
         ui.section('Ready to play');
         ui.row('Open', 'Kerosene > Addons > ViceWave, switch on Enabled');

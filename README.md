@@ -41,6 +41,13 @@ Get `ViceWave-1.0.zip` from [ViceWave v1.0](https://github.com/Yannam-Builds/spo
 
 ViceRPF isn't needed.
 
+## Uninstall and logs
+
+The zip has two more tools next to setup. Both remember the folders you gave setup, so you can press Enter through them.
+
+- **Uninstall ViceWave.bat** removes `SpotifyRadio.asi` and puts the original WKTT icon back from setup's backup.
+- **Make ViceWave Log.bat** saves a `ViceWave-log-<date>.txt` on your Desktop: the ViceWave lines from `ViceHook.log`, what's in your mods and plugins folders, the icon state, and whether Spotify or Spotifast is running. Attach it when you open an issue or ask for help.
+
 ## Where it plays
 
 | Where | How it starts | How it stops |
@@ -106,7 +113,7 @@ Everything lives in **Kerosene > Addons > ViceWave** and is saved by Kerosene.
 - GTA VI Xbox build 1.0.2.1 on a runner with ViceHook and [Kerosene](https://github.com/ACDevkit/Kerosene) (tested with 0.13.0-alpha).
 - Spotify desktop or Spotifast for routed audio. Any app in Windows' media controls for playback control.
 
-Tested on VODKA 0.7.7 with VISE 0.7.0 and Kerosene 0.13.0-alpha. Other Kerosene builds should work but haven't been tried. ViceWave checks the game code it reads before using it, and turns a feature off rather than guessing when something doesn't match. If something misbehaves, open an issue with the lines starting with `vicewave:` from `mods\ViceHook.log`.
+Tested on VODKA 0.7.7 with VISE 0.7.0 and Kerosene 0.13.0-alpha. Other Kerosene builds should work but haven't been tried. ViceWave checks the game code it reads before using it, and turns a feature off rather than guessing when something doesn't match. If something misbehaves, run **Make ViceWave Log.bat** and attach the file it saves to an issue.
 
 ## Build
 

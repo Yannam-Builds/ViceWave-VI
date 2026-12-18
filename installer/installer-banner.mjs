@@ -52,12 +52,12 @@ export function terminal(output = process.stdout, env = process.env) {
     };
 }
 
-export function printBanner(output = process.stdout, env = process.env) {
+export function printBanner(output = process.stdout, env = process.env, title = 'ViceWave Radio Setup') {
     const depth = colorDepth(output, env);
     const colors = depth >= 4;
     const ui = terminal(output, env);
     if (!output.isTTY) {
-        ui.write('ViceWave Radio Setup');
+        ui.write(title);
         return;
     }
     const pixels = fs.readFileSync(new URL('./assets/ViceWave.rgba', import.meta.url));
@@ -102,7 +102,6 @@ export function printBanner(output = process.stdout, env = process.env) {
         }
         output.write(line.trimEnd() + (currentInk ? reset : '') + '\n');
     }
-    const title = 'ViceWave Radio Setup';
     const titlePadding = ' '.repeat(Math.max(2, Math.floor(((output.columns ?? 80) - title.length) / 2)));
     output.write('\n' + titlePadding + ui.accent(title, 'pink') + '\n');
 }

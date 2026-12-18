@@ -17,6 +17,11 @@ In Windows Volume mixer, send Spotify or Spotifast to an output you aren't liste
 Leave the game on your normal output. Kerosene > ViceWave > Now > Audio Route shows "Routed audio playing".
 Without this, playback control still works and the music plays through Windows as usual.
 
+Uninstall and logs
+------------------
+Uninstall ViceWave.bat removes the add-on and restores the original WKTT icon.
+Make ViceWave Log.bat saves a log file on your Desktop to send when something doesn't work.
+
 Radio wheel on Vice Spotify
 ---------------------------
 B next track, X previous track, Y volume (car and headphones).

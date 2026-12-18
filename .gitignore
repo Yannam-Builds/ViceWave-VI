@@ -9,3 +9,4 @@
 *.res
 tests/*.exe
 
+installer/vicewave-paths.json

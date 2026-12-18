@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { inspect, installAddon, findOldAddons, backupOldAddons, restoreOldAddons } from '../installer/installer-menu.mjs';
+import { uninstallPlan, uninstall, buildReport, iconFiles } from '../installer/installer-tools.mjs';
 
 test('installs, updates, backs up the old add-on and refuses duplicate adapters', t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spotify-radio-test-'));
@@ -57,4 +58,34 @@ test('installs, updates, backs up the old add-on and refuses duplicate adapters'
     assert.equal(inspect(game, vice).mods, mods);
     restoreOldAddons(backup, mods);
     assert.equal(findOldAddons(mods).length, 4);
+});
+
+test('uninstall removes the add-on, restores the icon, and the log report lists the setup', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vicewave-tools-'));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    const mods = path.join(dir, 'runner', 'mods'), game = path.join(dir, 'game');
+    fs.mkdirSync(mods, {recursive: true});
+    const { archive, backup } = iconFiles(game);
+    fs.mkdirSync(path.dirname(archive), {recursive: true});
+    fs.writeFileSync(archive, 'patched');
+    fs.writeFileSync(backup, 'original');
+    fs.writeFileSync(path.join(mods, 'SpotifyRadio.asi'), 'addon');
+    fs.writeFileSync(path.join(mods, 'SpotifyRadio.asi.previous'), 'old');
+    fs.writeFileSync(path.join(mods, 'Kerosene.asi'), 'keep');
+    fs.writeFileSync(path.join(mods, 'ViceHook.log'), '[1] plugin SpotifyRadio.asi loaded\n[2] vicewave: car radio switched on\n[3] other line\n');
+
+    const report = buildReport(game, mods);
+    assert.match(report, /vicewave: car radio switched on/);
+    assert.match(report, /sha256 [0-9a-f]{64}/);
+    assert.match(report, /Icon backup: present/);
+
+    const plan = uninstallPlan(game, mods);
+    assert.equal(plan.files.length, 2);
+    assert.ok(plan.restoreIcon);
+    assert.equal(uninstall(plan), true);
+    assert.ok(!fs.existsSync(path.join(mods, 'SpotifyRadio.asi')));
+    assert.ok(fs.existsSync(path.join(mods, 'Kerosene.asi')));
+    assert.equal(fs.readFileSync(archive, 'utf8'), 'original');
+    assert.ok(!fs.existsSync(backup));
+    assert.match(buildReport(game, mods), /NOT INSTALLED/);
 });
