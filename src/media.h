@@ -31,7 +31,7 @@ void next();
 void prev();
 void setVolume(int pct);  // the app's volume in Windows' mixer, 0..100 (never the game's)
 State get();
-enum Icon { ICON_PLAY = 0, ICON_PAUSE = 1, ICON_PREV = 2, ICON_NEXT = 3 };
+enum Icon { ICON_PLAY = 0, ICON_PAUSE = 1, ICON_PREV = 2, ICON_NEXT = 3, ICON_BRAND = 4 };
 const char* icon(int i);  // a smooth PNG for the card ("" until the worker has made them)                // the last state the worker saw
 
 }  // namespace media

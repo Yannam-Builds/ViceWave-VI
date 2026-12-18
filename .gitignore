@@ -4,3 +4,8 @@
 *.lib
 *.pdb
 *.zip
+
+.rc5-backup/
+*.res
+tests/*.exe
+

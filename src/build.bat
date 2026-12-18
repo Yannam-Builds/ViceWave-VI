@@ -31,9 +31,10 @@ if defined VHLIBDIR goto have_lib
 lib /nologo /machine:x64 /def:"%VICEHOOK_SDK%\ViceHook.def" /out:ViceHook.lib >nul || goto fail
 set "VHLIBDIR=%CD%"
 :have_lib
-cl /nologo /std:c++17 /O2 /EHsc /MT /LD /utf-8 /D_CRT_SECURE_NO_WARNINGS /DWINRT_LEAN_AND_MEAN /I..\..\include /I"%VICEHOOK_SDK%\inc" spotify_radio_addon.cpp media.cpp /Fe:SpotifyRadio.asi /link /NOLOGO /LIBPATH:"%VHLIBDIR%" ViceHook.lib user32.lib windowsapp.lib ole32.lib windowscodecs.lib
+rc /nologo /fo voice_resources.res voice_resources.rc || goto fail
+cl /nologo /std:c++17 /O2 /EHsc /MT /LD /utf-8 /D_CRT_SECURE_NO_WARNINGS /DWINRT_LEAN_AND_MEAN /I..\..\include /I"%VICEHOOK_SDK%\inc" spotify_radio_addon.cpp media.cpp spatial.cpp voice_resources.res /Fe:SpotifyRadio.asi /link /NOLOGO /LIBPATH:"%VHLIBDIR%" ViceHook.lib user32.lib windowsapp.lib ole32.lib windowscodecs.lib mmdevapi.lib xaudio2.lib
 if errorlevel 1 goto fail
-del spotify_radio_addon.obj media.obj SpotifyRadio.exp SpotifyRadio.lib ViceHook.lib 2>nul
+del spotify_radio_addon.obj media.obj spatial.obj voice_resources.res SpotifyRadio.exp SpotifyRadio.lib ViceHook.lib 2>nul
 echo Built SpotifyRadio.asi
 goto done
 :fail

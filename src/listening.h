@@ -1,0 +1,48 @@
+#pragma once
+#include <cmath>
+
+namespace listening {
+
+enum class Source { None, Car, Headphones, Speaker };
+
+struct Point { float x, y, z; };
+
+inline bool withinRange(Point a, Point b, float radius) {
+    const float x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
+    return radius > 0 && x*x + y*y + z*z <= radius*radius;
+}
+
+inline Source choose(bool inCar, bool carSelected, bool headphones, bool withinSpeaker) {
+    if (inCar) return carSelected ? Source::Car : Source::None;
+    if (headphones) return Source::Headphones;
+    return withinSpeaker ? Source::Speaker : Source::None;
+}
+
+inline bool expandCard(bool paused, double now, double changedUntil) {
+    return paused || now < changedUntil;
+}
+
+// A radio prop heard from `listener`. Quieter and duller with distance, panned by where the
+// camera faces. heading is the camera's rotation.z in degrees (GTA: 0 = north, counter-clockwise).
+struct Emit { float left, right, cutoff; };
+
+inline Emit speaker(Point listener, Point source, float heading, float range, float volume) {
+    const float dx = source.x - listener.x, dy = source.y - listener.y, dz = source.z - listener.z;
+    const float d = std::sqrt(dx*dx + dy*dy + dz*dz);
+    if (range <= 0 || d >= range) return {0, 0, 900};
+    const float t = d / range;                       // 0 at the prop, 1 at the edge
+    const float closeness = 1.f - t;
+    const float gain = closeness * closeness * (volume < 0 ? 0 : volume > 1 ? 1 : volume);
+    const float cutoff = 18000.f * std::pow(900.f / 18000.f, t);  // 18 kHz beside it, 900 Hz at the edge
+    float pan = 0;
+    const float flat = std::sqrt(dx*dx + dy*dy);
+    if (flat > 1.5f) {
+        const float h = heading * 3.14159265f / 180.f;
+        pan = 0.7f * (dx * std::cos(h) + dy * std::sin(h)) / flat;  // dot with the camera's right
+    }
+    const float a = (pan + 1.f) * 0.78539816f;
+    const float l = 1.41421356f * std::cos(a), r = 1.41421356f * std::sin(a);
+    return {gain * (l > 1 ? 1 : l), gain * (r > 1 ? 1 : r), cutoff};
+}
+
+}

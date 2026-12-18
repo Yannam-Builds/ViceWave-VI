@@ -1,90 +1,125 @@
-# Spotify Radio
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/vicewave-hero-dark.svg">
+    <img src=".github/assets/vicewave-hero-light.svg" width="620" alt="ViceWave">
+  </picture>
+</p>
 
-A [Kerosene](https://github.com/ACDevkit/Kerosene) addon for GTA VI on larp and Vodka: your PC's music plays in your car.
+<p align="center">
+  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.0"><img src="https://img.shields.io/badge/download-v1.0-f2f4f6?style=for-the-badge" alt="Download ViceWave v1.0"></a>
+</p>
 
-![The player card in game](docs/screenshot.png)
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-3C8D72" alt="GPL-3.0 license"></a>
+  <a href="#download-and-install"><img src="https://img.shields.io/badge/Windows-x64-4d8edb" alt="Windows x64"></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/Kerosene-ViceHook-6c647a" alt="Kerosene on ViceHook"></a>
+</p>
 
-Switch the car radio off and whatever you play on Windows starts: Spotify, Spotifast, a YouTube tab, VLC, anything that shows in Windows' media controls. Tune to a station or get out and it pauses. Or start it with a button in any car.
+<p align="center">
+  <a href="#download-and-install">Install</a> ·
+  <a href="#where-it-plays">Where it plays</a> ·
+  <a href="#radio-wheel-controls">Controls</a> ·
+  <a href="#audio-routing">Audio routing</a> ·
+  <a href="#settings">Settings</a> ·
+  <a href="#build">Build</a> ·
+  <a href="#credits">Credits</a>
+</p>
 
-The addon needs no account or setup of its own: it controls the player you already have open, through Windows. It never touches the game's audio and doesn't connect to the internet.
+ViceWave puts your own music on a real radio station in GTA VI. Play Spotify or Spotifast on your PC, tune to **Vice Spotify** in the radio wheel, and the song comes out of the car, your Clef headphones or a Radio you tuned on the street. Switch the radio off in the wheel and it pauses. Walk away from a car you left running and it gets quieter and duller until you're out of range.
 
-## Features
+> **Spotify Radio is now ViceWave.** This repository used to ship the Spotify Radio Kerosene add-on (v0.7). From 1.0 it carries the ViceWave name, and the separate ViceWave repository is folded in here. The add-on file is still `SpotifyRadio.asi`, and your saved Kerosene settings carry over.
 
-- Plays when the car radio is off, pauses on a station or when you get out
-- Pad controls in any car: hold the right stick in, then d-pad **up** play / pause, **right** next, **left** previous. The game doesn't see the d-pad while you hold it, so no indicator, phone or menu opens.
-- A player card with the cover, title, artist and progress, over a blurred copy of the cover
-- Card position, size and visibility set from the menu, with a preview
-- The player's own volume from the menu
-- Other triggers if you prefer: the radio's ON DEMAND tab, any vehicle, or the button only
+## Download and install
 
-## Requirements
+Get `ViceWave-1.0.zip` from [ViceWave v1.0](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.0). `SHA256SUMS.txt` covers it.
 
-- GTA VI 1.0.2.1 on larp, or a larp fork Kerosene supports (Larp-Pre, Vodka...)
-- Kerosene 0.10.1-alpha or newer
-- Windows 10 or 11
+1. Close the game. Extract the whole zip and open **ViceWave Radio Setup.exe**. It runs the setup in a terminal with its own copy of Node.js, so nothing else needs installing.
+2. Paste your game folder and your build folder (VODKA or another Kerosene build). Setup finds `game_scarlett_master.exe`, `ViceHook.dll` and `Kerosene.asi` on its own.
+3. If an older Spotify Radio or ViceWave station add-on is installed, setup lists it and asks to move it to a backup folder. Nothing is deleted.
+4. Confirm. Setup copies `SpotifyRadio.asi` into `mods` and puts the ViceWave icon on the WKTT slot of the radio wheel. The original icon file is kept as a backup.
+5. Start the game, open **Kerosene > Addons > ViceWave**, switch on **Enabled**, and tune any radio to **Vice Spotify**.
 
-## Install
+ViceRPF isn't needed.
 
-1. Download the zip from [Releases](../../releases) and check its SHA-256 against `SHA256SUMS.txt`.
-2. Close the game.
-3. Copy `SpotifyRadio.asi` into the `mods` folder, next to `Kerosene.asi` (`larp\mods\` or `vodka\mods\`).
-4. Start the game, open Kerosene (F5 on larp, F4 on Vodka, or RB + d-pad left) and go to **Addons > Spotify Radio > Enabled**.
-5. Open your player, get in a car and switch the radio off, or hold the right stick in and press d-pad up.
+## Where it plays
 
-## Which player
+| Where | How it starts | How it stops |
+|---|---|---|
+| **Car radio** | Tune the car to Vice Spotify | Turn Off in the wheel, tune away, or get out with the engine off |
+| **Car left running** | Get out with the engine on and the radio on Vice Spotify | Engine off, radio off, or walk out of range |
+| **Clef Headphones** | Equip them from the Items wheel and tune to Vice Spotify | Turn Off in their wheel, or tune away |
+| **Radio prop** | Tune a Radio in the world to Vice Spotify | Its own Turn Off, tuning away, or walking out of range |
 
-| | Memory | Account | Setup |
-|---|---|---|---|
-| **[Spotifast](https://github.com/crmne/spotifast)** (recommended for most PCs) | about 100-250 MB | Premium needed to play | One-time: your own Spotify Client ID ([guide](https://spotifast.rocks)) |
-| **Spotify desktop app** (high-end PCs, or Spotify Free) | 600 MB to over 1 GB | Free or Premium | None |
+Outside a car the sound is placed in the world. It fades with distance, loses its highs as you walk off and pans left or right with the camera. A Radio prop follows its own Low, Medium and High volume prompt.
 
-Anything else in Windows' media controls works too: YouTube in a browser, VLC, Apple Music... Keep **Player** on *Any App* for those.
+Loading a save straight into a car tuned to WKTT is handled too: ViceWave switches that car's radio off for a moment, takes over the slot, and tunes it back to Vice Spotify.
+
+## Radio wheel controls
+
+With a radio wheel open on Vice Spotify while it plays:
+
+| Button | Action |
+|---|---|
+| **B** | Next track |
+| **X** | Previous track |
+| **Y** | Volume High, Medium, Low (car and headphones) |
+
+Play / Pause, Next, Previous and the player's own Windows volume are also in the Kerosene menu under **Controls**.
+
+## Audio routing
+
+ViceWave plays the music through the game's side of your speakers. To hear it only from the radio, and not twice:
+
+1. Open Windows **Volume mixer**.
+2. Send **Spotify** or **Spotifast** to an output you're not listening to (a second device, a virtual cable, a muted monitor) and keep the app unmuted.
+3. Leave the game on your normal speakers or headphones.
+
+ViceWave finds that output, captures the app from it and plays it in the game. Check **Kerosene > ViceWave > Now > Audio Route** for *Routed audio playing*. If you skip this step, playback control still works and the music plays normally through Windows.
 
 ## Settings
 
-**Car Radio**
+Everything lives in **Kerosene > Addons > ViceWave** and is saved by Kerosene.
 
 | Setting | What it does |
 |---|---|
-| Enabled | Off by default. Nothing is controlled until it's on. |
-| Play On | **Radio OFF** (default): plays when the radio is off. **ON DEMAND**: the same with the radio's ON DEMAND tab. **Any Vehicle**: every car. **Button Only**: only when you press play. |
-| Player | Any App, or only Spotify (desktop), or only Spotifast. |
-| Pad Buttons | Right Stick + D-pad (default), A / X while your music plays, or Off. |
-| Pause On Exit | Pauses when you get out or tune to a station. On by default. |
+| **Enabled** | Off by default. Nothing is touched until you switch it on. |
+| **Play On** | Vice Spotify (default), Radio OFF, ON DEMAND, Any Vehicle, or Button Only. |
+| **Player** | Any App, Spotify desktop only, or Spotifast only. |
+| **Pause On Exit** | Pause when you tune away, walk out of range, or leave a car with its engine off. On by default. |
+| **Radio Prop Range** | How far a Radio prop or a running car carries, 5 to 100 m. |
+| **Show Card** | Always, Off, or When Track Changes (5 sec). |
+| **Card X, Card Y, Card Size** | Where the player card sits and how big it is. Previews while you adjust. |
 
-**Player Card**: Show Card (Off / Auto / Always), Position, Move Right, Move Down, Size, Preview Card.
+## What changed from Spotify Radio 0.7
 
-**Controls**: Play / Pause, Next, Previous, Volume.
+- The WKTT slot becomes **Vice Spotify**, with the ViceWave icon and its own name in every radio wheel.
+- The radio wheel's Turn On and Turn Off now start and stop the music, read from the car's own receiver.
+- Clef Headphones and Radio props in the world work as listening devices, with distance fade, muffling and panning.
+- A car left running keeps playing outside until the engine goes off.
+- Music is routed into the game when the app sits on a separate output.
+- Radio wheel buttons B, X and Y replace the right stick and d-pad controls.
+- The installer finds your build, moves old station add-ons to a backup, and needs no Node.js install.
 
-## What it touches
+## Requirements
 
-- Windows' media controls (the ones your keyboard's media keys use), to play, pause and skip, and to read the title, cover and position.
-- The chosen app's volume in Windows' volume mixer, only when you change it.
-- `%TEMP%\SpotifyRadio`: covers and button images for the card, cleared each start.
+- Windows 10 or 11, x64.
+- GTA VI Xbox build 1.0.2.1 on a runner with ViceHook and [Kerosene](https://github.com/ACDevkit/Kerosene) (tested with 0.13.0-alpha).
+- Spotify desktop or Spotifast for routed audio. Any app in Windows' media controls for playback control.
 
-## Uninstall
+Tested on VODKA 0.7.7 with VISE 0.7.0 and Kerosene 0.13.0-alpha. Other Kerosene builds should work but haven't been tried. ViceWave checks the game code it reads before using it, and turns a feature off rather than guessing when something doesn't match. If something misbehaves, open an issue with the lines starting with `vicewave:` from `mods\ViceHook.log`.
 
-Delete `mods\SpotifyRadio.asi`. To forget its settings too, delete `mods\Kerosene\addons\local.pranav.spotify-radio`.
+## Build
 
-## Troubleshooting
+Run `src\build.bat` with the Visual Studio C++ tools installed. Set `VICEHOOK_SDK` to the ViceHook SDK folder and add Kerosene's `include` folder to the compiler path if they aren't next to the repository. Tests: `node --test tests/installer.test.mjs`, and compile `tests/listening.cpp` with any C++17 compiler.
 
-- **Not under Addons**: check `mods\ViceHook.log` for `plugin SpotifyRadio.asi loaded`.
-- **Nothing plays**: is Enabled on and the radio off? **Now > Playing** in the menu shows which app it found. "Nothing to control" means no app is in Windows' media controls yet; start a song once by hand.
-- **Pad buttons do nothing**: they need the ViceHook that ships with Kerosene 0.10.1. With an older one the log says "pad buttons are off"; the menu controls still work.
-- **No cover**: some apps and browser tabs don't give Windows a cover. The card stays dark for those.
+## Credits
 
-## Limits
+- **Alex Guale Muñoz** for [Spotify Radio](https://github.com/alexguale0508/LARP-SpotifyRadio), where the WKTT station takeover and the radio receiver findings this builds on come from.
+- **SardineCat** for the on-foot headgear and portable radio research in LARP-SpotifyRadio.
+- [Kerosene](https://github.com/ACDevkit/Kerosene) for the add-on menu, and ViceHook and [VISE](https://github.com/letilav0/VISE) for the runtime.
 
-- The ON DEMAND option looks for radio station 140, its number on game version 1.0.2.1. The default and the buttons don't depend on it.
-- The card is drawn over the game, not inside the radio screen.
-- ViceHook can't free images, so up to 64 tracks a session get their cover.
+Spotify is a trademark of Spotify AB. ViceWave isn't affiliated with or endorsed by Spotify or Rockstar Games, and the release contains no game files.
 
-## Building
+## License
 
-The source is in `src/`. Put the folder in Kerosene's repository as `examples\spotify-radio` and run `build.bat` (Visual Studio 2022 with the C++ workload). It builds against Kerosene's addon header and the ViceHook SDK in that repository.
-
-## Licence
-
-MIT, see [LICENSE](LICENSE).
-
-Spotify Radio is not made by or connected with Spotify, Rockstar Games or the Kerosene authors. "Spotify" is a trademark of Spotify AB, used here only to say which app the addon controls.
+[GPL-3.0-or-later](LICENSE).

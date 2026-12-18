@@ -1,9 +1,9 @@
-// Spotify Radio: a Kerosene addon that plays your PC's media in your cars.
+// ViceWave (formerly Spotify Radio): a Kerosene addon that plays your PC's media on the Vice Spotify station.
 //
 // It controls whatever plays on Windows through the system media controls: Spotify, Spotifast, a YouTube tab in
 // Chrome / Edge / Firefox, VLC, and any app that shows up in Windows' media flyout. The game itself is never
-// controlled. With the car radio off (or on its ON DEMAND tab, or in any car, as you choose) it plays; on a GTA
-// station, or out of the car, it pauses. Right stick held + d-pad up / right / left: play-pause, next, previous. A player
+// controlled through the Windows media session. It plays on the Vice Spotify station (WKTT's slot) or with another configured trigger. On a GTA
+// station, or out of the car with the engine off, it pauses. In a radio wheel on Vice Spotify: B next, X previous, Y volume. A player
 // card in Spotify's style (drawn through ViceHook's overlay) shows the cover, title, artist and progress.
 // No login, no web key, no helper program. This file is written from scratch.
 //
@@ -18,45 +18,47 @@
 #include "natives.h"  // ViceHook SDK (and main.h: drawing, getPadState, blockGameInput)
 
 #include "media.h"
+#include "listening.h"
+#include "wktt_station.h"
+#include "native_listening.h"
+#include "spatial.h"
+#include <algorithm>
 
 namespace {
 
 constexpr int kOnDemandIndex = 140;  // the radio menu's ON DEMAND tab is station 140 on 1.0.2.1
 
-const char* const kModes[4]     = {"Radio OFF", "ON DEMAND", "Any Vehicle", "Button Only"};
+const char* const kModes[5]     = {"Radio OFF", "ON DEMAND", "Any Vehicle", "Button Only", "Vice Spotify"};
 const char* const kSources[3]   = {"Any App", "Spotify (desktop)", "Spotifast"};
-const char* const kButtons[3]   = {"Off", "Right Stick + D-pad", "A Play-Pause, X Next"};
-const char* const kCards[3]     = {"Off", "Auto (few seconds)", "Always"};
-const char* const kPositions[6] = {"Top right", "Top left", "Top centre", "Bottom right", "Bottom left", "Bottom centre"};
+const char* const kCards[3]     = {"Off", "When Track Changes (5 sec)", "Always"};
 
 // The pad, through ViceHook's getPadState (newer than ViceHook 0.3.2, so looked up at run time).
 struct Pad { unsigned short buttons; unsigned char lt, rt; short lx, ly, rx, ry; };
 typedef BOOL (*GetPadFn)(Pad*);
 GetPadFn g_getPad = nullptr;
-constexpr unsigned short kA = 0x1000, kX = 0x4000, kRS = 0x0080;
-constexpr unsigned short kUp = 0x0001, kLeft = 0x0004, kRight = 0x0008;
+constexpr unsigned short kB = 0x2000, kX = 0x4000, kY = 0x8000;
 
 const KeroseneApiV1* g_api = nullptr;
 
 bool g_enabled   = false;
-int  g_mode      = 0;
+int  g_mode      = 4;
+wktt::Station g_station;
+bool g_stationReady = false, g_stationReported = false;
 int  g_source    = 0;
-int  g_buttons   = 1;
 bool g_pauseExit = true;
 
 // The card
-int  g_card   = 1;    // 0 off, 1 a few seconds after something changes, 2 always
-int  g_pos    = 0;    // kPositions
-int  g_nudgeX = 0;    // percent of the window, + is right
-int  g_nudgeY = 0;    // percent of the window, + is down
+int  g_card   = 1;    // 0 off, 1 briefly after a change, 2 always
+int g_cardX = 100;
+int g_cardY = 0;
 int  g_size   = 100;  // percent
 
 double g_clock = 0;
 double g_showUntil = 0;
+int g_lastStatus = media::NOT_RUNNING;
 double g_previewUntil = 0;
 media::State g_st{};
 char g_lastTrack[192] = "";
-int  g_lastStatus = -9;
 
 // Covers: ViceHook can't free a texture, so each file is loaded once and kept.
 struct ArtTex { char path[260]; int tex; };
@@ -68,10 +70,36 @@ float g_W = 2560, g_H = 1440;
 double g_winCheck = -10;
 
 double g_timer = 0;
+spatial::Status g_loggedRoute = spatial::Status::Idle;
 bool   g_wanted = false;     // the rules said "play" at the last check
 bool   g_played = false;     // the play request for this ride has been sent
 bool   g_warned = false;     // "start a player" shown for this ride
 bool   g_inCar  = false;
+bool g_nativeReady = false;      // radio wheel observer and receiver power read are attached
+bool g_lastPowered = true;
+uint64_t g_footSince = 0;        // when we last stood up out of a car (ms)
+uint64_t g_speakerTune = 0;      // the radio prop tune that placed the speaker
+bool g_propWasWktt = false;
+Entity g_lastCar{};               // the car you last sat in
+bool g_lastCarOn = false;         // ...and it was on Vice Spotify, switched on, when you got out
+bool g_emitterCar = false;        // the outdoor speaker playing is that car, not a Radio prop
+listening::Point g_carPos{};
+// Loading straight into a car tuned to WKTT: the takeover waits for no station to be playing, so the
+// car is tuned to OFF for a moment and back once Vice Spotify is in place (VISE's menu tunes the same way).
+constexpr uint64_t kChangeEntityRadio = 0xBB4785FF35F169D8ull;   // AUDIO::_CHANGE_ENTITY_RADIO_STATION
+constexpr Hash kRadioOff = 0x077E9145;
+Entity g_retuneCar{};
+bool g_retuneTried = false;       // the radio wheel showed Vice Spotify at the last check
+// Y in the radio wheel steps the car radio and Clef headphones volume, like the Radio prop's own prompt.
+constexpr int kLevels[3] = {100, 60, 30};
+int g_level = 0;
+double g_levelLog = 0;
+char g_levelLine[200] = "";
+bool g_speakerPlaced = false;
+bool g_speakerNearby = false;
+int g_speakerRange = 35;
+listening::Point g_speaker{};
+listening::Source g_listening = listening::Source::None;
 bool   g_ride   = false;     // the addon played (or you pressed play) in this car: pause it when you get out
 unsigned short g_prevButtons = 0;
 bool   g_rbHeld = false, g_rbUsed = false;
@@ -97,15 +125,35 @@ struct Radio {
     int  index = -1;
     bool off = false;
     bool onDemand = false;
+    bool spotify = false;
+    bool powered = true;   // the receiver you're listening to (car radio or Clef headphones) is switched on
 };
+
+// The wheel's Turn Off keeps WKTT selected, so the station index alone can't tell on from off.
+// In a car: that car's receiver "enabled" byte, as ViceWave reads it. On foot: the Clef headphones'.
+// The wheel's own OFF state is the fallback when a read isn't available.
+bool receiverPowered(bool inCar) {
+    if (!g_nativeReady) return true;
+    const bool wheelOn = native_listening::power.load() != native_listening::Power::Off;
+    if (inCar) {
+        const Entity vehicle = PED::GET_VEHICLE_PED_IS_USING(PLAYER::PLAYER_PED_ID(), FALSE);
+        const int on = vehicle.valid() ? native_listening::vehiclePowered(&vehicle) : -1;
+        return on < 0 ? wheelOn : on == 1;
+    }
+    if (native_listening::powerAvailable) return native_listening::headsetPowered();
+    return wheelOn;
+}
 
 Radio readRadio() {
     Radio r;
     r.inCar = PED::IS_PED_IN_ANY_VEHICLE(PLAYER::PLAYER_PED_ID(), FALSE, FALSE, FALSE) != FALSE;
-    if (!r.inCar) return r;
+    // On foot this is the Clef headphones' station (255 with none on or tuned).
     r.index = AUDIO::GET_PLAYER_RADIO_STATION_INDEX();
     r.off = r.index < 0 || r.index > 254;
     r.onDemand = r.index == kOnDemandIndex;
+    r.spotify = g_stationReady && r.index == wktt::slot &&
+        static_cast<std::uint32_t>(AUDIO::GET_RADIO_STATION_NAME(r.index)) == wktt::key;
+    if (r.spotify) r.powered = receiverPowered(r.inCar);
     return r;
 }
 
@@ -119,12 +167,26 @@ const char* statusText(int s) {
 }
 
 void togglePlay(const media::State& st) {
-    if (st.status == media::NOT_RUNNING) { toast("Spotify Radio: nothing is open to play."); return; }
+    if (st.status == media::NOT_RUNNING) { toast("ViceWave: nothing is open to play."); return; }
     if (st.status == media::PLAYING) media::pause(); else media::play();
 }
 
-void showCard(double secs = 6.0) { g_showUntil = g_clock + secs; }
-bool mediaHere() { return g_inCar && (g_wanted || g_ride); }
+bool mediaHere() {
+    return g_listening != listening::Source::None || (g_inCar && g_ride);
+}
+
+const char* sourceLabel() {
+    switch (g_listening) {
+        case listening::Source::Headphones: return "Clef headphones";
+        case listening::Source::Speaker: return g_emitterCar ? "Car (outside)" : "Radio prop";
+        default: return "Car radio";
+    }
+}
+
+listening::Point playerLocation() {
+    const auto p = ENTITY::GET_ENTITY_COORDS(PLAYER::PLAYER_PED_ID(), FALSE);
+    return {p.x, p.y, p.z};
+}
 
 // ---- the game window -------------------------------------------------------------------------------------------------
 
@@ -232,19 +294,10 @@ void drawCard() {
     g_alpha = 1.0f;
     if (!preview && g_card == 1 && g_showUntil - g_clock < 0.4) g_alpha = static_cast<float>((g_showUntil - g_clock) / 0.4);
 
-    const float s = (g_H / 1080.0f) * (g_size / 100.0f);
-    const float W = 380 * s, H = 112 * s, margin = 28 * s;
-    float x = 0, y = 0;
-    switch (g_pos) {
-        case 0: x = g_W - margin - W; y = margin; break;
-        case 1: x = margin;           y = margin; break;
-        case 2: x = (g_W - W) / 2;    y = margin; break;
-        case 3: x = g_W - margin - W; y = g_H - margin - H; break;
-        case 4: x = margin;           y = g_H - margin - H; break;
-        default: x = (g_W - W) / 2;   y = g_H - margin - H; break;
-    }
-    x += g_W * g_nudgeX / 100.0f;
-    y += g_H * g_nudgeY / 100.0f;
+    const float s = std::min({(g_H / 1080.f) * (g_size / 100.f), g_W / 436.f, g_H / 168.f});
+    const float W = 380.f * s, H = 112.f * s, margin = 28.f * s;
+    const float x = margin + (g_W - 436.f * s) * (g_cardX / 100.f);
+    const float y = margin + (g_H - 168.f * s) * (g_cardY / 100.f);
     auto X = [&](float px) { return x + px * s; };
     auto Y = [&](float px) { return y + px * s; };
 
@@ -257,7 +310,8 @@ void drawCard() {
     else roundPx(x, y, W, H, 8 * s, col(0x181818, 0.97f));
 
     // Cover
-    const int tex = none ? -1 : artTexture(st.art);
+    const int art = none ? -1 : artTexture(st.art);
+    const int tex = art >= 0 ? art : artTexture(media::icon(media::ICON_BRAND));
     if (tex >= 0) imagePx(tex, X(12), Y(12), 88 * s, 88 * s, 1.0f);
     else roundPx(X(12), Y(12), 88 * s, 88 * s, 4 * s, col(0xFFFFFF, 0.08f));
 
@@ -315,29 +369,24 @@ void drawCard() {
 }
 
 // ---- the pad ---------------------------------------------------------------------------------------------------------
-// Hold the right stick in (the game only looks behind) and press the d-pad: up plays / pauses, right is next, left is
-// previous. While the stick is held the game doesn't see the d-pad, A or B, so no indicator, phone or menu opens.
-// RB is left alone: Kerosene opens its menu with RB + d-pad left. Only while media belongs in this car (or Manual
-// Only, in a car).
+// In a radio wheel showing Vice Spotify, while it plays: B next track, X previous track, Y volume High / Medium / Low
+// (the Radio prop keeps its own volume prompt). The wheel counts as open while it keeps updating its labels.
 void readButtons() {
-    if (!g_getPad || !g_enabled || g_buttons == 0) return;
+    if (!g_getPad || !g_enabled || !g_nativeReady) return;
     Pad p{};
     if (!g_getPad(&p)) { g_prevButtons = 0; return; }
     const unsigned short now = p.buttons, pressed = now & ~g_prevButtons;
     g_prevButtons = now;
-    if (!g_inCar) return;  // the buttons work in any car, whatever the radio plays
-
-    if (g_buttons == 1) {
-        if (!(now & kRS)) return;
-        blockGameInput(VH_BLOCK_PAD_NAV);
-        if (pressed & kUp)    { togglePlay(media::get()); g_played = true; g_ride = true; showCard(); }
-        if (pressed & kRight) { media::next(); showCard(); }
-        if (pressed & kLeft)  { media::prev(); showCard(); }
-        return;
+    if (!pressed || g_listening == listening::Source::None) return;
+    if (native_listening::channel.load() != native_listening::Channel::Wktt ||
+        GetTickCount64() - native_listening::uiAt.load() > 2000) return;
+    if (pressed & kB) media::next();
+    if (pressed & kX) media::prev();
+    const bool ownVolume = g_listening != listening::Source::Speaker || g_emitterCar;
+    if ((pressed & kY) && ownVolume) {
+        g_level = (g_level + 1) % 3;
+        g_timer = 1.0;   // apply the new gain on this frame's update, not the next quarter second
     }
-    if (!mediaHere()) return;  // A and X steer the car too: only while your music plays in it
-    if (pressed & kA) { togglePlay(media::get()); g_played = true; g_ride = true; showCard(); }
-    if (pressed & kX) { media::next(); showCard(); }
 }
 
 void KEROSENE_CALL onTick(void*, double dt) {
@@ -352,10 +401,10 @@ void KEROSENE_CALL onTick(void*, double dt) {
 
     const media::State st = media::get();
     g_st = st;
-    if (strcmp(st.track, g_lastTrack) != 0 || st.status != g_lastStatus) {  // a new track, or play / pause
-        snprintf(g_lastTrack, sizeof g_lastTrack, "%s", st.track);
+    if (st.status != g_lastStatus || strcmp(st.track, g_lastTrack) != 0) {
         g_lastStatus = st.status;
-        if (mediaHere()) showCard();
+        if (mediaHere()) g_showUntil = g_clock + 5.0;
+        snprintf(g_lastTrack, sizeof g_lastTrack, "%s", st.track);
     }
     if (st.status == media::NOT_RUNNING) snprintf(g_status, sizeof g_status, "%s", statusText(st.status));
     else snprintf(g_status, sizeof g_status, "%s (%s)", statusText(st.status), st.app);
@@ -365,62 +414,226 @@ void KEROSENE_CALL onTick(void*, double dt) {
         g_api->item_set_int(g_api->context, g_volItem, st.volume);
     }
 
-    if (!safeNow()) return;  // loading screens and fades keep whatever was decided before
+    if (!safeNow()) { spatial::set({}, false); return; }
+    if (g_enabled && !g_stationReady && !g_stationReported) {
+        const int tuned = AUDIO::GET_PLAYER_RADIO_STATION_INDEX();
+        const auto result = g_station.prepare(tuned);
+        g_stationReady = result == wktt::Station::Result::Ready;
+        if (result == wktt::Station::Result::Waiting && tuned == static_cast<int>(wktt::slot) && !g_retuneTried &&
+            PED::IS_PED_IN_ANY_VEHICLE(PLAYER::PLAYER_PED_ID(), FALSE, FALSE, FALSE) && nativeExists(kChangeEntityRadio)) {
+            g_retuneTried = true;
+            const Entity car = PED::GET_VEHICLE_PED_IS_USING(PLAYER::PLAYER_PED_ID(), FALSE);
+            if (car.valid()) {
+                vh::invoke<void>(kChangeEntityRadio, car, kRadioOff);
+                g_retuneCar = car;
+                logInfo("vicewave: car loaded on stock WKTT, tuning off for the takeover");
+            }
+        }
+        if (g_stationReady && g_retuneCar.valid()) {
+            if (ENTITY::DOES_ENTITY_EXIST(g_retuneCar)) vh::invoke<void>(kChangeEntityRadio, g_retuneCar, static_cast<Hash>(wktt::key));
+            g_retuneCar = {};
+            logInfo("vicewave: tuned the car back to Vice Spotify");
+        }
+        if (result != wktt::Station::Result::Waiting) {
+            g_stationReported = true;
+            logInfo(g_stationReady ? "vicewave: WKTT replaced at slot 20" :
+                "vicewave: this game build's WKTT registry was not recognized");
+            if (!g_stationReady) toast("ViceWave: WKTT takeover unavailable on this build.");
+        }
+    }
+    if (g_enabled && g_stationReady && !g_nativeReady) {
+        g_nativeReady = native_listening::attach();
+        native_listening::observe(g_nativeReady);
+        logInfo(!g_nativeReady ? "vicewave: radio wheel observer unavailable; power off in the wheel won't pause" :
+            native_listening::powerAvailable ? "vicewave: radio wheel observer and receiver power read attached" :
+            "vicewave: radio wheel observer attached; receiver power read unavailable, using wheel prompts");
+        if (g_nativeReady && !native_listening::vehicleReceiver)
+            logInfo("vicewave: car receiver read unavailable, using the wheel's OFF state in cars");
+    }
     const Radio r = readRadio();
     const bool wasInCar = g_inCar;
     g_inCar = r.inCar;
+    if (wasInCar != r.inCar && !r.inCar) g_footSince = GetTickCount64();
     if (wasInCar && !r.inCar && g_ride && !g_wanted) {  // out of the car after playing by the button
         if (g_enabled && g_pauseExit && st.status == media::PLAYING) media::pause();
         g_ride = false;
     }
     if (!r.inCar) snprintf(g_radio, sizeof g_radio, "On foot");
+    else if (r.spotify && !r.powered) snprintf(g_radio, sizeof g_radio, "Vice Spotify (switched off)");
+    else if (r.spotify) snprintf(g_radio, sizeof g_radio, "Vice Spotify");
     else if (r.onDemand) snprintf(g_radio, sizeof g_radio, "ON DEMAND (station %d)", r.index);
     else if (r.off) snprintf(g_radio, sizeof g_radio, "Radio off (station %d)", r.index);
     else snprintf(g_radio, sizeof g_radio, "Station %d", r.index);
 
-    if (!g_enabled) { g_wanted = false; g_played = false; g_warned = false; return; }
+    if (!g_enabled) { g_wanted = false; g_played = false; g_warned = false; spatial::set({}, false); return; }
 
-    bool want = false;
-    if (r.inCar) {
-        if (g_mode == 0) want = r.off;
-        else if (g_mode == 1) want = r.onDemand;
-        else if (g_mode == 2) want = true;
+    if (r.inCar && g_stationReady && AUDIO::IS_RADIO_RETUNING()) return;
+
+    if (r.spotify && r.powered != g_lastPowered) {
+        g_lastPowered = r.powered;
+        logInfo(r.powered ? (r.inCar ? "vicewave: car radio switched on" : "vicewave: headphones switched on")
+                          : (r.inCar ? "vicewave: car radio switched off" : "vicewave: headphones switched off"));
     }
 
+    // The car you're in: remember it, and whether it was playing Vice Spotify, for when you get out.
+    if (r.inCar) {
+        // The car's wheel drives the same station / power signals a Radio prop uses, so a prop
+        // tuned earlier can't be trusted after this. Tune it again to hear it.
+        if (g_speakerPlaced) { g_speakerPlaced = g_speakerNearby = false; logInfo("vicewave: in a car, forgetting the Radio prop"); }
+        g_lastCar = PED::GET_VEHICLE_PED_IS_USING(PLAYER::PLAYER_PED_ID(), FALSE);
+        g_lastCarOn = r.spotify && r.powered;
+    }
+    // Out of it with the engine running and the radio on: it keeps playing from the car, like any car radio.
+    // Engine off, radio off, or the car gone: that stops it.
+    bool carOutside = false, carStopped = false;
+    if (!r.inCar && g_lastCarOn) {
+        if (g_nativeReady && g_lastCar.valid() && ENTITY::DOES_ENTITY_EXIST(g_lastCar)) {
+            const int on = native_listening::vehiclePowered(&g_lastCar);
+            const int engine = native_listening::vehicleCanPlay(&g_lastCar);
+            carOutside = on != 0 && engine == 1;
+            if (carOutside) {
+                const auto c = ENTITY::GET_ENTITY_COORDS(g_lastCar, FALSE);
+                g_carPos = {c.x, c.y, c.z};
+            }
+        }
+        if (!carOutside) {
+            g_lastCarOn = false;
+            carStopped = true;
+            logInfo("vicewave: parked car's engine or radio is off, stopping");
+        }
+    }
+
+    // Clef headphones: on foot, tuned to the Spotify station, and switched on.
+    const bool headgear = !r.inCar && r.spotify && r.powered;
+
+    // The Radio prop: tuning one to the Spotify station on foot pins the speaker where you stand.
+    // Its own Turn Off / Volume prompts come from the radio wheel observer.
+    bool propOn = false;
+    if (!r.inCar && r.spotify && g_nativeReady) g_speakerTune = native_listening::tuneAt.load();  // the headphones' own wheel
+    if (!r.inCar && r.off && g_nativeReady) {
+        using namespace native_listening;
+        const auto tuned = tuneAt.load();
+        const auto ch = channel.load();
+        if (ch == Channel::Other) g_speakerPlaced = false;                       // retuned to a stock station
+        else if (ch == Channel::Wktt && tuned && tuned != g_speakerTune && tuned > g_footSince &&
+                 (!g_propWasWktt || !g_speakerPlaced)) {   // a new tune, not the wheel refreshing its label
+            const auto position = playerLocation();
+            if (std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z)) {
+                g_speaker = position;
+                g_speakerPlaced = true;
+                logInfo("vicewave: radio prop tuned, speaker pinned here");
+            }
+            g_speakerTune = tuned;
+        }
+        propOn = g_speakerPlaced && ch == Channel::Wktt && power.load() != Power::Off;
+    }
+    if (g_nativeReady) g_propWasWktt = native_listening::channel.load() == native_listening::Channel::Wktt;
+    const float radius = static_cast<float>(g_speakerRange) + (g_speakerNearby ? 3.0f : 0.0f);
+    const auto here = playerLocation();
+    const bool nearProp = propOn && listening::withinRange(here, g_speaker, radius);
+    const bool nearCar = carOutside && listening::withinRange(here, g_carPos, radius);
+    g_emitterCar = !nearProp && nearCar;
+    g_speakerNearby = nearProp || nearCar;
+    const bool carSelected = (r.spotify && r.powered) || (g_mode == 0 && r.off) || (g_mode == 1 && r.onDemand) || g_mode == 2;
+    g_listening = listening::choose(r.inCar, carSelected, headgear, g_speakerNearby);
+    const bool want = g_listening != listening::Source::None;
+    const bool spotifast = strcmp(st.app, "Spotifast") == 0;
+    const bool capture = want && (spotifast || strcmp(st.app, "Spotify") == 0);
+    spatial::Mix mix{};
+    if (capture && g_listening == listening::Source::Speaker) {
+        const auto cam = CAM::GET_GAMEPLAY_CAM_ROT(2);
+        const float level = g_emitterCar ? kLevels[g_level] / 100.f : static_cast<float>(native_listening::volume.load()) / 100.f;
+        const auto e = listening::speaker(here, g_emitterCar ? g_carPos : g_speaker, cam.z, static_cast<float>(g_speakerRange), level);
+        mix = {spatial::Mode::Emitter, e.left, e.right, e.cutoff};
+    } else if (capture && g_listening == listening::Source::Headphones) {
+        const float v = kLevels[g_level] / 100.f;
+        mix = {spatial::Mode::Headphones, v, v};
+    } else if (capture) {
+        const float v = kLevels[g_level] / 100.f;
+        mix = {spatial::Mode::Cabin, v, v};
+    }
+    spatial::set(mix, spotifast);
+
+    // While listening: a line when what plays changes, or when it plays but nothing reaches the speakers.
+    if (want && g_clock - g_levelLog >= 3.0) {
+        g_levelLog = g_clock;
+        const auto lv = spatial::level();
+        const char* route = "idle";
+        switch (spatial::status()) {
+            case spatial::Status::NeedsRoute: route = "needs-route"; break;
+            case spatial::Status::WaitingForAudio: route = "waiting"; break;
+            case spatial::Status::Playing: route = "playing"; break;
+            case spatial::Status::Unavailable: route = "unavailable"; break;
+            default: break;
+        }
+        char line[200];
+        snprintf(line, sizeof line, "vicewave: %s, app %s %s, route %s, gain %.2f/%.2f, in %.2f out %.2f",
+            sourceLabel(), st.app[0] ? st.app : "-", statusText(st.status), route, mix.left, mix.right, lv.in, lv.out);
+        char key[200];   // the line without the levels: log when what plays changes, or when nothing reaches the speakers
+        snprintf(key, sizeof key, "%s|%s|%d|%s|%.2f|%.2f", sourceLabel(), st.app, st.status, route, mix.left, mix.right);
+        const bool silent = st.status == media::PLAYING && spatial::status() == spatial::Status::Playing && lv.out < 0.01f;
+        if (strcmp(key, g_levelLine) != 0 || silent) { logInfo(line); snprintf(g_levelLine, sizeof g_levelLine, "%s", key); }
+    }
+    const auto route = spatial::status();
+    if (route != g_loggedRoute) {
+        g_loggedRoute = route;
+        if (route == spatial::Status::Playing) logInfo("vicewave: captured app audio and opened routed playback");
+        if (route == spatial::Status::NeedsRoute) logInfo("vicewave: waiting for the selected app on a separate output");
+        if (route == spatial::Status::Unavailable) logInfo("vicewave: Windows capture or playback failed");
+    }
+    if (want && !r.inCar) snprintf(g_radio, sizeof g_radio, "%s", sourceLabel());
+
     if (want && !g_wanted) {  // just got in, or just tuned to the trigger
+        g_showUntil = g_clock + 5.0;
         g_played = false;
         g_warned = false;
-        showCard(8.0);
-        logInfo("spotify radio: playing rules met");
+        logInfo("vicewave: playing rules met");
     }
     if (want) {
         if (!g_played) {
             if (st.status == media::NOT_RUNNING) {
-                if (!g_warned) { g_warned = true; toast("Spotify Radio: open Spotify, Spotifast or a video and I'll play it."); }
+                if (!g_warned) { g_warned = true; toast("ViceWave: open Spotify, Spotifast or a video and I'll play it."); }
             } else {
                 g_played = true;
                 g_ride = true;
                 if (st.status != media::PLAYING) media::play();
             }
         }
-    } else if (g_wanted) {  // got out, or tuned away
-        if (g_pauseExit && st.status == media::PLAYING) media::pause();
+    } else if (g_wanted) {  // got out, tuned away, or switched the receiver off
+        const bool switchedOff = carStopped || (r.spotify && !r.powered) ||
+            (g_speakerPlaced && native_listening::power.load() == native_listening::Power::Off);
+        if ((g_pauseExit || switchedOff) && st.status == media::PLAYING) media::pause();
         g_ride = false;
     }
     g_wanted = want;
 }
 
-void resetRide() { g_wanted = false; g_played = false; g_warned = false; g_ride = false; }
+void resetRide() {
+    spatial::set({}, false);
+    g_wanted = false; g_played = false; g_warned = false; g_ride = false;
+    g_listening = listening::Source::None;
+    g_showUntil = 0;
+}
+void KEROSENE_CALL clearSpeaker(void*) { g_speakerPlaced = g_speakerNearby = false; }
+void KEROSENE_CALL onRange(void*, int32_t v) { g_speakerRange = v < 5 ? 5 : v > 100 ? 100 : v; }
 void preview() { g_previewUntil = g_clock + 8.0; }
-void KEROSENE_CALL onEnabled(void*, int32_t v)   { g_enabled = v != 0; resetRide(); }
-void KEROSENE_CALL onMode(void*, int32_t v)      { g_mode = (v >= 0 && v <= 3) ? v : 0; resetRide(); }
+void KEROSENE_CALL onEnabled(void*, int32_t v) {
+    if (!v && g_enabled && mediaHere() && media::get().status == media::PLAYING) media::pause();
+    g_enabled = v != 0;
+    if (g_nativeReady) native_listening::observe(g_enabled);
+    if (!g_enabled) {
+        g_station.restore();
+        g_stationReady = false;
+        g_stationReported = false;
+    }
+    resetRide();
+}
+void KEROSENE_CALL onMode(void*, int32_t v)      { g_mode = (v >= 0 && v <= 4) ? v : 4; resetRide(); }
 void KEROSENE_CALL onSource(void*, int32_t v)    { g_source = (v >= 0 && v <= 2) ? v : 0; media::setSource(g_source); }
-void KEROSENE_CALL onButtons(void*, int32_t v)   { g_buttons = (v >= 0 && v <= 2) ? v : 0; }
 void KEROSENE_CALL onPauseExit(void*, int32_t v) { g_pauseExit = v != 0; }
-void KEROSENE_CALL onCard(void*, int32_t v)      { g_card = (v >= 0 && v <= 2) ? v : 1; }
-void KEROSENE_CALL onPos(void*, int32_t v)       { g_pos = (v >= 0 && v <= 5) ? v : 0; preview(); }
-void KEROSENE_CALL onNudgeX(void*, int32_t v)    { g_nudgeX = v; preview(); }
-void KEROSENE_CALL onNudgeY(void*, int32_t v)    { g_nudgeY = v; preview(); }
+void KEROSENE_CALL onCard(void*, int32_t v)      { g_card = std::clamp(v, 0, 2); }
+void KEROSENE_CALL onCardX(void*, int32_t v) { g_cardX = std::clamp(v, 0, 100); preview(); }
+void KEROSENE_CALL onCardY(void*, int32_t v) { g_cardY = std::clamp(v, 0, 100); preview(); }
 void KEROSENE_CALL onSize(void*, int32_t v)      { g_size = v < 50 ? 50 : (v > 200 ? 200 : v); preview(); }
 void KEROSENE_CALL onPreview(void*)              { preview(); }
 
@@ -432,7 +645,7 @@ void KEROSENE_CALL onVolume(void*, int32_t v) {
 }
 void stepVolume(int d) {
     const int base = g_volShown >= 0 ? g_volShown : media::get().volume;
-    if (base < 0) { toast("Spotify Radio: the player's volume isn't in Windows' mixer."); return; }
+    if (base < 0) { toast("ViceWave: the player's volume isn't in Windows' mixer."); return; }
     int v = base + d; v = v < 0 ? 0 : (v > 100 ? 100 : v);
     g_volShown = v;
     media::setVolume(v);
@@ -446,10 +659,30 @@ void KEROSENE_CALL onPrev(void*) { media::prev(); }
 
 void KEROSENE_CALL txtStatus(void*, char* out, uint32_t cap) { snprintf(out, cap, "%s", g_status); }
 void KEROSENE_CALL txtTrack(void*, char* out, uint32_t cap)  { snprintf(out, cap, "%s", g_track); }
+void KEROSENE_CALL txtRoute(void*, char* out, uint32_t cap) {
+    const char* text = "Idle";
+    switch (spatial::status()) {
+        case spatial::Status::Idle: break;
+        case spatial::Status::NeedsRoute: text = "Waiting for Spotify or Spotifast on a separate Windows output"; break;
+        case spatial::Status::WaitingForAudio: text = "Waiting for audio samples"; break;
+        case spatial::Status::Playing: text = "Routed audio playing"; break;
+        case spatial::Status::Unavailable: text = "Windows audio capture or playback failed"; break;
+    }
+    snprintf(out, cap, "%s", text);
+}
+
 void KEROSENE_CALL txtRadio(void*, char* out, uint32_t cap)  { snprintf(out, cap, "%s", g_radio); }
+void KEROSENE_CALL txtHeadgear(void*, char* out, uint32_t cap) {
+    snprintf(out, cap, "%s", g_listening == listening::Source::Headphones ? "Playing" :
+        "Equip from the Items wheel, tune to Vice Spotify");
+}
+void KEROSENE_CALL txtProp(void*, char* out, uint32_t cap) {
+    snprintf(out, cap, "%s", g_listening == listening::Source::Speaker ? "Playing" :
+        g_speakerPlaced ? "Tuned, out of range or switched off" : "Tune a Radio to Vice Spotify");
+}
 
 // "Turn Everything Off": stop controlling media. Whatever it is doing stays.
-void KEROSENE_CALL onEffectsOff(void*, const KeroEventV1*) { g_enabled = false; resetRide(); }
+void KEROSENE_CALL onEffectsOff(void*, const KeroEventV1*) { onEnabled(nullptr, 0); clearSpeaker(nullptr); }
 
 }  // namespace
 
@@ -458,8 +691,8 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_major = KEROSENE_ADDON_ABI_MAJOR;
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "local.pranav.spotify-radio");
-    snprintf(out->name, sizeof out->name, "Spotify Radio");
-    snprintf(out->version, sizeof out->version, "0.7");
+    snprintf(out->name, sizeof out->name, "ViceWave");
+    snprintf(out->version, sizeof out->version, "1.0.0");
     return KEROSENE_OK;
 }
 
@@ -475,27 +708,33 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     g_volItem = 0;
     g_volShown = -1;
     if (HMODULE vh = GetModuleHandleW(L"ViceHook.dll")) g_getPad = (GetPadFn)GetProcAddress(vh, "getPadState");
-    if (!g_getPad) logInfo("spotify radio: this ViceHook has no getPadState, pad buttons are off");
+    if (!g_getPad) logInfo("vicewave: this ViceHook has no getPadState, pad buttons are off");
 
     media::start();
+    spatial::start();
     api->register_tick(c, onTick, nullptr);
     api->subscribe(c, KEROSENE_EVENT_EFFECTS_OFF, onEffectsOff, nullptr);
 
-    const KeroMenu page = api->menu_create(c, "Spotify Radio");
+    const KeroMenu page = api->menu_create(c, "ViceWave");
 
     api->add_header(c, page, "Car Radio");
     api->item_set_saved(c, api->add_toggle(c, page, "Enabled", "Plays and pauses your PC's media by the rules below. Off by default: nothing is touched until you switch this on.", 0, onEnabled, nullptr), 1);
-    api->item_set_saved(c, api->add_list(c, page, "Play On", "Radio OFF: plays when you switch the car radio off, pauses when you tune to a station. ON DEMAND: the same with the radio's ON DEMAND tab. Any Vehicle: in every car. Button Only: only when you press play. The buttons work in any car whatever you pick.", kModes, 4, 0, onMode, nullptr), 1);
+    api->item_set_saved(c, api->add_list(c, page, "Play On", "Radio OFF: plays when you switch the car radio off, pauses when you tune to a station. ON DEMAND: the same with the radio's ON DEMAND tab. Any Vehicle: in every car. Button Only: only when you press Play in Controls below. Vice Spotify: tune the radio to Vice Spotify, the station that replaces WKTT (the default).", kModes, 5, 4, onMode, nullptr), 1);
     api->item_set_saved(c, api->add_list(c, page, "Player", "Any App: whatever plays on Windows (Spotify, Spotifast, YouTube in a browser, VLC...), never the game. Or keep it to one app.", kSources, 3, 0, onSource, nullptr), 1);
-    api->item_set_saved(c, api->add_list(c, page, "Pad Buttons", "Hold the right stick in and press the d-pad: up plays or pauses, right skips, left goes back. The game doesn't see the d-pad while the stick is held. Or A and X on the ON DEMAND screen.", kButtons, 3, 1, onButtons, nullptr), 1);
-    api->item_set_saved(c, api->add_toggle(c, page, "Pause On Exit", "Pause when you get out of the car or tune away. On by default.", 1, onPauseExit, nullptr), 1);
+    api->item_set_saved(c, api->add_toggle(c, page, "Pause On Exit", "Pause when you tune away, walk out of range, or get out of a car with its engine off. A car left running keeps playing outside. On by default.", 1, onPauseExit, nullptr), 1);
+
+
+    api->add_header(c, page, "On Foot");
+    api->add_info(c, page, "Clef Headphones", "Equip them from the Items wheel and tune to Vice Spotify. Turn Off in their wheel pauses. Y in the wheel: volume.", txtHeadgear, nullptr);
+    api->add_info(c, page, "Radio Prop", "Tune a Radio to Vice Spotify. It fades and muffles as you walk away, and follows its Turn Off and Volume.", txtProp, nullptr);
+    api->add_action(c, page, "Forget Radio Prop", "Stop playing from the last Radio you tuned.", clearSpeaker, nullptr);
+    api->item_set_saved(c, api->add_int(c, page, "Radio Prop Range", "How far the Radio prop carries, in metres.", 35, 5, 100, 5, "%d m", onRange, nullptr), 1);
 
     api->add_header(c, page, "Player Card");
-    api->item_set_saved(c, api->add_list(c, page, "Show Card", "Off: no card. Auto: for a few seconds when you get in, the track changes or you press a button. Always: while your media plays in the car.", kCards, 3, 1, onCard, nullptr), 1);
-    api->item_set_saved(c, api->add_list(c, page, "Position", "Where the card sits. Changing it shows the card for a few seconds.", kPositions, 6, 0, onPos, nullptr), 1);
-    api->item_set_saved(c, api->add_int(c, page, "Move Right", "Moves the card right, or left below 0, in percent of the screen.", 0, -50, 50, 1, "%d%%", onNudgeX, nullptr), 1);
-    api->item_set_saved(c, api->add_int(c, page, "Move Down", "Moves the card down, or up below 0, in percent of the screen.", 0, -50, 50, 1, "%d%%", onNudgeY, nullptr), 1);
-    api->item_set_saved(c, api->add_int(c, page, "Size", "The card's size.", 100, 50, 200, 10, "%d%%", onSize, nullptr), 1);
+    api->item_set_saved(c, api->add_list(c, page, "Show Card", "When the player card is on screen: always while listening, off, or for 5 seconds when the track changes.", kCards, 3, 1, onCard, nullptr), 1);
+    api->item_set_saved(c, api->add_int(c, page, "Card X", "Horizontal position. 0% is left, 100% is right. Previews while you adjust.", 100, 0, 100, 1, "%d%%", onCardX, nullptr), 1);
+    api->item_set_saved(c, api->add_int(c, page, "Card Y", "Vertical position. 0% is top, 100% is bottom. Previews while you adjust.", 0, 0, 100, 1, "%d%%", onCardY, nullptr), 1);
+    api->item_set_saved(c, api->add_int(c, page, "Card Size", "Scales the player card.", 100, 50, 200, 5, "%d%%", onSize, nullptr), 1);
     api->add_action(c, page, "Preview Card", "Shows the card for a few seconds, anywhere, to check where it sits.", onPreview, nullptr);
 
     api->add_header(c, page, "Controls");
@@ -510,12 +749,15 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     api->add_info(c, page, "Playing", "What is being controlled, and its state.", txtStatus, nullptr);
     api->add_info(c, page, "Title", "The current track or video.", txtTrack, nullptr);
     api->add_info(c, page, "Radio", "What the game reports for the car radio.", txtRadio, nullptr);
+    api->add_info(c, page, "Audio Route", "Routed playback uses a separate silent Windows output for Spotify or Spotifast.", txtRoute, nullptr);
     return KEROSENE_OK;
 }
 
 KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
     g_enabled = false;
+    g_station.restore();
     g_api = nullptr;
+    spatial::stop();
     media::stop();
 }
 }

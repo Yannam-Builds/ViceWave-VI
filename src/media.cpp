@@ -48,7 +48,9 @@ std::wstring lower(std::wstring s) {
 // Never control the game itself (larp, or the Xbox executable it runs), whatever it registers as.
 bool isOwnGame(const std::wstring& id) {
     return id.find(L"larp") != std::wstring::npos || id.find(L"game_scarlett") != std::wstring::npos ||
-           id.find(L"victory") != std::wstring::npos || id.find(L"darner") != std::wstring::npos;
+           id.find(L"victory") != std::wstring::npos || id.find(L"darner") != std::wstring::npos ||
+           id.find(L"vodka") != std::wstring::npos || id.find(L"shadder") != std::wstring::npos ||
+           id.find(L"tequila") != std::wstring::npos;
 }
 
 int kindOf(const std::wstring& id) {
@@ -405,8 +407,28 @@ int nextPaint(float u, float v) {
     return 0;
 }
 
-std::string g_icons[4];
+std::string g_icons[5];
 std::atomic<bool> g_iconsReady{false};
+
+void makeBrandIcon() {
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&makeBrandIcon), &module))
+        return;
+    const HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(101), MAKEINTRESOURCEW(10));
+    if (!resource) return;
+    const DWORD size = SizeofResource(module, resource);
+    const auto* data = LockResource(LoadResource(module, resource));
+    if (!data || !size) return;
+    const auto path = g_artDir + L"vicewave-" + std::to_wstring(GetCurrentProcessId()) + L".png";
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+        FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    const bool saved = WriteFile(file, data, size, &written, nullptr) && written == size;
+    CloseHandle(file);
+    if (saved) g_icons[ICON_BRAND] = wideToUtf8(path);
+}
 
 void makeIcons() {
     if (g_artDir.empty()) return;
@@ -420,6 +442,7 @@ void makeIcons() {
         const std::wstring path = g_artDir + names[i];
         if (savePng(path, w, w, px)) g_icons[i] = wideToUtf8(path);
     }
+    makeBrandIcon();
     g_iconsReady.store(true, std::memory_order_release);
 }
 
@@ -561,7 +584,7 @@ void run() {
             publishNone();
         }
         ++tick;
-        for (int i = 0; i < 4 && !g_stop.load() && g_cmd.load() == 0 && g_wantVol.load() < 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        for (int i = 0; i < 40 && !g_stop.load() && g_cmd.load() == 0 && g_wantVol.load() < 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     try { winrt::uninit_apartment(); } catch (...) {}
 }
@@ -591,7 +614,7 @@ void prev()  { g_cmd |= 8; }
 void setVolume(int pct) { g_wantVol = pct < 0 ? 0 : (pct > 100 ? 100 : pct); }
 
 const char* icon(int i) {
-    if (i < 0 || i > 3 || !g_iconsReady.load(std::memory_order_acquire)) return "";
+    if (i < 0 || i > ICON_BRAND || !g_iconsReady.load(std::memory_order_acquire)) return "";
     return g_icons[i].c_str();
 }
 
