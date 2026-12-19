@@ -1,0 +1,7 @@
+Controller button glyphs by Kenney
+https://kenney.nl/assets/input-prompts
+CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Unmodified 64x64 white PNGs obtained from:
+https://github.com/euuuuuuan/moonshard-warden-public/tree/main/src/assets/kenney-input-prompts

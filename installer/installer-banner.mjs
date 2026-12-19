@@ -45,7 +45,7 @@ export function terminal(output = process.stdout, env = process.env) {
             write('  ' + accent(label, 'pink'));
             write('  ' + accent((output.isTTY ? '─' : '-').repeat(width), 'mute'));
         },
-        row(label, value) { write('  ' + accent(label.padEnd(12), 'mute') + value); },
+        row(label, value) { write('  ' + accent(label.padEnd(14), 'mute') + (label.length >= 14 ? ' ' : '') + value); },
         note(value) { write('  ' + value); },
         prompt(label) { return '  ' + accent(label, 'gold') + '  '; },
         progress(label) { write('  ' + accent(output.isTTY ? '›' : '>', 'cyan') + '  ' + label); }

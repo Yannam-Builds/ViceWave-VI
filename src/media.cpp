@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <map>
@@ -20,6 +21,8 @@
 #include <audiopolicy.h>
 #include <mmdeviceapi.h>
 #include <wincodec.h>
+#include <shobjidl.h>
+#include <shlobj.h>
 
 #include <math.h>
 
@@ -37,6 +40,10 @@ std::atomic<int>  g_cmd{0};      // bit mask: 1 play, 2 pause, 4 next, 8 prev
 std::atomic<int>  g_source{ANY};
 std::mutex        g_lock;
 State             g_state;
+std::wstring      g_localTrack;
+std::string       g_localSidecar, g_localArt, g_localBg;
+bool              g_localArtPending = false;
+std::atomic<int>  g_seekSeconds{0};
 std::atomic<int>  g_wantVol{-1};  // a volume change waiting, 0..100
 std::wstring      g_lastId;      // the app that was playing most recently (worker thread only)
 
@@ -46,16 +53,17 @@ std::wstring lower(std::wstring s) {
 }
 
 // Never control the game itself (larp, or the Xbox executable it runs), whatever it registers as.
-bool isOwnGame(const std::wstring& id) {
+bool ignoreSession(const std::wstring& id) {
     return id.find(L"larp") != std::wstring::npos || id.find(L"game_scarlett") != std::wstring::npos ||
            id.find(L"victory") != std::wstring::npos || id.find(L"darner") != std::wstring::npos ||
            id.find(L"vodka") != std::wstring::npos || id.find(L"shadder") != std::wstring::npos ||
-           id.find(L"tequila") != std::wstring::npos;
+           id.find(L"tequila") != std::wstring::npos || id.find(L"applemusic") != std::wstring::npos;
 }
 
 int kindOf(const std::wstring& id) {
     if (id.find(L"spotifast") != std::wstring::npos) return SPOTIFAST;
     if (id.find(L"spotify") != std::wstring::npos) return SPOTIFY;
+    if (id.find(L"tidal") != std::wstring::npos) return TIDAL;
     return ANY;
 }
 
@@ -65,7 +73,7 @@ std::string friendly(const std::wstring& idIn) {
         {L"spotifast", "Spotifast"}, {L"spotify", "Spotify"}, {L"chrome", "Chrome"}, {L"msedge", "Edge"},
         {L"microsoftedge", "Edge"}, {L"firefox", "Firefox"}, {L"brave", "Brave"}, {L"opera", "Opera"},
         {L"vlc", "VLC"}, {L"stremio", "Stremio"}, {L"zunemusic", "Media Player"}, {L"zunevideo", "Movies & TV"},
-        {L"mpc-hc", "MPC-HC"}, {L"foobar", "foobar2000"}, {L"applemusic", "Apple Music"}, {L"youtube", "YouTube"},
+        {L"mpc-hc", "MPC-HC"}, {L"foobar", "foobar2000"}, {L"youtube", "YouTube"},
         {L"tidal", "TIDAL"}, {L"deezer", "Deezer"}, {L"musicbee", "MusicBee"}, {L"aimp", "AIMP"},
     };
     for (auto& k : known)
@@ -88,6 +96,7 @@ std::wstring exeKey(const std::wstring& idLower) {
     const size_t cut = s.find_last_of(L"\\!");
     if (cut != std::wstring::npos) s = s.substr(cut + 1);
     if (s.size() > 4 && s.substr(s.size() - 4) == L".exe") s.resize(s.size() - 4);
+    if (idLower.find(L"tidal") != std::wstring::npos) return L"tidal";
     if (s.find(L"spotifast") != std::wstring::npos) return L"spotifast";
     if (s.find(L"spotify") != std::wstring::npos || idLower.find(L"spotify") != std::wstring::npos) return L"spotify";
     return s;
@@ -112,16 +121,22 @@ std::wstring processName(DWORD pid) {
 
 // Reads (set < 0) or sets the volume of every mixer session of the app. Returns the volume found, or -1.
 int appVolume(const std::wstring& key, int set) {
-    if (key.empty() || isOwnGame(key)) return -1;
+    if (key.empty() || ignoreSession(key)) return -1;
     int found = -1;
     winrt::com_ptr<IMMDeviceEnumerator> en;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), en.put_void()))) return -1;
+    // Every active output: an app ViceWave captures plays on a separate one, not on the default speakers.
+    winrt::com_ptr<IMMDeviceCollection> devices;
+    if (FAILED(en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, devices.put()))) return -1;
+    UINT deviceCount = 0;
+    devices->GetCount(&deviceCount);
+    for (UINT d = 0; d < deviceCount; ++d) {
     winrt::com_ptr<IMMDevice> dev;
-    if (FAILED(en->GetDefaultAudioEndpoint(eRender, eMultimedia, dev.put()))) return -1;
+    if (FAILED(devices->Item(d, dev.put()))) continue;
     winrt::com_ptr<IAudioSessionManager2> mgr;
-    if (FAILED(dev->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, mgr.put_void()))) return -1;
+    if (FAILED(dev->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, mgr.put_void()))) continue;
     winrt::com_ptr<IAudioSessionEnumerator> list;
-    if (FAILED(mgr->GetSessionEnumerator(list.put()))) return -1;
+    if (FAILED(mgr->GetSessionEnumerator(list.put()))) continue;
     int n = 0;
     list->GetCount(&n);
     for (int i = 0; i < n; ++i) {
@@ -132,12 +147,13 @@ int appVolume(const std::wstring& key, int set) {
         DWORD pid = 0;
         if (FAILED(c2->GetProcessId(&pid)) || pid == 0 || pid == GetCurrentProcessId()) continue;
         const std::wstring name = processName(pid);
-        if (name.empty() || isOwnGame(name) || name.rfind(key, 0) != 0) continue;
+        if (name.empty() || ignoreSession(name) || name.rfind(key, 0) != 0) continue;
         auto vol = c.try_as<ISimpleAudioVolume>();
         if (!vol) continue;
         if (set >= 0) vol->SetMasterVolume(float(set) / 100.f, nullptr);
         float v = 0;
         if (SUCCEEDED(vol->GetMasterVolume(&v)) && found < 0) found = int(v * 100.f + 0.5f);
+    }
     }
     return found;
 }
@@ -153,7 +169,7 @@ GlobalSystemMediaTransportControlsSession pick(GlobalSystemMediaTransportControl
     GlobalSystemMediaTransportControlsSession playing{nullptr}, last{nullptr}, first{nullptr};
     for (auto const& s : mgr.GetSessions()) {
         const std::wstring id = lower(std::wstring(s.SourceAppUserModelId()));
-        if (isOwnGame(id)) continue;
+        if (ignoreSession(id)) continue;
         if (want != ANY && kindOf(id) != want) continue;
         if (!first) first = s;
         if (!playing && isPlaying(s)) playing = s;
@@ -164,7 +180,7 @@ GlobalSystemMediaTransportControlsSession pick(GlobalSystemMediaTransportControl
     if (want == ANY) {
         try {
             auto cur = mgr.GetCurrentSession();
-            if (cur && !isOwnGame(lower(std::wstring(cur.SourceAppUserModelId())))) return cur;
+            if (cur && !ignoreSession(lower(std::wstring(cur.SourceAppUserModelId())))) return cur;
         } catch (...) {}
     }
     return first;
@@ -492,6 +508,62 @@ std::string backgroundFor(const std::string& cover) {
     return out;
 }
 
+std::string shellCover(const std::wstring& path) {
+    if (path.empty() || g_artDir.empty()) return {};
+    static std::map<std::wstring, std::string> cache;
+    auto cached = cache.find(path);
+    if (cached != cache.end()) return cached->second;
+    if (cache.size() >= kMaxArt) return {};
+    std::string answer;
+    winrt::com_ptr<IShellItemImageFactory> item;
+    HBITMAP image = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(item.put()))) &&
+        SUCCEEDED(item->GetImage({256, 256}, SIIGBF_THUMBNAILONLY, &image))) {
+        BITMAP bitmap{};
+        if (GetObjectW(image, sizeof bitmap, &bitmap) && bitmap.bmWidth > 0 && bitmap.bmWidth <= 256 &&
+            bitmap.bmHeight > 0 && bitmap.bmHeight <= 256) {
+            BITMAPINFO format{};
+            format.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            format.bmiHeader.biWidth = bitmap.bmWidth;
+            format.bmiHeader.biHeight = -bitmap.bmHeight;
+            format.bmiHeader.biPlanes = 1;
+            format.bmiHeader.biBitCount = 32;
+            format.bmiHeader.biCompression = BI_RGB;
+            std::vector<uint8_t> pixels(static_cast<size_t>(bitmap.bmWidth) * bitmap.bmHeight * 4);
+            HDC dc = GetDC(nullptr);
+            const int copied = dc ? GetDIBits(dc, image, 0, bitmap.bmHeight, pixels.data(), &format, DIB_RGB_COLORS) : 0;
+            if (dc) ReleaseDC(nullptr, dc);
+            if (copied == bitmap.bmHeight) {
+                for (size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
+                const auto out = g_artDir + L"art-" + std::to_wstring(++g_artSerial) + L"-local.png";
+                if (savePng(out, bitmap.bmWidth, bitmap.bmHeight, pixels)) answer = wideToUtf8(out);
+            }
+        }
+        DeleteObject(image);
+    }
+    cache.emplace(path, answer);
+    return answer;
+}
+
+void prepareLocalCover() {
+    std::wstring track;
+    std::string sidecar;
+    {
+        const std::lock_guard<std::mutex> guard(g_lock);
+        if (!g_localArtPending) return;
+        g_localArtPending = false;
+        track = g_localTrack;
+        sidecar = g_localSidecar;
+    }
+    const auto art = sidecar.empty() ? shellCover(track) : sidecar;
+    const auto background = backgroundFor(art);
+    const std::lock_guard<std::mutex> guard(g_lock);
+    if (g_localTrack == track && g_localSidecar == sidecar) {
+        g_localArt = art;
+        g_localBg = background;
+    }
+}
+
 void run() {
     try {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
@@ -509,12 +581,14 @@ void run() {
     int lastVol = -1;
     int tick = 0;
     while (!g_stop.load()) {
+        try { prepareLocalCover(); } catch (...) {}
         try {
             if (!mgr) mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
             auto s = pick(mgr);
             if (!s) {
                 publishNone();
                 g_cmd.store(0);
+                g_seekSeconds.store(0);
             } else {
                 const std::wstring idRaw(s.SourceAppUserModelId());
                 const std::wstring id = lower(idRaw);
@@ -524,7 +598,8 @@ void run() {
                 if (cmd & 4) s.TrySkipNextAsync().get();
                 if (cmd & 8) s.TrySkipPreviousAsync().get();
                 int st = STOPPED;
-                switch (s.GetPlaybackInfo().PlaybackStatus()) {
+                const auto playbackInfo = s.GetPlaybackInfo();
+                switch (playbackInfo.PlaybackStatus()) {
                     case PS::Playing: st = PLAYING; g_lastId = id; break;
                     case PS::Paused:  st = PAUSED;  break;
                     default: st = STOPPED; break;
@@ -565,10 +640,16 @@ void run() {
                     using namespace std::chrono;
                     auto tl = s.GetTimelineProperties();
                     const long long dur = duration_cast<milliseconds>(tl.EndTime() - tl.StartTime()).count();
+                    const auto delta = g_seekSeconds.exchange(0);
+                    out.seekable = dur > 0 && playbackInfo.Controls().IsPlaybackPositionEnabled();
                     long long pos = duration_cast<milliseconds>(tl.Position() - tl.StartTime()).count();
                     if (st == PLAYING) {
                         const long long since = duration_cast<milliseconds>(winrt::clock::now() - tl.LastUpdatedTime()).count();
                         if (since > 0 && since < dur) pos += since;
+                    }
+                    if (out.seekable && delta) {
+                        const auto to = std::clamp(pos + 1000ll * delta, 0ll, dur);
+                        if (s.TryChangePlaybackPositionAsync(tl.StartTime().count() + to * 10000).get()) pos = to;
                     }
                     if (dur > 0) {
                         out.durMs = dur;
@@ -584,7 +665,7 @@ void run() {
             publishNone();
         }
         ++tick;
-        for (int i = 0; i < 40 && !g_stop.load() && g_cmd.load() == 0 && g_wantVol.load() < 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        for (int i = 0; i < 40 && !g_stop.load() && g_cmd.load() == 0 && g_wantVol.load() < 0 && g_seekSeconds.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     try { winrt::uninit_apartment(); } catch (...) {}
 }
@@ -606,16 +687,30 @@ void stop() {
     g_thread = nullptr;
 }
 
-void setSource(int s) { g_source = (s >= ANY && s <= SPOTIFAST) ? s : ANY; }
+void setSource(int s) { g_seekSeconds.store(0); g_source = (s == SPOTIFY || s == SPOTIFAST || s == TIDAL) ? s : ANY; }
 void play()  { g_cmd |= 1; }
 void pause() { g_cmd |= 2; }
 void next()  { g_cmd |= 4; }
 void prev()  { g_cmd |= 8; }
+void seekBy(int seconds) { g_seekSeconds.fetch_add(seconds); }
 void setVolume(int pct) { g_wantVol = pct < 0 ? 0 : (pct > 100 ? 100 : pct); }
 
 const char* icon(int i) {
     if (i < 0 || i > ICON_BRAND || !g_iconsReady.load(std::memory_order_acquire)) return "";
     return g_icons[i].c_str();
+}
+
+void localCover(const std::wstring& track, const char* sidecar, State& out) {
+    const std::lock_guard<std::mutex> guard(g_lock);
+    if (g_localTrack != track || g_localSidecar != sidecar) {
+        g_localTrack = track;
+        g_localSidecar = sidecar;
+        g_localArt.clear();
+        g_localBg.clear();
+        g_localArtPending = !track.empty();
+    }
+    if (!g_localArt.empty()) snprintf(out.art, sizeof out.art, "%s", g_localArt.c_str());
+    snprintf(out.bg, sizeof out.bg, "%s", g_localBg.c_str());
 }
 
 State get() {

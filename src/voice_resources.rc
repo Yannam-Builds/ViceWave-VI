@@ -1,8 +1,22 @@
 101 RCDATA "ViceWaveLogo.png"
+201 RCDATA "controller-icons/xbox-b.png"
+202 RCDATA "controller-icons/xbox-x.png"
+203 RCDATA "controller-icons/xbox-y.png"
+204 RCDATA "controller-icons/xbox-lt.png"
+205 RCDATA "controller-icons/xbox-rt.png"
+206 RCDATA "controller-icons/xbox-rs.png"
+207 RCDATA "controller-icons/xbox-view.png"
+208 RCDATA "controller-icons/playstation-circle.png"
+209 RCDATA "controller-icons/playstation-square.png"
+210 RCDATA "controller-icons/playstation-triangle.png"
+211 RCDATA "controller-icons/playstation-l2.png"
+212 RCDATA "controller-icons/playstation-r2.png"
+213 RCDATA "controller-icons/playstation-r3.png"
+214 RCDATA "controller-icons/playstation-create.png"
 
 1 VERSIONINFO
-FILEVERSION 1,0,1,0
-PRODUCTVERSION 1,0,1,0
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
 FILEFLAGSMASK 0x3F
 FILEFLAGS 0x0
 FILEOS 0x40004
@@ -15,12 +29,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Yannam-Builds"
             VALUE "FileDescription", "ViceWave radio station add-on for Kerosene"
-            VALUE "FileVersion", "1.0.1-rc1"
+            VALUE "FileVersion", "1.0.2"
             VALUE "InternalName", "SpotifyRadio"
             VALUE "LegalCopyright", "Copyright (c) 2026 Pranav Yannam. GPL-3.0-or-later."
             VALUE "OriginalFilename", "SpotifyRadio.asi"
             VALUE "ProductName", "ViceWave"
-            VALUE "ProductVersion", "1.0.1-rc1"
+            VALUE "ProductVersion", "1.0.2"
             VALUE "Comments", "https://github.com/Yannam-Builds/spotify-radio-kerosene"
         END
     END

@@ -154,7 +154,14 @@ HWND findGame(HWND own) {
 }
 
 class Renderer {
-    HWND hwnd = nullptr, game = nullptr;
+    HWND hwnd = nullptr, game = nullptr, seekWindow = nullptr;
+    ComPtr<IDXGISwapChain1> seekSwap;
+    ComPtr<IDCompositionTarget> seekWindowTarget;
+    ComPtr<IDCompositionVisual> seekVisual;
+    ComPtr<ID2D1Bitmap1> seekBitmap;
+    bool seekShown = false;
+    float seekScale = 1.f;
+    UINT seekWidth = 0, seekHeight = 0;
     HANDLE timer = nullptr;
     float scale = 1;  // pixels per card unit
     UINT pxW = 0, pxH = 0;
@@ -169,6 +176,7 @@ class Renderer {
     ComPtr<ID2D1Factory1> factory;
     ComPtr<ID2D1DeviceContext> dc;
     ComPtr<ID2D1Bitmap1> target;
+    std::array<ComPtr<ID2D1Bitmap1>, wheel_panel::iconCount> buttons;
     ComPtr<ID2D1Effect> gaussian;
     ComPtr<ID2D1SolidColorBrush> ink;
     ComPtr<ID2D1PathGeometry> prevGeo, nextGeo;
@@ -183,7 +191,7 @@ class Renderer {
     int current = 0, previous = 1;
     bool hasTrack = false;
     State st;
-    Spring morph, entry, trackFx{1, 0, 1}, artPop{1, 0, 1}, buttonPop{1, 0, 1}, pauseFx, viz;
+    Spring morph, entry, trackFx{1, 0, 1}, artPop{1, 0, 1}, buttonPop{1, 0, 1}, pauseFx, viz, volumeFx, volumeFill{1, 0, 1};
     std::array<Spring, 16> bars{};
     double lastStep = 0, lastFrame = -never, lastProgress = -never, trackTime = 0, start = 0;
 
@@ -195,11 +203,75 @@ class Renderer {
         wc.lpszClassName = L"ViceFXCard";
         if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) check(HRESULT_FROM_WIN32(GetLastError()), "RegisterClass");
         // Owned by the game window: above the game, never above other apps, hidden with it when it's minimized.
-        hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            wc.lpszClassName, L"ViceWave card", WS_POPUP, 0, 0, 1, 1, game, nullptr, wc.hInstance, nullptr);
-        if (!hwnd) check(HRESULT_FROM_WIN32(GetLastError()), "CreateWindowEx");
-        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        hwnd = makePopup(L"ViceWave card");
     }
+    HWND makePopup(const wchar_t* name) {
+        auto window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT |
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"ViceFXCard", name, WS_POPUP, 0, 0, 1, 1, game, nullptr, self(), nullptr);
+        if (!window) check(HRESULT_FROM_WIN32(GetLastError()), "Create overlay window");
+        SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA);
+        return window;
+    }
+
+    void seekVisibility(bool show) {
+        if (seekShown == show) return;
+        seekShown = show;
+        if (seekWindow) ShowWindow(seekWindow, show ? SW_SHOWNOACTIVATE : SW_HIDE);
+        if (show) dirty = true;
+    }
+
+    void placeSeek(bool gameVisible) {
+        if (!st.showSeek || !gameVisible) { seekVisibility(false); return; }
+        RECT client{};
+        POINT origin{};
+        if (!GetClientRect(game, &client) || !ClientToScreen(game, &origin)) { seekVisibility(false); return; }
+        if (!seekWindow) seekWindow = makePopup(L"ViceWave seek strip");
+        if (reinterpret_cast<HWND>(GetWindowLongPtrW(seekWindow, GWLP_HWNDPARENT)) != game)
+            SetWindowLongPtrW(seekWindow, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(game));
+        const float h = float(client.bottom), w = float(client.right);
+        const float s = std::clamp(std::min(h / 1080.f, w / seek_strip::width), .4f, 4.f);
+        const auto width = UINT(std::ceil(seek_strip::width * s));
+        const auto height = UINT(std::ceil(seek_strip::height * s));
+        if (!seekSwap || seekWidth != width || seekHeight != height || std::abs(s - seekScale) > .001f) {
+            seekBitmap.Reset();
+            if (seekSwap) {
+                immediate->ClearState();
+                immediate->Flush();
+                check(seekSwap->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0), "Resize seek strip");
+            } else {
+                ComPtr<IDXGIFactory2> factory;
+                check(swap->GetParent(IID_PPV_ARGS(&factory)), "Seek strip DXGI factory");
+                DXGI_SWAP_CHAIN_DESC1 desc{};
+                check(swap->GetDesc1(&desc), "Seek strip swap chain settings");
+                desc.Width = width;
+                desc.Height = height;
+                check(factory->CreateSwapChainForComposition(d3d.Get(), &desc, nullptr, &seekSwap), "Create seek strip swap chain");
+                check(comp->CreateTargetForHwnd(seekWindow, TRUE, &seekWindowTarget), "Create seek strip window target");
+                check(comp->CreateVisual(&seekVisual), "Create seek strip visual");
+                check(seekVisual->SetContent(seekSwap.Get()), "Bind seek strip swap chain");
+                check(seekWindowTarget->SetRoot(seekVisual.Get()), "Set seek strip composition root");
+                check(comp->Commit(), "Commit seek strip");
+            }
+            ComPtr<IDXGISurface> surface;
+            check(seekSwap->GetBuffer(0, IID_PPV_ARGS(&surface)), "Seek strip back buffer");
+            const auto flags = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+            const auto props = bitmapProps(flags, 96 * s);
+            check(dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &seekBitmap), "Bind seek strip bitmap");
+            seekWidth = width;
+            seekHeight = height;
+            seekScale = s;
+            dirty = true;
+        }
+        const int x = origin.x + int((w - width) / 2);
+        const int y = origin.y + int(h * st.seekY / 100.f - seek_strip::railY * s);
+        RECT current{};
+        GetWindowRect(seekWindow, &current);
+        if (current.left != x || current.top != y || UINT(current.right - current.left) != width ||
+            UINT(current.bottom - current.top) != height)
+            SetWindowPos(seekWindow, nullptr, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
+        seekVisibility(true);
+    }
+
     // Same rules as the classic card: scaled by the game's height and Card Size, placed by Card X / Y in the free space.
     bool place() {
         if (!game || !IsWindow(game)) game = findGame(hwnd);
@@ -211,20 +283,26 @@ class Renderer {
         if (!GetClientRect(game, &client) || !ClientToScreen(game, &origin)) return false;
         const float W = float(client.right), H = float(client.bottom);
         if (W < 200 || H < 150) return false;
-        const float s = std::clamp(std::min({H / 1080.f * st.size / 100.f, W / width, H / height}), .4f, 4.f);
-        if (std::abs(s - scale) > .001f || !pxW) resize(s);
-        const int x = origin.x + int((W - pxW) * unit(st.cardX / 100.f));
-        const int y = origin.y + int((H - pxH) * unit(st.cardY / 100.f));
+        constexpr float wheelMargin = 5.f;
+        const float unitsW = st.showWheel ? wheel_panel::width + 2 * wheelMargin : width;
+        const float unitsH = st.showWheel ? wheel_panel::height(st.wheel) + 2 * wheelMargin : height;
+        const float preferredScale = H / 1080.f * (st.showWheel ? 1.f : st.size / 100.f);
+        const float s = std::clamp(std::min({preferredScale, W / unitsW, H / unitsH}), .4f, 4.f);
+        const auto w = UINT(std::ceil(unitsW * s)), h = UINT(std::ceil(unitsH * s));
+        if (std::abs(s - scale) > .001f || w != pxW || h != pxH) resize(s, w, h);
+        const int x = origin.x + int(st.showWheel ? 32 * s : (W - pxW) * unit(st.cardX / 100.f));
+        const int y = origin.y + int(st.showWheel ? std::max(0.f, std::min(H * .26f, H - pxH - 12 * s)) :
+            (H - pxH) * unit(st.cardY / 100.f));
         RECT now{};
         GetWindowRect(hwnd, &now);
         if (now.left != x || now.top != y || UINT(now.right - now.left) != pxW || UINT(now.bottom - now.top) != pxH)
             SetWindowPos(hwnd, nullptr, x, y, int(pxW), int(pxH), SWP_NOACTIVATE | SWP_NOZORDER);
         return true;
     }
-    void resize(float s) {
+    void resize(float s, UINT w, UINT h) {
         scale = s;
-        pxW = UINT(std::ceil(width * s));
-        pxH = UINT(std::ceil(height * s));
+        pxW = w;
+        pxH = h;
         if (!swap) return;
         dc->SetTarget(nullptr);
         target.Reset();
@@ -308,6 +386,12 @@ class Renderer {
     }
     void releaseGraphics() noexcept {
         if (dc) dc->SetTarget(nullptr);
+        if (seekVisual) seekVisual->SetContent(nullptr);
+        if (seekWindowTarget) seekWindowTarget->SetRoot(nullptr);
+        seekBitmap.Reset();
+        seekVisual.Reset();
+        seekWindowTarget.Reset();
+        seekSwap.Reset();
         if (visual) visual->SetContent(nullptr);
         if (windowTarget) windowTarget->SetRoot(nullptr);
         if (comp) comp->Commit();
@@ -315,6 +399,7 @@ class Renderer {
         for (auto& t : tracks) t.release();
         cardMask = {}; pillMask = {};
         wholeLayer.Reset(); textLayer.Reset(); artLayer.Reset();
+        for (auto& button : buttons) button.Reset();
         ink.Reset(); prevGeo.Reset(); nextGeo.Reset(); gaussian.Reset();
         target.Reset(); dc.Reset(); factory.Reset();
         visual.Reset(); windowTarget.Reset(); comp.Reset(); swap.Reset();
@@ -329,6 +414,7 @@ class Renderer {
     void recover() noexcept {
         try {
             gpu();
+            if (st.showWheel || st.showSeek) loadButtons();
             for (auto& t : tracks) if (t.ready) prepareArt(t);
             rebuilding = false;
             dirty = true;
@@ -493,6 +579,10 @@ class Renderer {
     void apply(const State& next) {
         const bool first = !hasTrack;
         const std::wstring key = next.title + L"\x1f" + next.artist + L"\x1f" + next.art;
+        if ((next.showWheel || next.showSeek) && !buttons[0]) loadButtons();
+        if (next.showVolume && !st.showVolume) volumeFill.reset(next.previousVolume);
+        volumeFill.target = next.volume;
+        volumeFx.target = next.showVolume ? 1.f : 0.f;
         st = next;
         if (first || key != tracks[current].key) {
             if (first) {
@@ -596,18 +686,168 @@ class Renderer {
         if (opacity < .001f) return;
         image(t.artBrush.Get(), false, art, radius, opacity);
     }
+    void loadButtons() {
+        for (size_t i = 0; i < buttons.size(); ++i) {
+            const HRSRC resource = FindResourceW(self(), MAKEINTRESOURCEW(wheel_panel::iconResource + i),
+                MAKEINTRESOURCEW(10));
+            if (!resource) continue;
+            const auto buffer = static_cast<BYTE*>(LockResource(LoadResource(self(), resource)));
+            const DWORD bytes = SizeofResource(self(), resource);
+            ComPtr<IWICStream> stream;
+            ComPtr<IWICBitmapDecoder> decoder;
+            ComPtr<IWICBitmapFrameDecode> frame;
+            ComPtr<IWICFormatConverter> converter;
+            if (!buffer || !bytes || FAILED(wic->CreateStream(&stream)) ||
+                FAILED(stream->InitializeFromMemory(buffer, bytes)) ||
+                FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder)) ||
+                FAILED(decoder->GetFrame(0, &frame)) || FAILED(wic->CreateFormatConverter(&converter)) ||
+                FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                    nullptr, 0, WICBitmapPaletteTypeCustom))) continue;
+            dc->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &buttons[i]);
+        }
+    }
+
+    void drawWheel() {
+        struct Paint {
+            Renderer& renderer;
+            void surface(float x, float y, float w, float h, float radius) {
+                auto bounds = RectF(x, y, x + w, y + h);
+                auto& r = renderer;
+                r.fill(bounds, radius, color(0x171323, .97f));
+                if (y == 0) r.image(r.tracks[r.current].blurBrush.Get(), true, bounds, radius, .80f);
+                r.fill(bounds, radius, color(0x100e19, y == 0 ? .68f : .45f));
+                r.ink->SetColor(color(0xffffff, .10f));
+                r.dc->DrawRoundedRectangle(rounded(RectF(x + .5f, y + .5f, x + w - .5f, y + h - .5f), radius - .5f),
+                    r.ink.Get(), 1);
+            }
+            void box(float x, float y, float w, float h, float radius, unsigned rgb, float alpha) {
+                renderer.fill(RectF(x, y, x + w, y + h), radius, color(rgb, alpha));
+            }
+            void text(const char* line, float x, float y, wheel_panel::Face face, unsigned rgb, float alpha, int align) {
+                wchar_t text[256]{};
+                const int size = MultiByteToWideChar(CP_UTF8, 0, line, -1, text, std::size(text));
+                if (size <= 1) return;
+                auto& r = renderer;
+                auto* font = face == wheel_panel::Face::Title ? r.titleFont.Get() :
+                    face == wheel_panel::Face::Body ? r.bodyFont.Get() :
+                    face == wheel_panel::Face::Strong ? r.pillFont.Get() : r.smallFont.Get();
+                font->SetTextAlignment(align == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER :
+                    align == 2 ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
+                const auto clip = RectF(align == 1 ? x - 37 : align == 2 ? x - 68 : x, y,
+                    align == 1 ? x + 37 : align == 2 ? x : wheel_panel::width - 10, y + 24);
+                r.ink->SetColor(color(rgb, alpha));
+                r.dc->DrawText(text, size - 1, font, clip, r.ink.Get(),
+                    D2D1_DRAW_TEXT_OPTIONS_NO_SNAP | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            }
+            void icon(wheel_panel::Icon icon, float x, float y, float size, float opacity) {
+                auto* bitmap = renderer.buttons[static_cast<size_t>(icon) - 1].Get();
+                if (bitmap) renderer.dc->DrawBitmap(bitmap, RectF(x, y, x + size, y + size), opacity,
+                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+            }
+        } paint{*this};
+        dc->SetTransform(Matrix3x2F::Translation(5, 5));
+        wheel_panel::draw(paint, st.wheel);
+        dc->SetTransform(Matrix3x2F::Identity());
+    }
+
+    HRESULT drawSeek() {
+        struct Paint {
+            Renderer& renderer;
+            void box(float x, float y, float w, float h, float radius, unsigned rgb, float alpha) {
+                renderer.fill(RectF(x, y, x + w, y + h), radius, color(rgb, alpha));
+            }
+            void icon(wheel_panel::Icon icon, float x, float y, float size, float opacity) {
+                auto* bitmap = renderer.buttons[static_cast<size_t>(icon) - 1].Get();
+                if (bitmap) renderer.dc->DrawBitmap(bitmap, RectF(x, y, x + size, y + size), opacity,
+                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+            }
+            void text(const char* label, float x, float y, int align) {
+                wchar_t line[24]{};
+                const int size = MultiByteToWideChar(CP_UTF8, 0, label, -1, line, std::size(line));
+                if (size <= 1) return;
+                auto& r = renderer;
+                auto* font = r.pillFont.Get();
+                font->SetTextAlignment(align == 2 ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
+                const auto bounds = RectF(align == 2 ? x - 56 : x, y, align == 2 ? x : x + 56, y + 23);
+                r.ink->SetColor(color(0x0d0915, .95f));
+                r.dc->DrawText(line, size - 1, font, RectF(bounds.left + 1, bounds.top + 1,
+                    bounds.right + 1, bounds.bottom + 1), r.ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                r.ink->SetColor(color(0xf5f2f7, .97f));
+                r.dc->DrawText(line, size - 1, font, bounds, r.ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            }
+        } paint{*this};
+        dc->SetTarget(seekBitmap.Get());
+        dc->SetDpi(96 * seekScale, 96 * seekScale);
+        dc->BeginDraw();
+        dc->SetTransform(Matrix3x2F::Identity());
+        dc->Clear(ColorF(0, 0.f));
+        {   // A dark glass panel behind the strip, like the player card, so it reads over any scene. It grows to hold
+            // the volume bar while that shows.
+            const float va = unit(volumeFx.x);
+            const float top = st.seekMetadata ? 0.f : seek_strip::timelineY - 2;
+            const float bottom = mix(seek_strip::timelineY + 33, seek_strip::volumeY + 9, va);
+            const auto panel = RectF(1, top + 1, seek_strip::width - 1, bottom);
+            for (int i = 4; i >= 0; --i) {   // a soft shadow under it
+                const float e = float(i);
+                fill(RectF(panel.left - e, panel.top - e + 2, panel.right + e, panel.bottom + e + 2), 14 + e,
+                     color(0x090714, .05f));
+            }
+            fill(panel, 14, color(0x100e19, .74f));
+            ink->SetColor(color(0xffffff, .10f));
+            dc->DrawRoundedRectangle(rounded(RectF(panel.left + .5f, panel.top + .5f, panel.right - .5f, panel.bottom - .5f), 13.5f),
+                ink.Get(), 1);
+        }
+        if (st.seekMetadata) {
+            const auto label = [&](const std::wstring& text, IDWriteTextFormat* font, float y, unsigned rgb) {
+                if (text.empty()) return;
+                font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                constexpr auto options = D2D1_DRAW_TEXT_OPTIONS_NO_SNAP | D2D1_DRAW_TEXT_OPTIONS_CLIP;
+                ink->SetColor(color(0x0d0915, .95f));
+                dc->DrawText(text.data(), UINT32(text.size()), font, RectF(5, y + 1, seek_strip::width - 3, y + 22),
+                    ink.Get(), options);
+                ink->SetColor(color(rgb, 1));
+                dc->DrawText(text.data(), UINT32(text.size()), font, RectF(4, y, seek_strip::width - 4, y + 21),
+                    ink.Get(), options);
+                font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            };
+            label(st.title, titleFont.Get(), 2, 0xf5f2f7);
+            label(st.artist, bodyFont.Get(), 23, 0xd4ceda);
+        }
+        dc->SetTransform(Matrix3x2F::Translation(0, seek_strip::timelineY));
+        seek_strip::draw(paint, position(), st.duration, st.seekPrompts, st.seekDirection);
+        dc->SetTransform(Matrix3x2F::Identity());
+        if (const float va = unit(volumeFx.x); va > .001f) {   // the receiver volume, as on the card, while it changes
+            constexpr float left = 111, right = 281, y = seek_strip::volumeY;
+            const float dot = mix(left, right, unit(volumeFill.x));
+            fill(RectF(left, y - 1.5f, right, y + 1.5f), 1.5f, color(0xffffff, .24f * va));
+            fill(RectF(left, y - 1.5f, dot, y + 1.5f), 1.5f, color(0xff84ba, .95f * va));
+            fill(RectF(dot - 3.5f, y - 3.5f, dot + 3.5f, y + 3.5f), 3.5f, color(0xffffff, .95f * va));
+        }
+        const HRESULT result = dc->EndDraw();
+        dc->SetTarget(target.Get());
+        dc->SetDpi(96 * scale, 96 * scale);
+        return result;
+    }
+
     HRESULT draw(double now) noexcept {
         dc->BeginDraw();
         dc->Clear(ColorF(0, 0.f));
+        if (st.showWheel) {
+            drawWheel();
+            return dc->EndDraw();
+        }
         const float in = unit(entry.x), pill = unit(morph.x);
         if (in > .0001f && hasTrack) {
             const float w = mix(360, 250, pill), h = mix(112, 48, pill), r = mix(16, 24, pill);
             // The pill rests where the card was: centred on it, or on its left or right edge (bottom-aligned).
-            const float ax = st.shrink == 0 ? 0.f : st.shrink == 2 ? 1.f : .5f, ay = st.shrink == 1 ? .5f : 1.f;
+            const int spot = std::clamp(st.shrink, 0, 8);   // 3 x 3 on the big card: top / middle / bottom, left / centre / right
+            const float ax = (spot % 3) * .5f, ay = (spot / 3) * .5f;
             const float x = margin + (360 - w) * ax, y = margin + (112 - h) * ay, base = y + h;
             const auto card = RectF(x, y, x + w, base);
             const float sc = mix(.92f, 1, in);
-            const float drift = st.shrink == 2 ? 6.f : st.shrink == 1 ? 0.f : -6.f;
+            const float drift = (ax - .5f) * 12.f;
             dc->SetTransform(Matrix3x2F::Scale(sc, sc, Point2F(x + w * ax, y + h * ay)) * Matrix3x2F::Translation(drift * (1 - in), 15 * (1 - in)));
             const bool fade = in < .999f;
             if (fade) dc->PushLayer(LayerParameters1(InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, Matrix3x2F::Identity(), in), wholeLayer.Get());
@@ -661,7 +901,17 @@ class Renderer {
                 scrolling(title.titleLayout.Get(), title.titleWidth, tx, y + 10 + slide, 230, cardMask, a * cardAlpha, age, clip);
                 scrolling(title.artistLayout.Get(), title.artistWidth, tx, y + 32 + slide, 230, cardMask, a * cardAlpha * .70f, age, clip);
                 dc->PopAxisAlignedClip();
-                controls(x + (116 + w - 14) / 2, y + h * .63f, cardAlpha);
+                const float volume = unit(volumeFx.x);
+                const float center = x + (116 + w - 14) / 2, row = y + h * .63f;
+                controls(center, row, cardAlpha * unit(1 - 2 * volume));
+                const float volumeAlpha = cardAlpha * unit(2 * volume - 1);
+                if (volumeAlpha > .001f) {
+                    const float left = center - 70, right = center + 70;
+                    const float dot = mix(left, right, unit(volumeFill.x));
+                    fill(RectF(left, row - 2, right, row + 2), 2, color(0xffffff, .24f * volumeAlpha));
+                    fill(RectF(left, row - 2, dot, row + 2), 2, color(0xff84ba, .95f * volumeAlpha));
+                    fill(RectF(dot - 3.5f, row - 3.5f, dot + 3.5f, row + 3.5f), 3.5f, color(0xffffff, .95f * volumeAlpha));
+                }
                 if (timeline) {
                     const float trackL = x + 142, trackR = x + w - 37, barY = base - 17;
                     const float fraction = unit(float(pos / st.duration));
@@ -695,6 +945,7 @@ class Renderer {
         lastStep = now;
         morph.step(dt, 265, 30); entry.step(dt, 255, 27); trackFx.step(dt, 205, 30);
         artPop.step(dt, 310, 16); buttonPop.step(dt, 350, 18); pauseFx.step(dt, 280, 29); viz.step(dt, 225, 30);
+        volumeFx.step(dt, 400, 40); volumeFill.step(dt, 300, 30);
         if (st.visualizer || viz.active() || viz.x > 0) {
             // The bars follow the music's loudness; each bar sways on its own so they read like a spectrum.
             const double t = now - start;
@@ -706,11 +957,15 @@ class Renderer {
             }
         }
     }
-    bool onScreen() const { return st.show || entry.active() || entry.x > 0; }
+    bool onScreen() const { return st.showWheel || (!st.wheelActive && (st.show || entry.active() || entry.x > 0)); }
     std::pair<bool, double> motion(double now) const {
+        // The volume bar under the seek strip animates on its own, with the card hidden behind the wheel.
+        if (seekShown && (volumeFx.active() || (volumeFx.x > .001f && volumeFill.active()))) return {true, never};
+        if (st.showWheel) return {false, never};
         if (entry.active()) return {true, never};
         if (!onScreen() || !hasTrack) return {false, never};
-        if (morph.active() || trackFx.active() || artPop.active() || buttonPop.active() || pauseFx.active() || viz.active() ||
+        if (morph.active() || trackFx.active() || artPop.active() || buttonPop.active() || pauseFx.active() || viz.active() || volumeFx.active() ||
+            (volumeFx.x > .001f && volumeFill.active()) ||
             (st.visualizer && st.playing)) return {true, never};
         const auto& t = tracks[current];
         const double age = (std::max)(0., now - trackTime - .30);
@@ -735,6 +990,7 @@ public:
     ~Renderer() {
         releaseGraphics();
         if (timer) CloseHandle(timer);
+        if (seekWindow) DestroyWindow(seekWindow);
         if (hwnd) DestroyWindow(hwnd);
         UnregisterClassW(L"ViceFXCard", self());
     }
@@ -770,29 +1026,38 @@ public:
                     if (g_hasState) { next = g_pending; g_hasState = false; fresh = true; }
                 }
                 if (fresh) apply(next);
-                if (now >= nextPlace || fresh) {
+                if (now >= nextPlace || fresh || (st.showSeek && !seekSwap)) {
                     nextPlace = now + .1;
                     const bool where = place();
                     setShown(where && onScreen() && hasTrack);
+                    placeSeek(where);
                 }
             } catch (const GraphicsError& e) {
                 if (graphicsUp && lostDevice(e.code)) { scheduleRecovery(e.code, e.what()); continue; }
                 throw;
             }
-            if (!shown) { waitUntil(std::min(nextPlace, now + .25)); continue; }
+            if (!shown && !seekShown) { waitUntil(std::min(nextPlace, now + .25)); continue; }
             const auto state = motion(now);
             const double progressAt = st.playing && st.duration > 0 ? lastProgress + .25 : never;
             const double animationAt = state.first ? now : now + state.second;
             const double renderAt = (std::max)(lastFrame + period, dirty ? now : (std::min)(progressAt, animationAt));
             if (now >= renderAt) {
                 update(now);
-                const HRESULT drawn = draw(now);
+                const HRESULT drawn = shown ? draw(now) : S_OK;
                 if (FAILED(drawn)) {
                     if (lostDevice(drawn)) { scheduleRecovery(drawn, "EndDraw"); continue; }
                     say("drawing stopped (0x%08lx)", static_cast<unsigned long>(drawn));
                     return;
                 }
-                const HRESULT hr = swap->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+                HRESULT hr = shown ? swap->Present(0, DXGI_PRESENT_DO_NOT_WAIT) : S_OK;
+                if (seekShown && (SUCCEEDED(hr) || hr == DXGI_ERROR_WAS_STILL_DRAWING)) {
+                    const HRESULT result = drawSeek();
+                    if (FAILED(result)) hr = result;
+                    else {
+                        const HRESULT presented = seekSwap->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+                        if (FAILED(presented)) hr = presented;
+                    }
+                }
                 if (FAILED(hr) && hr != DXGI_ERROR_WAS_STILL_DRAWING) {
                     if (lostDevice(hr)) { scheduleRecovery(hr, "Present"); continue; }
                     say("present stopped (0x%08lx)", static_cast<unsigned long>(hr));
@@ -802,7 +1067,7 @@ public:
                 lastProgress = now;
                 dirty = hr == DXGI_ERROR_WAS_STILL_DRAWING;
                 // Fully gone: hide the window so the compositor has nothing to blend.
-                if (!st.show && !entry.active() && entry.x <= 0) setShown(false);
+                if (!st.showWheel && !st.show && !entry.active() && entry.x <= 0) setShown(false);
             } else {
                 waitUntil((std::min)({renderAt, nextPlace}));
             }

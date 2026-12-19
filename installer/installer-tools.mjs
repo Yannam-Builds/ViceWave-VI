@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { printBanner, terminal } from './installer-banner.mjs';
 import { radioIconMatches } from './installer-radio-icon.mjs';
 import { chooseFolders, findOldAddons, loadPaths } from './installer-menu.mjs';
+import { toolsFolder } from './installer-extras.mjs';
 
 const addon = 'SpotifyRadio.asi';
 
@@ -20,14 +21,24 @@ export function iconFiles(game) {
 // What an uninstall would touch: the add-on (and the copies setup kept of older versions), and the icon.
 export function uninstallPlan(game, mods) {
     const files = fs.readdirSync(mods)
-        .filter(name => name === addon || name.startsWith(addon + '.previous'))
+        .filter(name => name === addon || name.startsWith(addon + '.previous') || name === 'server-library.mjs')
         .map(name => path.join(mods, name));
     const { archive, backup } = iconFiles(game);
-    return { files, archive, backup, restoreIcon: fs.existsSync(backup) && fs.existsSync(archive) };
+    const tools = toolsFolder(mods);
+    return { files, archive, backup, restoreIcon: fs.existsSync(backup) && fs.existsSync(archive),
+        tools: fs.existsSync(tools) ? tools : null };
 }
 
 export function uninstall(plan) {
     for (const file of plan.files) fs.unlinkSync(file);
+    // The import tools move to a backup beside them: a cookies file the player saved there stays theirs.
+    if (plan.tools) {
+        const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+        const target = path.resolve(plan.tools, '..', '_backup', 'ViceWaveTools-' + stamp);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.renameSync(plan.tools, target);
+        plan.toolsBackup = target;
+    }
     if (!plan.restoreIcon) return false;
     // Keep the patched archive until the original is back in place.
     const patched = plan.archive + '.vicewave-uninstalling';
@@ -136,17 +147,19 @@ async function main(mode) {
         ui.section('Review uninstall');
         if (!plan.files.length) ui.row('Add-on', 'not installed in ' + chosen.mods);
         plan.files.forEach(file => ui.row('Removes', file));
+        if (plan.tools) ui.row('Moves', plan.tools + ' (yt-dlp, FFmpeg, sign-in) to a backup folder');
         if (plan.restoreIcon) ui.row('Restores', 'the original WKTT icon from ' + plan.backup);
         else ui.row('Icon', 'no backup found, left as it is');
         ui.note('The icon is shared by every build that uses this game folder.');
         ui.write('');
-        if (!plan.files.length && !plan.restoreIcon) { ui.note('Nothing to remove.'); return; }
+        if (!plan.files.length && !plan.restoreIcon && !plan.tools) { ui.note('Nothing to remove.'); return; }
         if (!/^y(?:es)?$/i.test(await answer('Uninstall ViceWave? [y/N]'))) { ui.note('Cancelled. No files changed.'); return; }
         ui.section('Uninstalling');
         const restored = uninstall(plan);
         ui.section('Done');
         ui.note('ViceWave is removed' + (restored ? ' and the WKTT icon is back.' : '.'));
-        ui.note('Its settings stay in Kerosene and are ignored without the add-on.');
+        if (plan.toolsBackup) ui.row('Tools backup', plan.toolsBackup);
+        ui.note('Its settings stay in Kerosene and are ignored without the add-on. The station folder (ViceWaveStation) stays for a reinstall.');
     } finally {
         prompts.close();
     }

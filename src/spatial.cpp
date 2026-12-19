@@ -12,30 +12,62 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
-#include <cmath>
 #include <mutex>
 #include <memory>
 #include <string>
 #include <thread>
 
 #include "spatial.h"
+#include "player.h"
 
 namespace spatial {
 namespace {
 
 using Microsoft::WRL::ComPtr;
 constexpr std::size_t queueSize = 6;
-constexpr UINT32 sampleRate = 44100;
+constexpr UINT32 sampleRate = 48000;   // capture and playback at the game mixer's rate
 constexpr UINT32 maxFrames = 4096;
 
 std::mutex requestLock;
 Mix requested;
+bool localRequested = false;
 std::wstring targetApp = L"spotify.exe";   // empty: any app playing on a separate output
 std::thread worker;
 std::atomic<bool> stopping{false};
 std::atomic<Status> playback{Status::Idle};
 std::atomic<float> inPeak{0}, outPeak{0};
-std::atomic<float> recent{0};   // the latest captured block's peak, for the visualizer   // loudest sample since the last level() read, 0..1
+std::atomic<float> recent{0};
+// Captured audio waiting for the game mixer: a single-writer (capture thread), single-reader (the game's
+// decoder, under game_radio's lock) float ring with no lock, so the game's audio thread never waits on capture.
+constexpr std::size_t gameCapacity = 131072;   // frames, about 2.73 s
+std::array<float, gameCapacity * 2> gameRing{};
+std::atomic<std::size_t> gameWrite{0}, gameRead{0};
+std::atomic<bool> gamePush{false}, gameMute{false};
+std::atomic<unsigned> gameFlush{0};
+void pushGameFloat(const float* samples, UINT32 frames) {
+    const std::size_t w = gameWrite.load(std::memory_order_relaxed);
+    const std::size_t r = gameRead.load(std::memory_order_acquire);
+    const std::size_t room = gameCapacity - (w - r);
+    const std::size_t n = (std::min<std::size_t>)(frames, room);   // full: the reader stalled, drop the rest
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t at = (w + i) % gameCapacity;
+        gameRing[2 * at] = samples ? samples[2 * i] : 0.f;
+        gameRing[2 * at + 1] = samples ? samples[2 * i + 1] : 0.f;
+    }
+    gameWrite.store(w + n, std::memory_order_release);
+}
+void pushGameShort(const short* samples, UINT32 frames) {
+    const std::size_t w = gameWrite.load(std::memory_order_relaxed);
+    const std::size_t r = gameRead.load(std::memory_order_acquire);
+    const std::size_t room = gameCapacity - (w - r);
+    const std::size_t n = (std::min<std::size_t>)(frames, room);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t at = (w + i) % gameCapacity;
+        gameRing[2 * at] = samples ? samples[2 * i] / 32768.f : 0.f;
+        gameRing[2 * at + 1] = samples ? samples[2 * i + 1] / 32768.f : 0.f;
+    }
+    gameWrite.store(w + n, std::memory_order_release);
+}
 
 struct Route {
     DWORD pid = 0;
@@ -107,6 +139,7 @@ Route findRoute(IMMDeviceEnumerator& devices, const std::wstring& app, const std
             if (any) {
                 if (pid == self || identity->IsSystemSoundsSession() == S_OK || id == route.output ||
                     (!sink.empty() && id != sink)) continue;
+                if (_wcsicmp(pathForProcess(pid).c_str(), L"AppleMusic.exe") == 0) continue;
                 if (pid == current.pid && id == current.sink) { keep = route; keep.pid = pid; keep.sink = id; }
                 if (!route.pid) { route.pid = pid; route.sink = id; }
                 continue;
@@ -144,6 +177,68 @@ public:
     }
 };
 
+// The synthetic speaker mix is shared by desktop capture and the local library.
+void mixSamples(const short* input, short* output, UINT32 frames, Mix mix, float& filtered) {
+    const float filter = 1.f - std::exp(-6.2831853f * mix.cutoff / sampleRate);
+    float peakIn = 0, peakOut = 0;
+    for (UINT32 i = 0; i < frames; ++i) {
+        const float left = input ? input[2*i] : 0.f;
+        const float right = input ? input[2*i+1] : 0.f;
+        if (mix.mode == Mode::Emitter) filtered += filter * ((left + right) * .5f - filtered);
+        output[2*i] = static_cast<short>((mix.mode == Mode::Emitter ? filtered : left) * mix.left);
+        output[2*i+1] = static_cast<short>((mix.mode == Mode::Emitter ? filtered : right) * mix.right);
+        peakIn = std::max(peakIn, std::max(std::abs(left), std::abs(right)));
+        peakOut = std::max(peakOut, static_cast<float>(std::max(std::abs(int(output[2*i])), std::abs(int(output[2*i+1])))));
+    }
+    recent = peakIn / 32768.f;
+    if (peakIn / 32768.f > inPeak.load()) inPeak = peakIn / 32768.f;
+    if (peakOut / 32768.f > outPeak.load()) outPeak = peakOut / 32768.f;
+}
+
+class LocalOutput {
+public:
+    LocalOutput() {
+        WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, sampleRate, sampleRate * 4, 4, 16, 0};
+        ready = SUCCEEDED(XAudio2Create(&engine)) &&
+            SUCCEEDED(engine->CreateMasteringVoice(&master, 2, sampleRate)) &&
+            SUCCEEDED(engine->CreateSourceVoice(&voice, &format)) &&
+            SUCCEEDED(voice->Start());
+    }
+
+    ~LocalOutput() {
+        if (voice) voice->DestroyVoice();
+        if (master) master->DestroyVoice();
+    }
+
+    Status process(Mix mix) {
+        if (!ready) return Status::Unavailable;
+        XAUDIO2_VOICE_STATE state{};
+        voice->GetState(&state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+        while (state.BuffersQueued < queue.size()) {
+            auto& out = queue[next];
+            const auto frames = static_cast<UINT32>(player::read(out.data(), out.size() / 2));
+            if (!frames) return state.BuffersQueued ? Status::Playing : Status::WaitingForAudio;
+            mixSamples(out.data(), out.data(), frames, mix, filtered);
+            XAUDIO2_BUFFER block{};
+            block.AudioBytes = frames * 4;
+            block.pAudioData = reinterpret_cast<const BYTE*>(out.data());
+            if (FAILED(voice->SubmitSourceBuffer(&block))) return Status::Unavailable;
+            next = (next + 1) % queue.size();
+            ++state.BuffersQueued;
+        }
+        return Status::Playing;
+    }
+
+private:
+    ComPtr<IXAudio2> engine;
+    IXAudio2MasteringVoice* master = nullptr;
+    IXAudio2SourceVoice* voice = nullptr;
+    std::array<std::array<short, 480 * 2>, 2> queue{};
+    std::size_t next = 0;
+    float filtered = 0;
+    bool ready = false;
+};
+
 class Stream {
 public:
     explicit Stream(const Route& route) {
@@ -165,13 +260,18 @@ public:
             }
         }
         if (!client) return;
-        WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, sampleRate, sampleRate * 4, 4, 16, 0};
-        if (FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-            2000000, 0, &format, nullptr)) ||
+        WAVEFORMATEX pcmFmt{WAVE_FORMAT_PCM, 2, sampleRate, sampleRate * 4, 4, 16, 0};
+        WAVEFORMATEX floatFmt{WAVE_FORMAT_IEEE_FLOAT, 2, sampleRate, sampleRate * 8, 8, 32, 0};
+        HRESULT initHr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+            2000000, 0, &floatFmt, nullptr);
+        if (SUCCEEDED(initHr)) captureFloat = true;
+        else initHr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+            2000000, 0, &pcmFmt, nullptr);
+        if (FAILED(initHr) ||
             FAILED(client->GetService(IID_PPV_ARGS(&capture))) ||
             FAILED(XAudio2Create(&engine)) ||
             FAILED(engine->CreateMasteringVoice(&master, 2, sampleRate, 0, route.output.c_str())) ||
-            FAILED(engine->CreateSourceVoice(&voice, &format)) ||
+            FAILED(engine->CreateSourceVoice(&voice, &pcmFmt)) ||
             FAILED(voice->Start()) || FAILED(client->Start())) return;
         good = true;
     }
@@ -193,32 +293,31 @@ public:
             BYTE* bytes = nullptr;
             DWORD flags = 0;
             if (FAILED(capture->GetBuffer(&bytes, &frames, &flags, nullptr, nullptr))) return false;
+            const bool silent = !bytes || (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+            // The game route gets every captured block, whatever the speaker queue below is doing.
+            if (gamePush.load(std::memory_order_relaxed)) {
+                if (captureFloat) pushGameFloat(silent ? nullptr : reinterpret_cast<const float*>(bytes), frames);
+                else pushGameShort(silent ? nullptr : reinterpret_cast<const short*>(bytes), frames);
+            }
             XAUDIO2_VOICE_STATE state{};
             voice->GetState(&state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
             const bool available = frames <= maxFrames && state.BuffersQueued < queueSize;
             auto& out = queue[next];
             if (available) {
-                const auto* samples = reinterpret_cast<const short*>(bytes);
-                const bool silent = !samples || (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
-                const float filter = 1.f - std::exp(-6.2831853f * mix.cutoff / sampleRate);
-                for (UINT32 i = 0; i < frames; ++i) {
-                    const float l = silent ? 0.f : samples[2*i];
-                    const float r = silent ? 0.f : samples[2*i+1];
-                    sawSamples = sawSamples || l != 0.f || r != 0.f;
-                    const float mono = (l + r) * .5f;
-                    filtered += filter * (mono - filtered);
-                    out[2*i] = static_cast<short>((mix.mode == Mode::Emitter ? filtered : l) * mix.left);
-                    out[2*i+1] = static_cast<short>((mix.mode == Mode::Emitter ? filtered : r) * mix.right);
-                    const float a = (std::max)(std::fabs(l), std::fabs(r)) / 32768.f;
-                    const float b = (std::max)(std::abs(int(out[2*i])), std::abs(int(out[2*i+1]))) / 32768.f;
-                    if (a > peakIn) peakIn = a;
-                    if (b > peakOut) peakOut = b;
+                const short* mixIn = nullptr;
+                if (!silent) {
+                    if (captureFloat) {
+                        const auto* fs = reinterpret_cast<const float*>(bytes);
+                        for (UINT32 i = 0; i < frames * 2; ++i)
+                            scratch[i] = static_cast<short>(std::clamp(std::lround(fs[i] * 32767.f), -32768l, 32767l));
+                        mixIn = scratch.data();
+                    } else mixIn = reinterpret_cast<const short*>(bytes);
                 }
+                mixSamples(mixIn, out.data(), frames, mix, filtered);
+                sawSamples = sawSamples || recent.load() > 0;
+                if (gameMute.load(std::memory_order_relaxed))
+                    std::fill(out.begin(), out.begin() + frames * 2, short(0));   // heard through the game instead
             }
-            if (available) recent = peakIn;
-            if (peakIn > inPeak.load()) inPeak = peakIn;
-            if (peakOut > outPeak.load()) outPeak = peakOut;
-            peakIn = peakOut = 0;
             if (FAILED(capture->ReleaseBuffer(frames))) return false;
             if (available) {
                 XAUDIO2_BUFFER block{};
@@ -237,8 +336,10 @@ private:
     IXAudio2MasteringVoice* master = nullptr;
     IXAudio2SourceVoice* voice = nullptr;
     std::array<std::array<short, maxFrames * 2>, queueSize> queue{};
+    std::array<short, maxFrames * 2> scratch{};
     std::size_t next = 0;
-    float filtered = 0, peakIn = 0, peakOut = 0;
+    float filtered = 0;
+    bool captureFloat = false;
     bool good = false;
     bool sawSamples = false;
 };
@@ -273,17 +374,37 @@ void run() {
             playback = Status::Unavailable;
         } else {
             std::unique_ptr<Stream> stream;
+            std::unique_ptr<LocalOutput> local;
+            ULONGLONG retryLocal = 0;
             Route route;
             ULONGLONG recheck = 0;
             std::wstring previousApp = L"spotify.exe";
             while (!stopping) {
                 Mix mix;
+                bool useLocal;
                 std::wstring app;
                 {
                     const std::lock_guard<std::mutex> guard(requestLock);
                     mix = requested;
                     app = targetApp;
+                    useLocal = localRequested;
                 }
+                if (useLocal && mix.mode != Mode::Silent) {
+                    stream.reset();
+                    recheck = 0;
+                    if (!local && GetTickCount64() >= retryLocal) local = std::make_unique<LocalOutput>();
+                    if (local) {
+                        playback = local->process(mix);
+                        if (playback == Status::Unavailable) {
+                            local.reset();
+                            retryLocal = GetTickCount64() + 1000;
+                        }
+                    }
+                    Sleep(local ? 5 : 50);
+                    continue;
+                }
+                local.reset();
+                retryLocal = 0;
                 if (mix.mode == Mode::Silent || app != previousApp) {
                     stream.reset();
                     recheck = 0;
@@ -341,6 +462,57 @@ void set(Mix mix, const wchar_t* app) {
     const std::lock_guard<std::mutex> guard(requestLock);
     requested = mix;
     targetApp = app ? app : L"";
+    localRequested = false;
+}
+
+void feedGame(bool push, bool mute) {
+    if (push && !gamePush.load()) ++gameFlush;   // a new feed starts from fresh audio
+    gamePush = push;
+    gameMute = push && mute;
+}
+
+std::size_t readGame(float* out, std::size_t frames) {
+    static unsigned flushSeen = 0;
+    static bool primed = false, started = false;
+    std::size_t r = gameRead.load(std::memory_order_relaxed);
+    const std::size_t w = gameWrite.load(std::memory_order_acquire);
+    if (const unsigned flush = gameFlush.load(); flush != flushSeen) {
+        flushSeen = flush;
+        r = w;
+        primed = started = false;
+    }
+    std::size_t available = w - r;
+    if (!primed) {
+        // 0.35 s before the first sound, so the game's first burst of requests doesn't empty it; 0.08 s after a
+        // dropout (game_radio fades in and out around it).
+        if (available < (started ? sampleRate * 8 / 100 : sampleRate * 35 / 100)) {
+            gameRead.store(r, std::memory_order_release);
+            return 0;
+        }
+        primed = started = true;
+    }
+    if (available > sampleRate * 6 / 5) {   // more than 1.2 s behind: skip to 0.4 s so it stays in time
+        r = w - sampleRate * 2 / 5;
+        available = w - r;
+    }
+    const std::size_t n = (std::min)(frames, available);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t at = (r + i) % gameCapacity;
+        out[2 * i] = gameRing[2 * at];
+        out[2 * i + 1] = gameRing[2 * at + 1];
+    }
+    gameRead.store(r + n, std::memory_order_release);
+    if (n < frames) primed = false;
+    return n;
+}
+
+float gameDepth() {
+    return float(gameWrite.load() - gameRead.load()) / sampleRate;
+}
+void setLocal(Mix mix) {
+    const std::lock_guard<std::mutex> guard(requestLock);
+    requested = mix;
+    localRequested = true;
 }
 
 Status status() { return playback.load(); }

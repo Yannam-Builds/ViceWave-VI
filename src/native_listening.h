@@ -1,8 +1,7 @@
 #pragma once
 
 // Audio/UI signals for the 1.0.2.1 radio receivers. The widget observer passes
-// every update through to the game. The one edit: the WKTT station label is set to
-// "Vice Spotify" through the game's own text setter, as ViceWave does.
+// every update through to the game and fills the WKTT labels through its text setter.
 #include <atomic>
 #include <intrin.h>
 
@@ -34,9 +33,78 @@ inline std::atomic<Channel> channel{Channel::Unknown};
 inline std::atomic<Power> power{Power::Unknown};
 inline std::atomic<unsigned> volume{100};
 inline std::atomic<uint64_t> tuneAt{0};
+inline std::atomic<uint32_t> otherLabelKey{0};
+inline std::atomic<uintptr_t> otherCaller{0};
+// Diagnostics: every radio-page text label seen while Vice Spotify is selected (name hash, text, where from), so
+// the lines the game fills from the carried show can be found.
+struct SeenLabel { uint32_t name; uint32_t from; char text[48]; };
+inline SRWLOCK seenLock = SRWLOCK_INIT;
+inline SeenLabel seen[48]{};
+inline std::atomic<unsigned> seenCount{0};
+inline void noteLabel(uint32_t name, uintptr_t from, const char* text) {
+    if (!*text || !TryAcquireSRWLockExclusive(&seenLock)) return;
+    const unsigned count = seenCount.load(std::memory_order_relaxed);
+    bool known = false;
+    for (unsigned i = 0; i < count && !known; ++i) known = seen[i].name == name && std::strncmp(seen[i].text, text, 47) == 0;
+    if (!known && count < sizeof(seen) / sizeof(seen[0])) {
+        seen[count].name = name;
+        seen[count].from = static_cast<uint32_t>(from);
+        size_t n = 0;
+        while (text[n] && n < 47) { seen[count].text[n] = text[n]; ++n; }
+        seen[count].text[n] = 0;
+        seenCount.store(count + 1, std::memory_order_release);
+    }
+    ReleaseSRWLockExclusive(&seenLock);
+}   // diagnostics: where else the song line was set from (image offset)   // diagnostics: a non-text property that changed the song line
 
+struct WheelTrack {
+    char title[96]{};
+    char artist[96]{};
+};
+
+inline SRWLOCK trackLock = SRWLOCK_INIT;
+inline WheelTrack wheelTrack;
+inline char stationName[96] = "Vice Spotify";
+inline char previousStationName[96] = "Vice Spotify";
+inline std::atomic<bool> showTrack{true};
+inline std::atomic<bool> overlayTrack{false};
+
+inline void copyLabel(char (&out)[96], const char* text) {
+    size_t size = 0;
+    while (text[size] && size < sizeof(out) - 1) ++size;
+    while (size && (static_cast<unsigned char>(text[size]) & 0xC0) == 0x80) --size;
+    for (size_t i = 0; i < size; ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        out[i] = c < 32 || c == 127 ? ' ' : c == '~' ? '-' : text[i];
+    }
+    out[size] = 0;
+}
+
+inline void publishTrack(const char* title, const char* artist) {
+    WheelTrack next{};
+    copyLabel(next.title, title);
+    copyLabel(next.artist, artist);
+    AcquireSRWLockExclusive(&trackLock);
+    wheelTrack = next;
+    ReleaseSRWLockExclusive(&trackLock);
+}
+
+inline void publishStationName(const char* name) {
+    char cleaned[96]{};
+    copyLabel(cleaned, *name ? name : brand);
+    AcquireSRWLockExclusive(&trackLock);
+    if (_stricmp(cleaned, stationName) != 0) {
+        std::memcpy(previousStationName, stationName, sizeof stationName);
+        std::memcpy(stationName, cleaned, sizeof stationName);
+    }
+    ReleaseSRWLockExclusive(&trackLock);
+}
+
+inline std::atomic<uintptr_t> songWidget{0}, artistWidget{0};
 inline void observe(bool active) {
     if (enabled.exchange(active) && !active) {
+        songWidget = 0;
+        artistWidget = 0;
         channel = Channel::Unknown;
         power = Power::Unknown;
         volume = 100;
@@ -75,7 +143,10 @@ inline bool stockWktt(const char* label) {
 inline Channel station(const char* label) {
     if (!*label) return Channel::Unknown;
     if (_stricmp(label, brand) == 0 || stockWktt(label)) return Channel::Wktt;
-    return Channel::Other;
+    if (!TryAcquireSRWLockShared(&trackLock)) return Channel::Unknown;
+    const bool own = _stricmp(label, stationName) == 0 || _stricmp(label, previousStationName) == 0;
+    ReleaseSRWLockShared(&trackLock);
+    return own ? Channel::Wktt : Channel::Other;
 }
 
 inline void action(const char* text) {
@@ -92,22 +163,89 @@ inline void action(const char* text) {
     }
 }
 
+inline void setLabel(uintptr_t widget, const char* label) {
+    settingText = true;
+    setRaw(widget, label);
+    settingText = false;
+}
+
+// Our track on one of the two song lines (or nothing, with the seek strip showing it). A real station's line holds
+// a text ID at +0x198 and no string, so it reads as "" while the game draws a song name: setting our text clears it.
+inline void showOurTrack(uintptr_t widget, uint32_t name) {
+    if (!setRaw || !widget || channel != Channel::Wktt || power == Power::Off) return;
+    if (!TryAcquireSRWLockShared(&trackLock)) return;
+    const WheelTrack current = wheelTrack;
+    ReleaseSRWLockShared(&trackLock);
+    const bool show = showTrack.load(std::memory_order_relaxed) && !overlayTrack.load(std::memory_order_relaxed);
+    const char* label = show ? (name == songLabel ? current.title : current.artist) : "";
+    char shown[96]{};
+    textAt(widget, shown);
+    uint32_t textId = 0;
+    wktt::read(widget + 0x198, textId);
+    if (std::strcmp(shown, label) != 0 || textId) setLabel(widget, label);
+}
+// The same, for a line kept from an earlier update: only if it is still that line.
+inline void refreshLine(std::atomic<uintptr_t>& kept, uint32_t expect) {
+    uint32_t name = 0;
+    const uintptr_t widget = kept.load(std::memory_order_relaxed);
+    if (widget && radioText(widget, name) && name == expect) showOurTrack(widget, name);
+}
+
 inline void textUpdate(uintptr_t widget, const uint32_t* property) {
     if (settingText) { original(widget, property); return; }
     uint32_t name = 0;
-    const bool relevant = enabled.load(std::memory_order_relaxed) && property &&
-        reinterpret_cast<uintptr_t>(_ReturnAddress()) == image + uiReturn && radioText(widget, name);
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const bool fromWheel = caller == image + uiReturn;
+    const bool radio = enabled.load(std::memory_order_relaxed) && property && radioText(widget, name);
+    // The song and artist lines also change from other places in the game: with Game Mixer on, Vice Spotify
+    // carries a real show, and its track names arrive from the station's own update, not the wheel's. Those
+    // count too, for these two lines only.
+    const bool songLine = radio && (name == songLabel || name == artistLabel);
+    if (radio && name == songLabel) songWidget = widget;
+    if (radio && name == artistLabel) artistWidget = widget;
+    const bool record = radio && channel == Channel::Wktt;
+    const bool relevant = radio && (fromWheel || songLine);
+    if (songLine && !fromWheel) otherCaller = caller - image;
     const uint32_t key = relevant ? *property : 0;
     char before[96]{};
     if (key == rawText || key == displayText) textAt(widget, before);
     original(widget, property);
+    if (record && (*property == rawText || *property == displayText)) {
+        char now[96]{};
+        uint32_t textId = 0;
+        if (textAt(widget, now) && *now) noteLabel(name, caller - image, now);
+        else if (wktt::read(widget + 0x198, textId) && textId) {
+            snprintf(now, sizeof now, "text ID %08X", textId);
+            noteLabel(name, caller - image, now);
+        }
+    }
     if (!relevant || !enabled.load(std::memory_order_relaxed)) return;
     uint32_t afterName = 0;
     if (!radioText(widget, afterName) || afterName != name) return;
-    uiAt = GetTickCount64();
+    if (fromWheel) uiAt = GetTickCount64();   // the wheel is open (the station's own updates don't say so)
     if (name == songLabel && key == styleProperty && channel == Channel::Wktt) {
         uint32_t style = 0;
-        if (wktt::read(widget + 0x12c, style)) power = style == poweredOffStyle ? Power::Off : Power::On;
+        if (wktt::read(widget + 0x12c, style)) {
+            const Power was = power.exchange(style == poweredOffStyle ? Power::Off : Power::On);
+            if (was == Power::Off && power == Power::On) { refreshLine(songWidget, songLabel); refreshLine(artistWidget, artistLabel); }
+        }
+        return;
+    }
+    // The song and artist lines: with Game Mixer on, Vice Spotify carries a real show, and the game fills these
+    // with the show's own track names through properties other than the text ones. Ours go back in after any of
+    // them.
+    if ((name == songLabel || name == artistLabel) && key != rawText && key != displayText) {
+        if (!setRaw || channel != Channel::Wktt || power == Power::Off) return;
+        char shown[96]{};
+        textAt(widget, shown);
+        if (!TryAcquireSRWLockShared(&trackLock)) return;
+        const WheelTrack current = wheelTrack;
+        ReleaseSRWLockShared(&trackLock);
+        const bool show = showTrack.load(std::memory_order_relaxed) && !overlayTrack.load(std::memory_order_relaxed);
+        const char* label = show ? (name == songLabel ? current.title : current.artist) : "";
+        uint32_t textId = 0;
+        wktt::read(widget + 0x198, textId);
+        if (std::strcmp(shown, label) != 0 || textId) { otherLabelKey = key; setLabel(widget, label); }
         return;
     }
     if (key != rawText && key != displayText) return;
@@ -123,15 +261,35 @@ inline void textUpdate(uintptr_t widget, const uint32_t* property) {
         }
         if (selected == Channel::Wktt) {
             tuneAt = GetTickCount64();
-            if (setRaw && _stricmp(after, brand) != 0 && stockWktt(after)) {
-                settingText = true;
-                setRaw(widget, brand);
-                settingText = false;
+            if (setRaw && TryAcquireSRWLockShared(&trackLock)) {
+                char name[96];
+                std::memcpy(name, stationName, sizeof name);
+                ReleaseSRWLockShared(&trackLock);
+                if (*after && _stricmp(after, name) != 0) setLabel(widget, name);
             }
+            // The song lines were updated before the station name this time round, while another station still
+            // counted as selected: put our track on them now, before the game's names get drawn.
+            refreshLine(songWidget, songLabel);
+            refreshLine(artistWidget, artistLabel);
         }
-    } else if (name != songLabel && name != artistLabel) {
+    } else if (name == songLabel || name == artistLabel) {
+        if (!setRaw || channel != Channel::Wktt || power == Power::Off)
+            return;
+        if (!TryAcquireSRWLockShared(&trackLock)) return;
+        const WheelTrack current = wheelTrack;
+        ReleaseSRWLockShared(&trackLock);
+        const bool show = showTrack.load(std::memory_order_relaxed) && !overlayTrack.load(std::memory_order_relaxed);
+        const char* label = show ? (name == songLabel ? current.title : current.artist) : "";
+        // A real station's song line holds a text ID at +0x198 and an empty string at +0x190, so it reads as ""
+        // here while the game draws the song name. Setting our text clears the ID too.
+        uint32_t textId = 0;
+        wktt::read(widget + 0x198, textId);
+        if ((std::strcmp(after, label) != 0 && (*label || *after)) || textId) setLabel(widget, label);
+    } else {
+        const Power was = power.load();
         action(before);
         action(after);
+        if (was == Power::Off && power == Power::On) { refreshLine(songWidget, songLabel); refreshLine(artistWidget, artistLabel); }
     }
 }
 

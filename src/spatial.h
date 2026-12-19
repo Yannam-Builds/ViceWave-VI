@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 
 namespace spatial {
 
@@ -15,10 +16,16 @@ void start();
 void stop();
 // app: "spotify.exe", "spotifast.exe", or empty for any app playing on a separate output.
 void set(Mix mix, const wchar_t* app);
+void setLocal(Mix mix);
 Status status();
 struct Level { float in, out; };
 Level level();
    // peaks since the last call: captured from the app, sent to your speakers
-float loudness();   // the latest captured peak, 0..1, without resetting anything
+float loudness();
+// The game mixer route: captured app audio goes to the game (readGame) instead of your speakers.
+// push: keep captured audio for the game; mute: the game plays it now, so your speakers get silence.
+void feedGame(bool push, bool mute);
+std::size_t readGame(float* out, std::size_t frames);   // 48 kHz stereo float frames (-1..1); one reader only
+float gameDepth();                                      // seconds of audio waiting for the game   // the latest captured peak, 0..1, without resetting anything
 
 }

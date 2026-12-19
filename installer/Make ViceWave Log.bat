@@ -1,7 +1,10 @@
 @echo off
 setlocal
 title ViceWave Log Maker
-set "NODE=%~dp0node.exe"
+rem Everything but these .bat files sits in the files folder beside them (in the source tree, beside them).
+set "HERE=%~dp0files\"
+if not exist "%HERE%installer-menu.mjs" set "HERE=%~dp0"
+set "NODE=%HERE%node.exe"
 if exist "%NODE%" goto run
 where node.exe >nul 2>nul
 if errorlevel 1 (
@@ -11,7 +14,7 @@ if errorlevel 1 (
 )
 set "NODE=node.exe"
 :run
-"%NODE%" "%~dp0installer-tools.mjs" log
+"%NODE%" "%HERE%installer-tools.mjs" log
 set "RESULT=%ERRORLEVEL%"
 echo(
 pause

@@ -1,6 +1,8 @@
-﻿// ViceWave's own music player. See player.h.
+// ViceWave's own music player. See player.h.
 #define NOMINMAX
+#ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -28,6 +30,7 @@
 #include <vector>
 #include "player.h"
 #include "loudness.h"
+#include "synced_lyrics.h"
 
 #define STB_VORBIS_HEADER_ONLY
 #include "third_party/stb_vorbis.c"
@@ -44,7 +47,7 @@ using Microsoft::WRL::ComPtr;
 namespace player {
 namespace {
 
-constexpr int kRate = 44100;
+constexpr int kRate = 48000;   // the game mixer's rate, so music reaches it without resampling
 constexpr size_t kRingFrames = kRate * 2;   // two seconds decoded ahead
 
 LogFn g_log = nullptr;
@@ -78,26 +81,46 @@ bool playable(const std::wstring& ext) {
 }
 
 // ---- decoding ------------------------------------------------------------------------------------------------------------
-// Everything leaves a decoder as 44.1 kHz stereo shorts; a source at another rate goes through this resampler.
+// Everything leaves a decoder as 48 kHz stereo shorts; a source at another rate goes through this resampler.
 class Resampler {
     double step = 1, phase = 0;
-    short prev[2] = {0, 0};
-    bool primed = false;
+    float hist[4][2]{};
+    int filled = 0;
 public:
-    void setRate(int from) { step = double(from) / kRate; phase = 0; primed = false; }
+    void setRate(int from) { step = double(from) / kRate; phase = 0; filled = 0; }
     bool needed() const { return std::abs(step - 1) > 1e-9; }
-    // in: stereo frames at the source rate; appends converted frames to out
+    // in: stereo frames at the source rate; appends converted frames to out (4-point Catmull-Rom)
     void run(const short* in, size_t frames, std::vector<short>& out) {
         if (!needed()) { out.insert(out.end(), in, in + frames * 2); return; }
         for (size_t i = 0; i < frames; ++i) {
-            const short cur[2] = {in[2 * i], in[2 * i + 1]};
-            if (!primed) { prev[0] = cur[0]; prev[1] = cur[1]; primed = true; continue; }
-            while (phase < 1) {   // linear between the previous and this frame
-                for (int c = 0; c < 2; ++c) out.push_back(short(prev[c] + (cur[c] - prev[c]) * phase));
+            const float cur[2] = {float(in[2 * i]), float(in[2 * i + 1])};
+            if (filled < 4) {
+                if (filled == 0) {
+                    hist[0][0] = hist[1][0] = cur[0];
+                    hist[0][1] = hist[1][1] = cur[1];
+                    filled = 2;
+                    continue;
+                }
+                hist[filled][0] = cur[0];
+                hist[filled][1] = cur[1];
+                ++filled;
+                if (filled < 4) continue;
+            } else {
+                for (int k = 0; k < 3; ++k) { hist[k][0] = hist[k + 1][0]; hist[k][1] = hist[k + 1][1]; }
+                hist[3][0] = cur[0]; hist[3][1] = cur[1];
+            }
+            while (phase < 1.0) {
+                const float t = float(phase), t2 = t * t, t3 = t2 * t;
+                for (int c = 0; c < 2; ++c) {
+                    const float y0 = hist[0][c], y1 = hist[1][c], y2 = hist[2][c], y3 = hist[3][c];
+                    const float v = 0.5f * ((2.f * y1) + (-y0 + y2) * t +
+                        (2.f * y0 - 5.f * y1 + 4.f * y2 - y3) * t2 +
+                        (-y0 + 3.f * y1 - 3.f * y2 + y3) * t3);
+                    out.push_back(short(std::clamp(std::lround(v), -32768l, 32767l)));
+                }
                 phase += step;
             }
-            phase -= 1;
-            prev[0] = cur[0]; prev[1] = cur[1];
+            phase -= 1.0;
         }
     }
 };
@@ -105,7 +128,7 @@ public:
 class Decoder {
 public:
     virtual ~Decoder() = default;
-    virtual size_t read(short* out, size_t frames) = 0;   // 44.1 kHz stereo; 0 at the end
+    virtual size_t read(short* out, size_t frames) = 0;   // 48 kHz stereo; 0 at the end
     virtual bool seek(double seconds) = 0;
     virtual double length() const = 0;
 };
@@ -283,8 +306,9 @@ std::unique_ptr<Decoder> openDecoder(const std::wstring& path) {
 
 // ---- the library -----------------------------------------------------------------------------------------------------------
 struct Song {
-    std::wstring path;
+    std::wstring path, cover;
     std::string title, artist, album;
+    std::vector<lyrics::Line> lyrics;
     double seconds = 0;
     unsigned long long size = 0, modified = 0;
 };
@@ -363,6 +387,18 @@ std::wstring coverBeside(const std::wstring& song) {
     return {};
 }
 
+// A UTF-8 .lrc beside the track is read on the library worker, once per discovered file.
+std::vector<lyrics::Line> readLyrics(const std::wstring& song) {
+    const auto path = song.substr(0, song.find_last_of(L'.')) + L".lrc";
+    std::unique_ptr<FILE, decltype(&fclose)> file(_wfopen(path.c_str(), L"rb"), fclose);
+    if (!file || fseek(file.get(), 0, SEEK_END) != 0) return {};
+    const long bytes = ftell(file.get());
+    if (bytes <= 0 || bytes > 128 * 1024 || fseek(file.get(), 0, SEEK_SET) != 0) return {};
+    std::string contents(bytes, '\0');
+    if (fread(contents.data(), 1, bytes, file.get()) != static_cast<size_t>(bytes)) return {};
+    return lyrics::parse(std::move(contents));
+}
+
 // ---- the player ------------------------------------------------------------------------------------------------------------
 struct Segment { unsigned long long start; int song; double offset; float gain; };   // where in the ring a song begins
 
@@ -381,7 +417,8 @@ public:
     int at = -1;                          // place in order of the song being decoded
     std::vector<int> played;              // history for previous across reshuffles
     std::mt19937 rng{std::random_device{}()};
-    bool ready = false, playing = true, shuffle = true;
+    bool ready = false, shuffle = true;
+    std::atomic<bool> playing{true};
     int repeatLeft = -1;                  // -1 off, 0 forever, n more plays
     std::map<std::wstring, Loudness> loud;   // lower-case path -> measurement
     std::deque<std::wstring> toMeasure;
@@ -391,8 +428,9 @@ public:
     int decSong = -1;
     double decPos = 0;                    // seconds decoded into the current song
     float decGain = 1;
+    std::mutex ringLock;                  // held only for the microsecond ring copy, never during decode/disk I/O
     std::vector<short> ring = std::vector<short>(kRingFrames * 2);
-    unsigned long long written = 0, consumed = 0;   // frames
+    std::atomic<unsigned long long> written{0}, consumed{0};   // frames
     std::deque<Segment> segs;
     std::vector<std::function<void()>> commands;
 
@@ -463,10 +501,12 @@ public:
             s.path = f;
             WIN32_FILE_ATTRIBUTE_DATA a{};
             if (GetFileAttributesExW(f.c_str(), GetFileExInfoStandard, &a)) {
-                s.size = (unsigned long long(a.nFileSizeHigh) << 32) | a.nFileSizeLow;
-                s.modified = (unsigned long long(a.ftLastWriteTime.dwHighDateTime) << 32) | a.ftLastWriteTime.dwLowDateTime;
+                s.size = (static_cast<unsigned long long>(a.nFileSizeHigh) << 32) | a.nFileSizeLow;
+                s.modified = (static_cast<unsigned long long>(a.ftLastWriteTime.dwHighDateTime) << 32) | a.ftLastWriteTime.dwLowDateTime;
             }
             readTags(s);   // outside the lock: tags can be slow on big folders
+            s.cover = coverBeside(s.path);
+            s.lyrics = readLyrics(s.path);
             fresh.push_back(std::move(s));
         }
         std::lock_guard<std::mutex> g(lock);
@@ -500,7 +540,7 @@ public:
         }
         if (!toMeasure.empty()) wake.notify_all();
     }
-    int alive() const { int n = 0; for (auto& s : songs) n += !s.path.empty(); return n; }
+    int alive() const { return static_cast<int>(byPath.size()); }
 
     // ---- loudness cache ----
     std::wstring loudFile() const { return data + L"\\loudness.txt"; }
@@ -564,19 +604,23 @@ public:
         dec.reset(); decSong = -1;
         return false;
     }
-    void flush() { written = consumed; segs.clear(); }
+    void flush() {
+        { std::lock_guard<std::mutex> rg(ringLock); written.store(consumed.load(std::memory_order_relaxed), std::memory_order_relaxed); }
+        segs.clear();
+    }
     void jump(int place, double offset) { flush(); dec.reset(); if (place >= 0) openSong(place, offset); }
     int currentSegment() const {   // the song being heard: the last segment that has started
+        const auto c = consumed.load(std::memory_order_relaxed);
         int s = -1;
-        for (size_t i = 0; i < segs.size(); ++i) if (segs[i].start <= consumed) s = int(i);
+        for (size_t i = 0; i < segs.size(); ++i) if (segs[i].start <= c) s = int(i);
         return s;
     }
-    double heardPos(const Segment& g) const { return g.offset + double(consumed - g.start) / kRate; }
+    double heardPos(const Segment& g) const { return g.offset + double(consumed.load(std::memory_order_relaxed) - g.start) / kRate; }
     void fill() {   // decode into the ring while there's room
         if (!playing || order.empty()) return;
         if (!dec && !openSong(at >= 0 ? at : step(1), 0)) return;
         short buf[4096 * 2];
-        while (written - consumed + 4096 <= kRingFrames) {
+        while (written.load(std::memory_order_relaxed) - consumed.load(std::memory_order_relaxed) + 4096 <= kRingFrames) {
             size_t n = dec->read(buf, 4096);
             if (n == 0) {   // end of song: repeat, or the next one straight after (no gap)
                 const int done = decSong;
@@ -600,11 +644,15 @@ public:
                 if (ax > .89f) x = std::copysign(.89f + .11f * std::tanh((ax - .89f) / .11f), x);
                 buf[i] = short(std::lround(x * 32767));
             }
-            for (size_t i = 0; i < n; ++i) {
-                const size_t slot = size_t((written + i) % kRingFrames) * 2;
-                ring[slot] = buf[2 * i]; ring[slot + 1] = buf[2 * i + 1];
+            {
+                std::lock_guard<std::mutex> rg(ringLock);
+                const auto w = written.load(std::memory_order_relaxed);
+                for (size_t i = 0; i < n; ++i) {
+                    const size_t slot = size_t((w + i) % kRingFrames) * 2;
+                    ring[slot] = buf[2 * i]; ring[slot + 1] = buf[2 * i + 1];
+                }
+                written.store(w + n, std::memory_order_release);
             }
-            written += n;
             decPos += double(n) / kRate;
         }
     }
@@ -736,6 +784,9 @@ public:
 };
 
 Player* g = nullptr;
+std::mutex readerLock;
+Player* audioPlayer = nullptr;
+std::atomic<unsigned long long> exclusiveUntil{0};
 template <class F> void post(F f) {
     if (!g) return;
     std::lock_guard<std::mutex> l(g->lock);
@@ -753,12 +804,21 @@ void start(const std::wstring& musicFolder, const std::wstring& dataFolder, cons
     g->data = dataFolder;
     g->cfg = s;
     g->shuffle = s.shuffle;
-    g->worker = std::thread([] { g->run(); });
-    g->measurer = std::thread([] { g->measure(); });
+    g->playing = s.autoplay;
+    try {
+        g->worker = std::thread([] { g->run(); });
+        g->measurer = std::thread([] { g->measure(); });
+    } catch (...) {
+        stop();
+        throw;
+    }
+    const std::lock_guard<std::mutex> l(readerLock);
+    audioPlayer = g;
 }
 
 void stop() {
     if (!g) return;
+    { const std::lock_guard<std::mutex> l(readerLock); audioPlayer = nullptr; }
     { std::lock_guard<std::mutex> l(g->lock); g->quit = true; }
     g->wake.notify_all();
     if (g->worker.joinable()) g->worker.join();
@@ -827,13 +887,14 @@ void repeat() {
 void setShuffle(bool on) { post([on] { if (on != g->shuffle) { g->shuffle = on; g->buildOrder(g->decSong); } }); }
 void heard(bool on) { if (g) g->heardFlag = on; }
 
-bool removeCurrent() {
+bool removeCurrent(const std::wstring& expected) {
     if (!g) return false;
     std::lock_guard<std::mutex> l(g->lock);
     const int si = g->currentSegment();
     if (si < 0) return false;
     const int song = g->segs[si].song;
     const std::wstring from = g->songs[song].path;
+    if (from.empty() || (!expected.empty() && _wcsicmp(from.c_str(), expected.c_str()) != 0)) return false;
     std::wstring rel = from.size() > g->music.size() && !_wcsnicmp(from.c_str(), g->music.c_str(), g->music.size())
         ? from.substr(g->music.size() + 1) : from.substr(from.find_last_of(L"\\/") + 1);
     std::wstring to = g->removedDir() + L"\\" + rel;
@@ -863,21 +924,42 @@ bool removeCurrent() {
     return true;
 }
 
-size_t read(short* out, size_t frames) {
-    if (!g) return 0;
-    std::lock_guard<std::mutex> l(g->lock);
-    g->lastRead = GetTickCount64();
-    if (!g->playing) return 0;
-    const size_t have = size_t(g->written - g->consumed);
-    const size_t n = std::min(frames, have);
-    for (size_t i = 0; i < n; ++i) {
-        const size_t slot = size_t((g->consumed + i) % kRingFrames) * 2;
-        out[2 * i] = g->ring[slot]; out[2 * i + 1] = g->ring[slot + 1];
+size_t readFrames(short* out, size_t frames, bool nonblocking) {
+    std::unique_lock<std::mutex> reader(readerLock, std::defer_lock);
+    if (nonblocking) { if (!reader.try_lock()) return 0; }
+    else reader.lock();
+    auto* player = audioPlayer;
+    if (!player) return 0;
+    player->lastRead = GetTickCount64();
+    if (!player->playing.load(std::memory_order_relaxed)) return 0;
+    size_t n = 0, remaining = 0;
+    {
+        std::unique_lock<std::mutex> guard(player->ringLock, std::defer_lock);
+        if (nonblocking) { if (!guard.try_lock()) return 0; }
+        else guard.lock();
+        const auto w = player->written.load(std::memory_order_acquire);
+        const auto c = player->consumed.load(std::memory_order_relaxed);
+        const size_t have = size_t(w - c);
+        n = std::min(frames, have);
+        for (size_t i = 0; i < n; ++i) {
+            const size_t slot = size_t((c + i) % kRingFrames) * 2;
+            out[2 * i] = player->ring[slot];
+            out[2 * i + 1] = player->ring[slot + 1];
+        }
+        player->consumed.store(c + n, std::memory_order_release);
+        remaining = have - n;
     }
-    g->consumed += n;
-    if (have - n < kRingFrames / 2) g->wake.notify_all();
+    if (remaining < kRingFrames / 2) player->wake.notify_all();
     return n;
 }
+
+void preferGameOutput(bool active) { exclusiveUntil = active ? GetTickCount64() + 900 : 0; }
+
+size_t read(short* out, size_t frames) {
+    if (GetTickCount64() < exclusiveUntil.load(std::memory_order_relaxed)) return 0;
+    return readFrames(out, frames, false);
+}
+size_t tryRead(short* out, size_t frames) { return readFrames(out, frames, true); }
 
 Status status() {
     Status s;
@@ -894,9 +976,13 @@ Status status() {
     if (song >= 0) {
         const auto& sg = g->songs[song];
         s.title = sg.title; s.artist = sg.artist; s.album = sg.album;
-        s.file = sg.path; s.art = sg.path.empty() ? L"" : coverBeside(sg.path);
+        s.file = sg.path; s.art = sg.path.empty() ? L"" : sg.cover;
         s.length = sg.seconds;
         s.position = si >= 0 ? g->heardPos(g->segs[si]) : g->decPos;
+        s.hasLyrics = !sg.lyrics.empty();
+        const auto lyric = std::upper_bound(sg.lyrics.begin(), sg.lyrics.end(), s.position,
+            [](double time, const lyrics::Line& line) { return time < line.time; });
+        if (lyric != sg.lyrics.begin()) s.lyric = std::prev(lyric)->text;
         auto it = std::find(g->order.begin(), g->order.end(), song);
         s.index = it != g->order.end() ? int(it - g->order.begin()) : -1;
     }

@@ -4,7 +4,9 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { printBanner, terminal } from './installer-banner.mjs';
-import { installRadioIcon } from './installer-radio-icon.mjs';
+import { installRadioIcon, restoreRadioIcon, loadCustomIcon } from './installer-radio-icon.mjs';
+import { spawn } from 'node:child_process';
+import * as extras from './installer-extras.mjs';
 
 const addon = 'SpotifyRadio.asi';
 const competitors = ['SpotifyRadioAmbient.asi', 'SpotifyRadioVise.asi', 'zSpotifyRadioTrial.dll', 'SpotifyRadioTrial.dll'];
@@ -33,7 +35,9 @@ export async function chooseFolders(ui, answer, saved = loadPaths()) {
     };
     const game = await ask('Game folder', saved.game);
     const build = await ask('Build folder (VODKA, SHADDER, etc.)', saved.build);
-    const found = discover(game, build);
+    let found;
+    try { found = discover(game, build); }
+    catch (error) { error.inputs = { game, build }; throw error; }
     let mods = found.mods[0];
     if (found.mods.length > 1) {
         ui.section('Choose the mods folder');
@@ -187,12 +191,56 @@ export function installAddon(mods, source) {
     }
 }
 
-export function install(game, mods, source, onProgress = () => {}) {
-    onProgress('Checking the WKTT radio-wheel icon…');
-    const changed = installRadioIcon(game);
+const stationTemplate = path.join(local, 'ViceWaveStation');
+const defaultImage = new URL('./assets/SpotifyRadioLogo.png', import.meta.url);
+
+export function stationAppearance(mods) {
+    const folder = path.join(mods, 'ViceWaveStation');
+    if (fs.existsSync(folder)) checkedDir(folder);
+    const files = ['station.ini', 'logo.png'].map(name => {
+        const target = path.join(folder, name);
+        const source = fs.existsSync(target) ? target : path.join(stationTemplate, name);
+        if (!fs.lstatSync(source).isFile() || path.relative(source, fs.realpathSync(source)) !== '')
+            throw new Error('Choose a regular station file: ' + source);
+        return { source, target };
+    });
+    const [config, artwork] = files;
+    const ini = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(config.source));
+    const name = ini.match(/^[ \t]*Name=[ \t]*([^\r\n]*?)[ \t]*$/im)?.[1];
+    if (!name || Buffer.byteLength(name, 'utf8') > 95 || /[\x00-\x1f\x7f~]/.test(name))
+        throw new Error('Set Name= to a station name of up to 95 UTF-8 bytes without control characters or tildes in ' + config.source);
+    const texture = fs.readFileSync(artwork.source).equals(fs.readFileSync(defaultImage))
+        ? undefined : loadCustomIcon(artwork.source);
+    return { folder, files, name, texture };
+}
+
+export function saveStationAppearance(appearance) {
+    fs.mkdirSync(appearance.folder, { recursive: true });
+    checkedDir(appearance.folder);
+    for (const { source, target } of appearance.files) {
+        if (source !== target && !fs.existsSync(target))
+            fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+    }
+}
+
+export function install(game, mods, source, onProgress = () => {}, icon = { mode: 'vicewave' }) {
+    onProgress("Checking the station's radio-wheel icon…");
+    let changed = null;
+    if (icon.mode === 'vicewave' || icon.mode === 'custom') changed = installRadioIcon(game, icon.texture);
+    else if (icon.mode === 'restore') changed = restoreRadioIcon(game);
     try {
         onProgress("Installing the Kerosene add-on…");
         installAddon(mods, source);
+        const helper = path.join(mods, 'server-library.mjs');
+        const supplied = path.join(local, 'server-library.mjs');
+        if (fs.existsSync(supplied)) {
+            if (fs.existsSync(helper) && (!fs.lstatSync(helper).isFile() || fs.lstatSync(helper).isSymbolicLink()))
+                throw new Error('The server helper path is linked.');
+            const stage = helper + '.installing';
+            fs.copyFileSync(supplied, stage, fs.constants.COPYFILE_EXCL);
+            try { fs.renameSync(stage, helper); }
+            finally { if (fs.existsSync(stage)) fs.unlinkSync(stage); }
+        }
     } catch (error) {
         if (changed) {
             fs.unlinkSync(changed.archive);
@@ -203,22 +251,107 @@ export function install(game, mods, source, onProgress = () => {}) {
     return changed;
 }
 
+// The YouTube sign-in step: in setup, and alone through "YouTube Sign-in.bat".
+async function askSignIn(ui, answer, mods) {
+    ui.section('YouTube sign-in for imports (optional)');
+    const names = { off: 'Off', firefox: 'Firefox', file: 'Cookies file', custom: 'Your own yt-dlp.conf' };
+    ui.row('Now', names[extras.signInState(mods)]);
+    ui.note('Only needed when an import says YouTube wants a sign-in (a bot check or an age-restricted video).');
+    ui.note('yt-dlp signs in with a browser\'s YouTube cookies. Chrome and Edge lock theirs, so use Firefox or a cookies file.');
+    ui.note('A spare Google account is safer: the cookies give full access to the account they come from.');
+    ui.row('[1]', 'Leave it as it is');
+    ui.row('[2]', 'Off');
+    ui.row('[3]', 'Firefox (sign in to YouTube in Firefox first)');
+    ui.row('[4]', 'Cookies file (youtube.com cookies exported from your browser)');
+    const mode = { 2: 'off', 3: 'firefox', 4: 'file' }[(await answer('Choice [Enter: 1]')) || '1'];
+    if (!mode) return;
+    const result = extras.setSignIn(mods, mode);
+    if (mode === 'off') { ui.note('Sign-in is off.'); return; }
+    if (mode === 'firefox' && !extras.firefoxProfiles())
+        ui.note('Firefox is not installed or has no profile yet. Install it, sign in to YouTube there, then run "YouTube Sign-in.bat" to test.');
+    if (mode === 'file') {
+        ui.row('Save it as', result.cookies);
+        ui.note('Export the youtube.com cookies in Netscape format (a "cookies.txt" browser extension does this) and save them with that name.');
+        try { spawn('explorer.exe', [extras.toolsFolder(mods)], { detached: true, stdio: 'ignore' }).unref(); } catch {}
+        if (!fs.existsSync(result.cookies)) await answer('Press Enter once the file is there');
+        if (!fs.existsSync(result.cookies)) {
+            extras.setSignIn(mods, 'off');
+            ui.note('No cookies file yet, so sign-in stays off. Save the file, then run "YouTube Sign-in.bat".');
+            return;
+        }
+    }
+    if (/^y(?:es)?$/i.test(await answer('Test the sign-in now? Needs internet. [y/N]'))) {
+        ui.progress('Asking YouTube...');
+        const test = extras.testSignIn(mods);
+        ui.row('Test', test.ok ? 'worked (' + test.title + ')' : 'failed: ' + (test.error || 'no answer from yt-dlp'));
+    }
+}
+
 async function main() {
     const ui = terminal();
     const prompts = readline.createInterface({ input: process.stdin, output: process.stdout });
     const answer = text => new Promise(resolve => prompts.question(ui.prompt(text), value => resolve(value.trim())));
-    const inputPath = async text => (await answer(text)).replace(/^"([^"]+)"$/, '$1');
+    const stationOnly = process.argv.includes('--station-only');
+    const signInOnly = process.argv.includes('--sign-in');
+    // Kerosene's own installer shares this console: readline lets go of it meanwhile.
+    const runKerosene = build => { prompts.pause(); try { return extras.runKeroseneInstaller(build); } finally { prompts.resume(); } };
     try {
         printBanner();
         ui.section('Choose folders');
         ui.note('Close the game. Keep Kerosene and ViceHook installed.');
         ui.note('ViceRPF is not required.');
         ui.write('');
-        const chosen = await chooseFolders(ui, answer);
+        let chosen;
+        try { chosen = await chooseFolders(ui, answer); }
+        catch (error) {
+            if (!error.inputs || !/Could not find ViceHook\.dll and Kerosene\.asi/.test(error.message) || stationOnly || signInOnly) throw error;
+            ui.section('Kerosene is not installed in this build');
+            ui.note('ViceWave is a Kerosene add-on. This ZIP includes Kerosene ' + extras.bundledKerosene + ' (with ViceHook) and its own installer.');
+            if (!/^y(?:es)?$/i.test(await answer('Install Kerosene now? [y/N]'))) { ui.note('Cancelled. No files changed.'); return; }
+            if (!runKerosene(error.inputs.build))
+                throw new Error('Kerosene setup did not finish. Run it again or install Kerosene by hand, then run ViceWave setup.');
+            ui.section('Back to ViceWave');
+            ui.note('Press Enter to keep the same folders.');
+            chosen = await chooseFolders(ui, answer, { game: error.inputs.game, build: error.inputs.build });
+        }
         if (!chosen) { ui.note('Cancelled. No files changed.'); return; }
         const found = { game: chosen.game };
         const mods = chosen.mods;
         checkMods(mods);
+        const running = [...new Set([...extras.runningFrom(path.resolve(mods, '..')), ...extras.runningFrom(path.resolve(mods, '..', '..'))])];
+        if (running.length) throw new Error('Close the game first (' + running.join(', ') + ' is running), then run setup again.');
+        if (signInOnly) {
+            if (!fs.existsSync(path.join(extras.toolsFolder(mods), 'yt-dlp.exe')))
+                throw new Error('ViceWave\'s import tools are not installed in this build yet. Run "Install ViceWave.bat" first.');
+            await askSignIn(ui, answer, mods);
+            return;
+        }
+        const keroseneHas = extras.keroseneVersion(mods);
+        if (!stationOnly && keroseneHas && extras.olderThan(keroseneHas, extras.bundledKerosene)) {
+            ui.section('Kerosene update');
+            ui.row('Installed', keroseneHas);
+            ui.row('In this ZIP', extras.bundledKerosene);
+            ui.note('ViceWave is built against the newer one. Kerosene\'s installer keeps your settings and backs up what it replaces.');
+            if (/^y(?:es)?$/i.test(await answer('Update Kerosene now? [y/N]'))) {
+                if (!runKerosene(chosen.buildInput)) ui.note('Kerosene\'s installer did not finish. ViceWave goes on with the Kerosene you have.');
+                checkMods(mods);
+            }
+        }
+        const appearance = stationAppearance(mods);
+        if (stationOnly) {
+            checkBinary(path.join(mods, addon), true);
+            ui.section('Update station artwork');
+            ui.row('Station name', appearance.name);
+            ui.row('Artwork', appearance.files[1].source);
+            ui.note('This icon is shared by builds using the same game folder.');
+            if (!/^y(?:es)?$/i.test(await answer('Apply station appearance? [y/N]'))) return;
+            saveStationAppearance(appearance);
+            const changed = installRadioIcon(found.game, appearance.texture);
+            if (changed) ui.row('Icon backup', changed.backup);
+            savePaths(chosen.gameInput, chosen.buildInput);
+            ui.note('Station appearance is ready for the next launch.');
+            return;
+        }
         const old = findOldAddons(mods);
         if (old.length) {
             ui.section('Old Spotify Radio add-on found');
@@ -236,7 +369,9 @@ async function main() {
         ui.row('Game', target.game);
         ui.row('Mods', mods);
         ui.row('Found', 'ViceHook.dll + Kerosene.asi');
-        ui.row('Installs', addon + ' (ViceWave 1.0) + Vice Spotify icon');
+        ui.row('Installs', addon);
+        ui.row('Station name', appearance.name);
+        ui.row('Station folder', appearance.folder);
         if (old.length) ui.row('Backs up', old.length + ' old add-on file' + (old.length > 1 ? 's' : ''));
         ui.note('The icon is shared by builds using this game folder.');
         ui.write('');
@@ -253,7 +388,8 @@ async function main() {
         }
         let icon;
         try {
-            icon = install(target.game, target.mods, path.join(local, addon), ui.progress);
+            saveStationAppearance(appearance);
+            icon = install(target.game, target.mods, path.join(local, addon), ui.progress, { mode: 'vicewave', texture: appearance.texture });
         } catch (error) {
             restoreOldAddons(backup, mods);
             throw error;
@@ -262,14 +398,39 @@ async function main() {
         if (icon) ui.row('Icon backup', icon.backup);
         savePaths(chosen.gameInput, chosen.buildInput);
 
+        ui.section('Import tools');
+        ui.progress('Copying yt-dlp, FFmpeg and Node...');
+        const tools = extras.installTools(mods);
+        ui.row('Folder', tools.folder);
+        ui.row('yt-dlp', tools.ytDlp || 'did not start');
+        if (tools.changed.length) ui.row('Installed', tools.changed.join(', '));
+        if (/^y(?:es)?$/i.test(await answer('Check for a newer yt-dlp now? Needs internet. [y/N]'))) {
+            ui.progress('Updating yt-dlp...');
+            const update = extras.updateYtDlp(mods);
+            ui.row('yt-dlp', (update.version || '?') + (update.ok ? '' : ' (update failed: ' + update.line + ')'));
+        }
+
+        ui.section('Local Files');
+        const music = extras.musicFolder(mods);
+        ui.note('Your own music, and tracks imported from YouTube (in its Online folder).');
+        let folder = null;
+        while (!folder) {
+            folder = extras.setMusicFolder(mods, (await answer('Music folder [Enter: ' + music + ']')) || music);
+            if (!folder) ui.note('Type the whole path, like C:\\Users\\you\\Music.');
+        }
+        ui.row('Music Folder', folder);
+
+        await askSignIn(ui, answer, mods);
+
         ui.section('Ready to play');
         ui.row('Open', 'Kerosene > Addons > ViceWave, switch on Enabled');
-        ui.row('Tune', 'Any radio to Vice Spotify: car, Clef headphones or a Radio prop.');
+        ui.row('Tune', appearance.name + ' (it takes WKTT\'s place on the wheel).');
         ui.section('Audio routing');
-        ui.note(ui.accent('FOR IN-GAME RADIO PLAYBACK, ROUTE YOUR MUSIC APP', 'gold'));
-        ui.note(ui.accent('TO A SEPARATE, SILENT WINDOWS OUTPUT. KEEP THE APP UNMUTED.', 'gold'));
-        ui.note('ON DEFAULT OUTPUT, MUSIC STILL PLAYS THROUGH WINDOWS.');
-        ui.note('Look for Routed audio playing in Kerosene > ViceWave > Now > Audio Route.');
+        ui.note('Player starts on Any Music: whatever plays on Windows (Spotify, YouTube, VLC...).');
+        ui.note('For your own files and YouTube imports, set Player to Local Files: the Music Folder is set.');
+        ui.note('To route a desktop music app through ViceWave, send it to a separate silent Windows output and keep the app unmuted.');
+        ui.note('Kerosene > Addons > ViceWave > Now Playing shows what plays and whether it\'s playing.');
+        ui.note('Change the station name or logo: edit ViceWaveStation in the mods folder, then run "Update Station Artwork.bat".');
     } finally {
         prompts.close();
     }

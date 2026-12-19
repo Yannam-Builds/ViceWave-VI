@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { inflateSync, deflateSync } from 'node:zlib';
 
 const stationHash = 0x1f5a153c36033d58n;
@@ -73,27 +76,47 @@ function copyRange(source, destination, begin, end, output) {
     }
 }
 
-export function radioIconMatches(file) {
+function radioIcon(file) {
     const fd = fs.openSync(file, 'r');
-    try { return findLogo(fd).texture.equals(fs.readFileSync(logo)); }
+    try { return findLogo(fd).texture; }
     finally { fs.closeSync(fd); }
 }
 
-export function installRadioIcon(game) {
-    const archive = path.join(game, 'data', 'ttdb', 'ui', 'ttdb_ui.ttpf');
+export function radioIconMatches(file, expected = fs.readFileSync(logo)) {
+    return radioIcon(file).equals(expected);
+}
+
+const archivePath = game => path.join(game, 'data', 'ttdb', 'ui', 'ttdb_ui.ttpf');
+const originalIconBackup = archive => archive + '.spotify-radio-v08-vicewave.previous';
+const backupForEdit = archive => {
+    const original = originalIconBackup(archive);
+    return fs.existsSync(original) ? archive + '.vicewave-icon-' + randomUUID() + '.previous' : original;
+};
+
+export function installRadioIcon(game, replacement = fs.readFileSync(logo)) {
+    const archive = archivePath(game);
+    return replaceRadioIcon(archive, backupForEdit(archive), replacement);
+}
+
+export function restoreRadioIcon(game) {
+    const archive = archivePath(game);
+    const original = originalIconBackup(archive);
+    if (!fs.existsSync(original)) return null;
+    return replaceRadioIcon(archive, backupForEdit(archive), radioIcon(original));
+}
+
+function replaceRadioIcon(archive, backup, replacement) {
     if (!fs.lstatSync(archive).isFile() || path.relative(archive, fs.realpathSync(archive)) !== '')
         throw new Error('The radio texture archive must be a regular file.');
     const staging = archive + '.spotify-radio.installing';
-    const backup = archive + '.spotify-radio-v08-vicewave.previous';
-    const replacement = fs.readFileSync(logo);
-    if (replacement.length !== 32768) throw new Error('The installer logo is incomplete.');
+    if (!Buffer.isBuffer(replacement) || replacement.length !== 32768)
+        throw new Error('The icon must be a 256 × 256 BC1 texture.');
     let staged = false;
     try {
         const source = fs.openSync(archive, 'r');
         try {
             const { table, i, start, end, size, texture } = findLogo(source);
             if (texture.equals(replacement)) return null;
-            if (fs.existsSync(backup)) throw new Error('Move the existing radio icon rollback file before updating again.');
             const compressed = deflateSync(replacement, { level: 9 });
             const packed = Buffer.alloc(Math.ceil(compressed.length / 256) * 256);
             compressed.copy(packed);
@@ -115,7 +138,7 @@ export function installRadioIcon(game) {
                 fs.fsyncSync(destination);
             } finally { fs.closeSync(destination); }
         } finally { fs.closeSync(source); }
-        if (!radioIconMatches(staging)) throw new Error('The staged radio icon failed readback.');
+        if (!radioIconMatches(staging, replacement)) throw new Error('The staged radio icon failed readback.');
         fs.renameSync(archive, backup);
         try { fs.renameSync(staging, archive); }
         catch (error) {
@@ -126,4 +149,76 @@ export function installRadioIcon(game) {
     } finally {
         if (staged && fs.existsSync(staging)) fs.unlinkSync(staging);
     }
+}
+
+const rgb565 = (r, g, b) => ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+const unpack565 = color => [
+    Math.round(((color >> 11) & 31) * 255 / 31),
+    Math.round(((color >> 5) & 63) * 255 / 63),
+    Math.round((color & 31) * 255 / 31),
+];
+
+export function encodeIcon(rgba) {
+    const side = 256;
+    if (rgba.length !== side * side * 4) throw new Error('Expected 256 × 256 RGBA pixels.');
+    const bc1 = Buffer.alloc(side * side / 2);
+    let offset = 0;
+    for (let y = 0; y < side; y += 4) {
+        for (let x = 0; x < side; x += 4) {
+            let darkest = Infinity, brightest = -Infinity, low = 0, high = 0, alpha = false;
+            const pixels = [];
+            for (let row = 0; row < 4; row++) {
+                for (let col = 0; col < 4; col++) {
+                    const i = ((y + row) * side + x + col) * 4;
+                    const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2], a = rgba[i + 3];
+                    pixels.push([r, g, b, a]);
+                    if (a < 128) { alpha = true; continue; }
+                    const light = 2 * r + 4 * g + b;
+                    if (light < darkest) { darkest = light; low = rgb565(r, g, b); }
+                    if (light > brightest) { brightest = light; high = rgb565(r, g, b); }
+                }
+            }
+            const c0 = alpha ? Math.min(low, high) : Math.max(low, high);
+            const c1 = alpha ? Math.max(low, high) : Math.min(low, high);
+            const first = unpack565(c0), second = unpack565(c1);
+            const blend = weight => first.map((value, i) => value * weight + second[i] * (1 - weight));
+            const palette = c0 > c1 ? [first, second, blend(2 / 3), blend(1 / 3)] : [first, second, blend(0.5)];
+            let indices = 0;
+            pixels.forEach(([r, g, b, a], i) => {
+                let index = 3;
+                if (a >= 128) {
+                    let distance = Infinity;
+                    palette.forEach(([pr, pg, pb], p) => {
+                        const error = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2;
+                        if (error < distance) { distance = error; index = p; }
+                    });
+                }
+                indices |= index << (2 * i);
+            });
+            bc1.writeUInt16LE(c0, offset);
+            bc1.writeUInt16LE(c1, offset + 2);
+            bc1.writeUInt32LE(indices >>> 0, offset + 4);
+            offset += 8;
+        }
+    }
+    return bc1;
+}
+
+export function loadCustomIcon(file) {
+    const source = path.resolve(file);
+    const extension = path.extname(source).toLowerCase();
+    if (!['.png', '.jpg', '.jpeg', '.bc1'].includes(extension) || !fs.statSync(source).isFile())
+        throw new Error('Choose a local PNG, JPEG or BC1 file.');
+    if (extension === '.bc1') {
+        if (fs.statSync(source).size !== 32768) throw new Error('BC1 files must be exactly 32768 bytes.');
+        return fs.readFileSync(source);
+    }
+    if (fs.statSync(source).size > 16 * 1024 * 1024) throw new Error('Station artwork must be at most 16 MiB.');
+    const powershell = path.join(process.env.SystemRoot || 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const reader = fileURLToPath(new URL('./read-station-icon.ps1', import.meta.url));
+    const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', reader, '-ImagePath', source], { windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024 });
+    if (result.error || result.status !== 0 || result.stdout.length !== 256 * 256 * 4)
+        throw new Error('Could not decode the station artwork. Choose a valid PNG or JPEG up to 8192 pixels per side.');
+    return encodeIcon(result.stdout);
 }

@@ -1,6 +1,6 @@
 // ViceWave's own music player: songs from a folder, decoded and queued here (no app to capture).
 // One worker thread scans the folder, decodes ahead into a two-second buffer and keeps the queue; a second,
-// low-priority thread measures loudness. The audio side pulls finished 44.1 kHz stereo samples with read().
+// low-priority thread measures loudness. The audio side pulls finished 48 kHz stereo samples with read().
 #pragma once
 #include <string>
 #include <vector>
@@ -11,6 +11,7 @@ using LogFn = void (*)(const char* line);
 
 struct Settings {
     bool shuffle = true;
+    bool autoplay = true;
     bool radioClock = true;      // songs keep moving while ViceWave isn't heard (not while paused)
     bool rememberPosition = false;
     bool level = true;           // even out song loudness
@@ -24,7 +25,8 @@ struct Status {
     bool playing = false;        // false: paused or nothing to play
     bool repeating = false;
     bool shuffle = true;
-    std::string title, artist, album;
+    bool hasLyrics = false;
+    std::string title, artist, album, lyric;
     std::wstring file, art;      // the song file; a cover image file beside it ("" if none)
     double position = 0, length = 0;   // seconds
     unsigned long long stamp = 0;      // GetTickCount64() of position
@@ -44,12 +46,14 @@ void seekBy(double seconds);
 void seekTo(double seconds);
 void repeat();                   // toggle repeat of the song playing (Settings::repeatCount more plays)
 void setShuffle(bool on);
-bool removeCurrent();            // moves the file to removed-music and skips; false if it couldn't
+bool removeCurrent(const std::wstring& expected = {});            // moves the file to removed-music and skips; false if it couldn't
 void heard(bool on);             // whether ViceWave is the station being heard right now (radio clock)
 
-// Pull up to `frames` stereo frames (44.1 kHz, 16-bit interleaved). Returns frames written; fewer (or 0)
+// Pull up to `frames` stereo frames (48 kHz, 16-bit interleaved). Returns frames written; fewer (or 0)
 // when paused or starved. Call from one audio thread.
 size_t read(short* out, size_t frames);
+size_t tryRead(short* out, size_t frames);
+void preferGameOutput(bool active);
 Status status();
 std::wstring musicFolder();
 
