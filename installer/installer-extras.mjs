@@ -1,23 +1,16 @@
-// ViceWave setup, the parts around the add-on itself: Kerosene, the bundled import tools (yt-dlp, FFmpeg,
-// Node), YouTube sign-in for imports, and the Local Files music folder. Used by installer-menu.mjs.
+// ViceWave setup helpers for Kerosene, optional imports, and the Local Files music folder.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
 
-const local = fileURLToPath(new URL('.', import.meta.url));
-export const bundledKerosene = '0.14.0-alpha';
-const keroseneZips = { larp: 'Kerosene-0.14.0-alpha-larp.zip', victory: 'Kerosene-0.14.0-alpha-victory-darner.zip' };
+export const recommendedKerosene = '0.14.0-alpha';
 
 // <build>\ViceWaveTools, beside the mods folder: kept out of mods\ so no loader or asset overlay looks at it.
 export function toolsFolder(mods) {
     return path.resolve(mods, '..', 'ViceWaveTools');
-}
-
-function buildFolder(buildInput) {
-    const full = path.resolve(buildInput.replace(/^"([^"]+)"$/, '$1'));
-    return fs.existsSync(full) && fs.statSync(full).isFile() ? path.dirname(full) : full;
 }
 
 // ---- the game must be closed --------------------------------------------------------------------------------------
@@ -53,77 +46,88 @@ export function olderThan(version, than) {
     return false;
 }
 
-// Runs Kerosene's own install.bat from the bundled zip: it knows every launcher's layout, keeps settings, and
-// backs up what it replaces (/y: the player already said yes in ViceWave setup). VIctory and darner use their own zip; everything else (larp, Vodka, Nerr...) the larp one.
-export function runKeroseneInstaller(buildInput) {
-    const build = buildFolder(buildInput);
-    const exes = fs.existsSync(build) ? fs.readdirSync(build).map(name => name.toLowerCase()) : [];
-    const victory = exes.some(name => name.startsWith('victory')) ? 'victory' :
-        exes.some(name => name.startsWith('darner')) ? 'darner' : null;
-    const zip = path.join(local, 'dependencies', 'Kerosene', victory ? keroseneZips.victory : keroseneZips.larp);
-    if (!fs.existsSync(zip)) throw new Error('The bundled Kerosene is missing: ' + zip + '. Extract the whole ViceWave ZIP.');
+const keroseneAssets = {
+    larp: '96670568da388bc843266c3d0da31a5c756065734b75f6f12d9f8e829375ec5a',
+    'victory-darner': 'd914787520445b3dfd4941c6a31f159e79517fc7c10b1bd60131d6ee5e0e9fca',
+};
+
+export function keroseneTarget(input) {
+    const candidate = path.resolve(input);
+    let build = fs.statSync(candidate).isFile() ? path.dirname(candidate) : candidate;
+    if (path.basename(build).toLowerCase() === 'mods') build = path.dirname(build);
+    const names = fs.readdirSync(build).map(name => name.toLowerCase());
+    const victory = names.some(name => /^(victory|darner|foxhound|ocean[ _-]?drive).*\.exe$/.test(name));
+    return { build, variant: victory ? 'victory-darner' : 'larp' };
+}
+
+export async function installKerosene({ build, variant }) {
+    const name = 'Kerosene-' + recommendedKerosene + '-' + variant + '.zip';
+    const url = 'https://github.com/ACDevkit/Kerosene/releases/download/v' + recommendedKerosene + '/' + name;
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ViceWave-Kerosene-'));
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        'Expand-Archive -LiteralPath $env:VW_ZIP -DestinationPath $env:VW_DEST -Force'],
-        { env: { ...process.env, VW_ZIP: zip, VW_DEST: work }, stdio: 'ignore', windowsHide: true });
-    const result = spawnSync('cmd.exe', ['/d', '/c', 'install.bat', victory || build, '/y', '/nopause'], { cwd: work, stdio: 'inherit' });
-    return result.status === 0;
-}
-
-// ---- yt-dlp, FFmpeg and Node for imports ----------------------------------------------------------------------------
-
-function ytDlpVersion(exe) {
-    if (!fs.existsSync(exe)) return null;
-    try { return execFileSync(exe, ['--version', '--no-update'], { encoding: 'utf8', timeout: 60000, windowsHide: true }).trim(); }
-    catch { return null; }
-}
-
-function copyFresh(source, target) {
-    const stage = target + '.installing';
-    if (fs.existsSync(stage)) fs.unlinkSync(stage);
-    fs.copyFileSync(source, stage);
-    fs.renameSync(stage, target);
-}
-
-function sameFile(a, b) {
-    if (!fs.existsSync(b)) return false;
-    const x = fs.statSync(a), y = fs.statSync(b);
-    return x.size === y.size && Math.abs(x.mtimeMs - y.mtimeMs) < 2000;
-}
-
-// Copies the bundled tools in. yt-dlp is replaced only by a newer one (a copy updated with -U stays);
-// FFmpeg and Node when missing or different. Returns what is in place.
-export function installTools(mods) {
-    const source = path.join(local, 'tools');
-    const target = toolsFolder(mods);
-    fs.mkdirSync(target, { recursive: true });
-    const changed = [];
-    const bundled = ytDlpVersion(path.join(source, 'yt-dlp.exe'));
-    const present = ytDlpVersion(path.join(target, 'yt-dlp.exe'));
-    if (!present || (bundled && present < bundled)) {
-        copyFresh(path.join(source, 'yt-dlp.exe'), path.join(target, 'yt-dlp.exe'));
-        changed.push('yt-dlp ' + bundled);
+    const zip = path.join(work, name);
+    const payload = path.join(work, 'payload');
+    try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(120000) });
+        if (!response.ok || !response.body) throw new Error('Kerosene download returned HTTP ' + response.status);
+        await pipeline(response.body, fs.createWriteStream(zip, { flags: 'wx' }));
+        const hash = createHash('sha256').update(fs.readFileSync(zip)).digest('hex');
+        if (hash !== keroseneAssets[variant]) throw new Error('Kerosene download failed SHA-256 verification.');
+        execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+            'Expand-Archive -LiteralPath $env:VW_ZIP -DestinationPath $env:VW_DEST -ErrorAction Stop'],
+            { env: { ...process.env, VW_ZIP: zip, VW_DEST: payload }, stdio: 'inherit' });
+        if (!fs.statSync(path.join(payload, 'install.bat'), { throwIfNoEntry: false })?.isFile())
+            throw new Error('The Kerosene release did not contain its installer.');
+        const result = spawnSync(process.env.ComSpec || 'cmd.exe',
+            ['/d', '/v:on', '/c', 'install.bat "!VW_BUILD!" /y /nopause'],
+            { cwd: payload, env: { ...process.env, VW_BUILD: build }, stdio: 'inherit', windowsVerbatimArguments: true });
+        if (result.error || result.status !== 0) throw new Error('Kerosene setup did not finish. Check its output above.');
+    } finally {
+        fs.rmSync(work, { recursive: true, force: true });
     }
-    let ffmpeg = false;
-    for (const name of fs.readdirSync(path.join(source, 'ffmpeg'))) {
-        const from = path.join(source, 'ffmpeg', name), to = path.join(target, name);
-        if (!sameFile(from, to)) { copyFresh(from, to); fs.utimesSync(to, fs.statSync(from).atime, fs.statSync(from).mtime); ffmpeg = true; }
-    }
-    if (ffmpeg) changed.push('FFmpeg');
-    const node = path.join(local, 'node.exe');
-    if (fs.existsSync(node) && !sameFile(node, path.join(target, 'node.exe'))) {
-        copyFresh(node, path.join(target, 'node.exe'));
-        fs.utimesSync(path.join(target, 'node.exe'), fs.statSync(node).atime, fs.statSync(node).mtime);
-        changed.push('Node');
-    }
-    return { folder: target, changed, ytDlp: ytDlpVersion(path.join(target, 'yt-dlp.exe')) };
 }
 
-export function updateYtDlp(mods) {
-    const exe = path.join(toolsFolder(mods), 'yt-dlp.exe');
-    const result = spawnSync(exe, ['-U'], { encoding: 'utf8', timeout: 180000, windowsHide: true });
-    const output = ((result.stdout || '') + (result.stderr || '')).trim().split(/\r?\n/).filter(Boolean);
-    return { ok: result.status === 0, line: output[output.length - 1] || '', version: ytDlpVersion(exe) };
+export function refreshToolPath() {
+    const registered = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        "@([Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User')) -join ';'"],
+        { encoding: 'utf8', windowsHide: true }).trim();
+    const links = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links') : '';
+    process.env.PATH = [...new Set([...(process.env.PATH || '').split(path.delimiter),
+        ...registered.split(path.delimiter), links].filter(Boolean))].join(path.delimiter);
+}
+
+export const importPackages = [
+    { name: 'FFmpeg', exe: 'ffmpeg.exe', id: 'Gyan.FFmpeg' },
+    { name: 'yt-dlp', exe: 'yt-dlp.exe', id: 'yt-dlp.yt-dlp' },
+];
+
+export function installImportTool(mods, tool) {
+    const winget = findImportTool(mods, 'winget.exe', false);
+    if (!winget) throw new Error('WinGet is unavailable. Install Microsoft App Installer, then rerun ViceWave setup.');
+    const result = spawnSync(winget, ['install', '--id', tool.id, '--exact', '--source', 'winget', '--no-upgrade'],
+        { stdio: 'inherit' });
+    refreshToolPath();
+    if (result.error || !findImportTool(mods, tool.exe))
+        throw new Error(tool.name + ' is still missing after WinGet. Check its output, then rerun setup.');
+}
+
+// ---- Optional import tools -------------------------------------------------------------------------------
+
+export function findImportTool(mods, name, includeBuild = true) {
+    const dirs = (process.env.PATH || '').split(path.delimiter);
+    if (includeBuild) dirs.unshift(toolsFolder(mods));
+    for (const dir of dirs) {
+        const folder = dir.replace(/^"|"$/g, '');
+        if (!path.isAbsolute(folder)) continue;
+        const exe = path.join(folder, name);
+        if (fs.statSync(exe, { throwIfNoEntry: false })?.isFile()) return exe;
+    }
+    return null;
+}
+
+export function prepareImportFolder(mods) {
+    const folder = toolsFolder(mods);
+    fs.mkdirSync(folder, { recursive: true });
+    return folder;
 }
 
 // ---- YouTube sign-in ---------------------------------------------------------------------------------------------
@@ -157,9 +161,12 @@ export function testSignIn(mods) {
     const folder = toolsFolder(mods);
     const args = ['--ignore-config', '--config-locations', path.join(folder, 'yt-dlp.conf'), '--no-update',
         '--skip-download', '--no-playlist', '--print', 'title', '--socket-timeout', '15'];
-    if (fs.existsSync(path.join(folder, 'node.exe'))) args.push('--js-runtimes', 'node:' + path.join(folder, 'node.exe'));
+    const node = findImportTool(mods, 'node.exe');
+    if (node) args.push('--js-runtimes', 'node:' + node);
     args.push('--', 'https://www.youtube.com/watch?v=jNQXAC9IVRw');
-    const result = spawnSync(path.join(folder, 'yt-dlp.exe'), args, { encoding: 'utf8', timeout: 120000, windowsHide: true });
+    const downloader = findImportTool(mods, 'yt-dlp.exe');
+    if (!downloader) return { ok: false, title: '', error: 'yt-dlp is missing.' };
+    const result = spawnSync(downloader, args, { encoding: 'utf8', timeout: 120000, windowsHide: true });
     const error = ((result.stderr || '').split(/\r?\n/).filter(line => line.startsWith('ERROR:')).pop() || '').slice(0, 200);
     return { ok: result.status === 0 && !error, title: (result.stdout || '').trim(), error };
 }

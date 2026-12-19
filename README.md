@@ -33,12 +33,12 @@ ViceWave puts your own music on a real radio station in GTA VI. Play Spotify, Sp
 
 Get `ViceWave-1.5.0-win64.zip` from [ViceWave v1.5](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.5). `SHA256SUMS.txt` covers it. Updating from 1.0 works the same way: run the new setup over it, your settings and station artwork stay.
 
-1. Close the game. Extract the whole zip. The top folder holds only the `.bat` tools; everything they use is in `files`.
-2. Double-click **Install ViceWave.bat**. It runs the setup in a terminal with the copy of Node.js in the zip, so nothing else needs installing. If Windows shows a SmartScreen warning, press More info, then Run anyway.
-3. Paste your game folder and your build folder (VODKA or another Kerosene build), or press Enter to reuse the ones from last time. Setup finds `game_scarlett_master.exe`, `ViceHook.dll` and `Kerosene.asi` on its own.
-4. No Kerosene in that build, or an older one? Setup offers to install Kerosene 0.14.0-alpha (with ViceHook) from the zip, using Kerosene's own installer.
-5. Confirm. Setup copies `SpotifyRadio.asi` into `mods`, puts the ViceWave icon on the WKTT slot of the radio wheel (the original icon is kept as a backup), copies the import tools (yt-dlp, FFmpeg, Node) into `<build>\ViceWaveTools`, and asks for your music folder.
-6. Start the game, open **Kerosene > Addons > ViceWave**, switch on **Enabled**, and tune any radio to **Vice Spotify**.
+1. Close the game, extract the ZIP, and run **Install ViceWave.bat**.
+2. Setup checks Node.js first. If it is missing, setup offers to install the LTS release through WinGet.
+3. Enter the game and build folders once. Setup installs missing Kerosene and ViceHook into that build from the official release, then checks FFmpeg and yt-dlp and installs any missing copies through WinGet.
+4. Confirm the ViceWave installation and choose a music folder. Setup installs `SpotifyRadio.asi` and patches the WKTT icon with a backup.
+5. Reopen the launcher if Windows tools were installed. In game, open **Kerosene > Addons > ViceWave**, switch on **Enabled**, and tune to **Vice Spotify**.
+
 
 ViceRPF isn't needed.
 
@@ -98,7 +98,7 @@ ViceWave finds that output, captures the app from it and applies the add-on’s 
 
 Open **ViceWave > Import Music**, paste a single YouTube or YouTube Music track URL and choose **Download to Music Folder**. Completed MP3s go in the music folder's `Online` subfolder and appear in Local Files after a rescan.
 
-Setup puts `yt-dlp.exe`, FFmpeg and Node.js in `<build>\ViceWaveTools`, so imports need nothing else. When an import fails, **Download Status** says why. Local Files works without those tools.
+ViceWave setup verifies [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) and [FFmpeg](https://ffmpeg.org/download.html) before installing the add-on. Existing installs on Windows PATH or in `<build>\ViceWaveTools` are reused. Restart the launcher after changing PATH. **Download Status** reports import errors.
 
 **Import Playlist** (experimental) downloads up to the configured track limit. **Sync Plex** and **Sync Subsonic** (experimental, on the Experimental page) cache server tracks into the Music Folder and use Node.js plus the bundled `server-library.mjs` next to the add-on. Put the relevant JSON file in ViceWave's private Kerosene data folder:
 
@@ -139,14 +139,14 @@ Everything lives in **Kerosene > Addons > ViceWave** and is saved by Kerosene. T
 ## What's new in 1.5
 
 - **Local Files**: your own music folder, with shuffle, loudness leveling, repeat, cover art and synced lyrics.
-- **YouTube imports** with bundled yt-dlp, FFmpeg and Node, clear failure messages and an optional sign-in.
+- **YouTube imports** with separately installed yt-dlp and FFmpeg, clear failure messages and an optional sign-in.
 - **Any Music** is the default player: whatever plays on Windows.
 - **Radio Volume** (High, Medium, Low) with Y in the wheel, and **stick shortcuts** outside it: hold the right stick, then X, B or A.
 - A **seek strip** with title, artist and a volume bar in the radio wheel, on a dark panel that reads over bright scenes.
 - **Show Card: Always, pill after 2 sec**, a **Pill Position** grid, and the animated card style.
 - **Lyrics** looked up online for downloaded songs too.
 - **A cleaner menu**: everything grouped into pages, untested features tagged EXP.
-- **Setup** bundles Kerosene 0.14, keeps only the `.bat` tools at the top of the zip, and updates over 1.0 with your settings kept.
+- **Setup** keeps the `.bat` tools at the top of the ZIP and updates over 1.0. Setup installs missing dependencies before installing ViceWave.
 - Fixes: the wheel controls work when the game window isn't focused, the volume is found on every audio output, and saves that haven't unlocked all stations still get Vice Spotify.
 
 ## What changed from Spotify Radio 0.7
@@ -157,11 +157,11 @@ Everything lives in **Kerosene > Addons > ViceWave** and is saved by Kerosene. T
 - A car left running keeps playing outside until the engine goes off.
 - Music is routed into the game when the app sits on a separate output.
 - Radio wheel buttons B, X and Y replace the right stick and d-pad controls.
-- The installer finds your build, moves old station add-ons to a backup, and needs no Node.js install.
+- The installer finds your build and moves old station add-ons to a backup.
 
 ## Requirements
 
-- Windows 10 or 11, x64.
+- Windows 10 or 11, x64. WinGet installs missing Windows tools, or you can install the prerequisites separately.
 - GTA VI Xbox build 1.0.2.1 on a runner with ViceHook and [Kerosene](https://github.com/ACDevkit/Kerosene) 0.14.0-alpha (setup can install it).
 - Any app that shows in Windows' media controls: Spotify, Spotifast, a browser tab, VLC. It plays in the game once it sits on a separate output.
 

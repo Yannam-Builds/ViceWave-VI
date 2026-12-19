@@ -3,18 +3,20 @@ ViceWave 1.5
 
 Install (or update from 1.0 or 1.0.2)
 -------------------------------------
-1. Close the game and extract the entire ZIP.
-2. Run "Install ViceWave.bat". Paste your game folder and your build folder
-   (VODKA, larp, VIctory...). Press Enter to reuse the folders from last time.
-3. No Kerosene in that build? Setup offers to install Kerosene 0.14 (with
-   ViceHook) from this ZIP, using Kerosene's own installer. An older Kerosene
-   gets the same offer as an update; your Kerosene settings stay.
-4. Setup installs the add-on, patches the WKTT icon, and copies the import
-   tools (yt-dlp, FFmpeg, Node) into <build>\ViceWaveTools.
-5. It asks for your Local Files music folder and, optionally, a YouTube
-   sign-in for imports.
-6. Launch the game, open Kerosene > Addons > ViceWave, switch on Enabled,
-   and tune to the WKTT slot (Vice Spotify by default).
+1. Close the game and extract the ZIP.
+2. Run "Install ViceWave.bat". Setup checks Node.js first because it runs
+   the installer. If it is missing, setup offers to install it with WinGet.
+3. Enter the game and build folders once. Setup installs missing Kerosene
+   and ViceHook into that build from the official release, then checks
+   FFmpeg and yt-dlp and installs missing copies through WinGet.
+4. Review the selected folders and confirm the ViceWave install. Setup
+   patches the WKTT icon and lets you choose a music folder.
+5. Reopen the launcher if any Windows tools were installed. Open Kerosene >
+   Addons > ViceWave, switch on Enabled, and tune to the WKTT slot.
+
+WinGet comes with Microsoft App Installer. Already installed dependencies
+are reused. If WinGet is unavailable, install the prerequisites from their
+official sites and run the same setup again.
 
 Updating from ViceWave 1.0 needs nothing special: run setup over it. Your
 ViceWave settings carry over and the 1.0 add-on is kept as
@@ -65,10 +67,11 @@ ship, so leave it off.
 
 YouTube imports
 ---------------
-Kerosene > ViceWave > Import Music. Setup put yt-dlp and FFmpeg in
-<build>\ViceWaveTools, so nothing else is needed. When an import fails,
-Download Status says why. "YouTube refused the download" means yt-dlp needs
-an update: run setup again and say yes to the yt-dlp check.
+Use Kerosene > ViceWave > Import Music. Setup checks yt-dlp and FFmpeg before
+installing ViceWave. It searches Windows PATH and <build>\ViceWaveTools.
+Manual downloads are available from https://github.com/yt-dlp/yt-dlp/releases
+and https://ffmpeg.org/download.html. Keep the FFmpeg DLLs and ffprobe beside
+ffmpeg.exe when using a shared build. Download Status shows import errors.
 
 YouTube sign-in is only needed when an import says YouTube wants one (a bot
 check or an age-restricted video). Run "YouTube Sign-in.bat". Chrome and Edge

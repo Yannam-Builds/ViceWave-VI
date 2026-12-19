@@ -31,8 +31,7 @@ inline bool supportedUrl(const std::wstring& url) {
 
 inline std::wstring addonFolder();
 
-// ViceWave's own copies first: <build>\ViceWaveTools beside the mods folder (setup puts yt-dlp, FFmpeg and Node
-// there), then PATH.
+// Check <build>\ViceWaveTools beside the mods folder, then PATH.
 inline std::wstring toolsFolder() {
     const auto install = addonFolder();
     return install.empty() ? std::wstring{} : install + L"..\\ViceWaveTools\\";
@@ -136,7 +135,7 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
     if (!supportedUrl(url)) { message = "Choose a YouTube or YouTube Music HTTPS track link."; return; }
     const auto downloader = executable(L"yt-dlp.exe");
     const auto ffmpeg = executable(L"ffmpeg.exe");
-    if (downloader.empty() || ffmpeg.empty()) { message = "yt-dlp or FFmpeg is missing. Run ViceWave setup again to add them."; return; }
+    if (downloader.empty() || ffmpeg.empty()) { message = "YouTube imports need yt-dlp and FFmpeg in ViceWaveTools or on Windows PATH."; return; }
 
     const std::wstring output = folder + L"\\Online";
     const auto attributes = GetFileAttributesW(folder.c_str());

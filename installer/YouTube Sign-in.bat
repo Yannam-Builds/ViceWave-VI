@@ -4,16 +4,14 @@ title ViceWave YouTube Sign-in
 rem Everything but these .bat files sits in the files folder beside them (in the source tree, beside them).
 set "HERE=%~dp0files\"
 if not exist "%HERE%installer-menu.mjs" set "HERE=%~dp0"
-set "NODE=%HERE%node.exe"
-if exist "%NODE%" goto run
-where node.exe >nul 2>nul
-if errorlevel 1 (
-    echo The bundled Node runtime is missing. Extract the entire installer ZIP and try again.
+set "NODE="
+for /f "delims=" %%I in ('where.exe $PATH:node.exe 2^>nul') do if not defined NODE set "NODE=%%I"
+if not defined NODE (
+    echo Node.js is required. Run "Install Node.js.bat", then reopen this installer.
+    echo Manual download: https://nodejs.org/en/download
     pause
     exit /b 1
 )
-set "NODE=node.exe"
-:run
 "%NODE%" "%HERE%installer-menu.mjs" --sign-in
 set "RESULT=%ERRORLEVEL%"
 echo(

@@ -35,6 +35,10 @@ export async function chooseFolders(ui, answer, saved = loadPaths()) {
     };
     const game = await ask('Game folder', saved.game);
     const build = await ask('Build folder (VODKA, SHADDER, etc.)', saved.build);
+    return resolveFolders(ui, answer, game, build);
+}
+
+async function resolveFolders(ui, answer, game, build) {
     let found;
     try { found = discover(game, build); }
     catch (error) { error.inputs = { game, build }; throw error; }
@@ -293,8 +297,6 @@ async function main() {
     const answer = text => new Promise(resolve => prompts.question(ui.prompt(text), value => resolve(value.trim())));
     const stationOnly = process.argv.includes('--station-only');
     const signInOnly = process.argv.includes('--sign-in');
-    // Kerosene's own installer shares this console: readline lets go of it meanwhile.
-    const runKerosene = build => { prompts.pause(); try { return extras.runKeroseneInstaller(build); } finally { prompts.resume(); } };
     try {
         printBanner();
         ui.section('Choose folders');
@@ -304,15 +306,19 @@ async function main() {
         let chosen;
         try { chosen = await chooseFolders(ui, answer); }
         catch (error) {
-            if (!error.inputs || !/Could not find ViceHook\.dll and Kerosene\.asi/.test(error.message) || stationOnly || signInOnly) throw error;
-            ui.section('Kerosene is not installed in this build');
-            ui.note('ViceWave is a Kerosene add-on. This ZIP includes Kerosene ' + extras.bundledKerosene + ' (with ViceHook) and its own installer.');
-            if (!/^y(?:es)?$/i.test(await answer('Install Kerosene now? [y/N]'))) { ui.note('Cancelled. No files changed.'); return; }
-            if (!runKerosene(error.inputs.build))
-                throw new Error('Kerosene setup did not finish. Run it again or install Kerosene by hand, then run ViceWave setup.');
-            ui.section('Back to ViceWave');
-            ui.note('Press Enter to keep the same folders.');
-            chosen = await chooseFolders(ui, answer, { game: error.inputs.game, build: error.inputs.build });
+            if (!error.inputs || !/Could not find ViceHook\.dll and Kerosene\.asi/.test(error.message)) throw error;
+            if (stationOnly || signInOnly) throw error;
+            const target = extras.keroseneTarget(error.inputs.build);
+            if (extras.runningFrom(target.build).length)
+                throw new Error('Close the selected game build before installing Kerosene.');
+            ui.section('Kerosene and ViceHook');
+            ui.row('Install into', target.build);
+            ui.row('Official release', extras.recommendedKerosene + ' (' + target.variant + ')');
+            if (!/^y(?:es)?$/i.test(await answer('Download and install Kerosene and ViceHook? [y/N]'))) return;
+            prompts.pause();
+            try { await extras.installKerosene(target); }
+            finally { prompts.resume(); }
+            chosen = await resolveFolders(ui, answer, error.inputs.game, error.inputs.build);
         }
         if (!chosen) { ui.note('Cancelled. No files changed.'); return; }
         const found = { game: chosen.game };
@@ -321,21 +327,18 @@ async function main() {
         const running = [...new Set([...extras.runningFrom(path.resolve(mods, '..')), ...extras.runningFrom(path.resolve(mods, '..', '..'))])];
         if (running.length) throw new Error('Close the game first (' + running.join(', ') + ' is running), then run setup again.');
         if (signInOnly) {
-            if (!fs.existsSync(path.join(extras.toolsFolder(mods), 'yt-dlp.exe')))
-                throw new Error('ViceWave\'s import tools are not installed in this build yet. Run "Install ViceWave.bat" first.');
+            if (!extras.findImportTool(mods, 'yt-dlp.exe'))
+                throw new Error('Install yt-dlp from https://github.com/yt-dlp/yt-dlp/releases and add it to PATH or ' + extras.toolsFolder(mods));
+            extras.prepareImportFolder(mods);
             await askSignIn(ui, answer, mods);
             return;
         }
         const keroseneHas = extras.keroseneVersion(mods);
-        if (!stationOnly && keroseneHas && extras.olderThan(keroseneHas, extras.bundledKerosene)) {
+        if (!stationOnly && keroseneHas && extras.olderThan(keroseneHas, extras.recommendedKerosene)) {
             ui.section('Kerosene update');
             ui.row('Installed', keroseneHas);
-            ui.row('In this ZIP', extras.bundledKerosene);
-            ui.note('ViceWave is built against the newer one. Kerosene\'s installer keeps your settings and backs up what it replaces.');
-            if (/^y(?:es)?$/i.test(await answer('Update Kerosene now? [y/N]'))) {
-                if (!runKerosene(chosen.buildInput)) ui.note('Kerosene\'s installer did not finish. ViceWave goes on with the Kerosene you have.');
-                checkMods(mods);
-            }
+            ui.row('Recommended', extras.recommendedKerosene);
+            ui.note('Use update.bat in your Kerosene folder or visit https://github.com/ACDevkit/Kerosene/releases/tag/v0.14.0-alpha.');
         }
         const appearance = stationAppearance(mods);
         if (stationOnly) {
@@ -352,6 +355,19 @@ async function main() {
             ui.note('Station appearance is ready for the next launch.');
             return;
         }
+        extras.refreshToolPath();
+        ui.section('Required import tools');
+        const missing = extras.importPackages.filter(tool => !extras.findImportTool(mods, tool.exe));
+        if (missing.length) {
+            ui.row('Install through WinGet', missing.map(tool => tool.name).join(' and '));
+            if (!/^y(?:es)?$/i.test(await answer('Install the missing tools? [y/N]'))) return;
+            prompts.pause();
+            try {
+                for (const tool of missing)
+                    if (!extras.findImportTool(mods, tool.exe)) extras.installImportTool(mods, tool);
+            } finally { prompts.resume(); }
+        }
+        for (const tool of extras.importPackages) ui.row(tool.name, extras.findImportTool(mods, tool.exe));
         const old = findOldAddons(mods);
         if (old.length) {
             ui.section('Old Spotify Radio add-on found');
@@ -398,17 +414,7 @@ async function main() {
         if (icon) ui.row('Icon backup', icon.backup);
         savePaths(chosen.gameInput, chosen.buildInput);
 
-        ui.section('Import tools');
-        ui.progress('Copying yt-dlp, FFmpeg and Node...');
-        const tools = extras.installTools(mods);
-        ui.row('Folder', tools.folder);
-        ui.row('yt-dlp', tools.ytDlp || 'did not start');
-        if (tools.changed.length) ui.row('Installed', tools.changed.join(', '));
-        if (/^y(?:es)?$/i.test(await answer('Check for a newer yt-dlp now? Needs internet. [y/N]'))) {
-            ui.progress('Updating yt-dlp...');
-            const update = extras.updateYtDlp(mods);
-            ui.row('yt-dlp', (update.version || '?') + (update.ok ? '' : ' (update failed: ' + update.line + ')'));
-        }
+        extras.prepareImportFolder(mods);
 
         ui.section('Local Files');
         const music = extras.musicFolder(mods);
