@@ -54,8 +54,9 @@ ViceRPF isn't needed.
 
 | File | SHA-256 | VirusTotal |
 |---|---|---|
-| `ViceWave-1.5.0-win64.zip` (release download) | `df3f828d465325c81c865380b3c3fc72d00ac65edc3d37657c7bba91ad701aeb` | [0 detections](https://www.virustotal.com/gui/file/df3f828d465325c81c865380b3c3fc72d00ac65edc3d37657c7bba91ad701aeb) |
-| `files/SpotifyRadio.asi` (the add-on, inside the zip) | `57ef37965a304aa957d6a9e208e3d7ebc14d5cad26db9a7cd1161377efec1bcc` | scanned as part of the zip |
+| `ViceWave-1.5.0-win64.zip` (release download) | `56703b398436356c555f26aad79ae2c40138797ad902cc325865823bd7e775d7` | [0 detections](https://www.virustotal.com/gui/file/56703b398436356c555f26aad79ae2c40138797ad902cc325865823bd7e775d7) |
+| `files/SpotifyRadio.asi` (the add-on, inside the zip) | `dd1ee22aec6f5d7c1dc3cc5cb8c784d5605cd296fc56e59c922a8c96f6fa2e95` | scanned as part of the zip |
+| `files/data/custom-index.lsix` (Game Mixer's packet index) | `3c07cf4f499b05ab41820775ff4c57fec47211dbfddaed1f028d90d93ffcf1c3` | scanned as part of the zip |
 
 Check your download in PowerShell with `Get-FileHash ViceWave-1.5.0-win64.zip`; the result must match the first line above and `SHA256SUMS.txt` on the release. The add-on is unsigned, so Windows SmartScreen may warn before setup runs.
 
@@ -65,6 +66,7 @@ Check your download in PowerShell with `Get-FileHash ViceWave-1.5.0-win64.zip`; 
 - **Any music source.** **Any Music** follows whatever plays on Windows. Or pick Spotify, Spotifast or TIDAL, or **Local Files** for your own music folder.
 - **Plays where the game would.** From the car radio, from a car you left running, from Clef Headphones, or from a Radio in the world, with distance fade, muffling and panning outside the car.
 - **The radio controls it.** Turn the radio off and the music pauses; tune back and it carries on.
+- **Game Mixer** (experimental): your music plays through the car radio's own sound, so the car, the cabin and distance treat it like any station.
 - **Radio wheel player.** Title, artist, a seek bar and a volume bar under the station name, on a dark panel. Skip, go back, seek and change volume without leaving the wheel.
 - **Player card.** An on-screen card with cover art, title and progress: animated or classic, at any position and size, and optionally shrinking into a small pill.
 - **Synced lyrics** from `.lrc` files or [LRCLIB](https://lrclib.net), placed and sized where you want them.
@@ -193,7 +195,7 @@ Everything lives in **Kerosene > Addons > ViceWave** and is saved by Kerosene. T
 
 Items tagged **EXP** in the menu are untested or only partly tested. Switch them off if anything misbehaves.
 
-- **Game Mixer** plays the music through the game's own car radio sound instead of your speakers. It needs a packet index (`custom-index.lsix`) this release doesn't ship, so leave it off.
+- **Game Mixer** plays your music through the car radio's own sound instead of your speakers: the car radio switches it on and off, and distance and the cabin sound like any station. Setup installs the packet index it needs (`custom-index.lsix`, fingerprints only, no audio). Switch it on, restart, and tune a car to Vice Spotify. For app audio the app still has to play on a separate silent output; Local Files needs nothing.
 - **Visualizer**: bars behind the animated player card.
 - **Import Playlist**: playlist downloads, up to a track limit.
 - **Sync Plex** and **Sync Subsonic** cache server tracks into the Music Folder, using Node.js and `server-library.mjs` next to the add-on. Put `plex.json` (`server`, `token`, and `playlistId` or `sectionId`) or `subsonic.json` (`server`, `username`, `password`, optional `playlistId`, `shuffle`, `bitrate`) in ViceWave's private Kerosene data folder. Both accept `cacheMiB` (default 2048). Keep these files private.
@@ -208,6 +210,7 @@ Items tagged **EXP** in the menu are untested or only partly tested. Switch them
 - **Show Card: Always, pill after 2 sec**, a **Pill Position** grid, and the animated card style.
 - **Lyrics** looked up online, for downloaded songs too.
 - **A cleaner menu**: grouped into pages, untested features tagged EXP.
+- **Game Mixer** (experimental): music through the car radio's own sound, with the packet index installed by setup.
 - **Setup** checks and installs what's missing before installing ViceWave, keeps only the `.bat` tools at the top of the zip, and updates over 1.0 with your settings kept.
 - Fixes: the wheel controls work when the game window isn't focused, the volume is found on every audio output, and saves that haven't unlocked all stations still get Vice Spotify.
 
@@ -237,6 +240,7 @@ Run `src\build.bat` with the Visual Studio C++ tools installed. Set `VICEHOOK_SD
 
 - **Alex Guale Muñoz** for [Spotify Radio](https://github.com/alexguale0508/LARP-SpotifyRadio), where the WKTT station takeover and the radio receiver findings this builds on come from.
 - **SardineCat** for the on-foot headgear and portable radio research in LARP-SpotifyRadio.
+- **kunaiss** for [GTA6 Custom Radio](https://github.com/kunaiss/GTA-6-Custom-Radio-Station), whose published packet index Game Mixer uses (the Vice Spotify show's part of it), and **mastersword64** for [GTA6-FM](https://github.com/mastersword64/GTA6-FM), the mod it's built on.
 - [Kerosene](https://github.com/ACDevkit/Kerosene) for the add-on menu, and ViceHook and [VISE](https://github.com/letilav0/VISE) for the runtime.
 
 Spotify is a trademark of Spotify AB. ViceWave isn't affiliated with or endorsed by Spotify, and the release contains no game files.
