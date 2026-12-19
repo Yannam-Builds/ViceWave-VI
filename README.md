@@ -16,6 +16,7 @@
 </p>
 
 <p align="center">
+  <a href="#see-it-in-action">Demo</a> ·
   <a href="#download-and-install">Install</a> ·
   <a href="#features">Features</a> ·
   <a href="#where-it-plays">Where it plays</a> ·
@@ -29,6 +30,12 @@
 ViceWave puts your own music on a real in-game radio station. Play Spotify, Spotifast, a YouTube tab, any music app on your PC, or your own music folder, tune to **Vice Spotify** in the radio wheel, and the song comes out of the car, your Clef headphones or a Radio you tuned on the street. Switch the radio off in the wheel and it pauses. Walk away from a car you left running and it gets quieter and duller until you're out of range.
 
 > **Spotify Radio is now ViceWave.** This repository used to ship the Spotify Radio Kerosene add-on (v0.7). From 1.0 it carries the ViceWave name, and the separate ViceWave repository is folded in here. The add-on file is still `SpotifyRadio.asi`, and your saved Kerosene settings carry over.
+
+## See it in action
+
+[![ViceWave in a car: the player card shows the song while the radio plays it](.github/assets/vicewave-demo.webp)](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.5/ViceWave-1.5-demo.mp4)
+
+Ten seconds of driving with Vice Spotify on. Click it for the full clip (1:24, 720p, 18 MB) with the menu, the radio wheel and getting in and out of the car.
 
 ## Download and install
 
