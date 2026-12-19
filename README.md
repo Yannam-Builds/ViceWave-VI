@@ -17,15 +17,16 @@
 
 <p align="center">
   <a href="#download-and-install">Install</a> ·
+  <a href="#features">Features</a> ·
   <a href="#where-it-plays">Where it plays</a> ·
-  <a href="#radio-wheel-controls">Controls</a> ·
-  <a href="#audio-routing">Audio routing</a> ·
-  <a href="#settings">Settings</a> ·
-  <a href="#build">Build</a> ·
-  <a href="#credits">Credits</a>
+  <a href="#controls">Controls</a> ·
+  <a href="#local-files">Local Files</a> ·
+  <a href="#import-music">Import</a> ·
+  <a href="#menu">Menu</a> ·
+  <a href="#build">Build</a>
 </p>
 
-ViceWave puts your own music on a real radio station in GTA VI. Play Spotify, Spotifast, a YouTube tab or any music app on your PC, tune to **Vice Spotify** in the radio wheel, and the song comes out of the car, your Clef headphones or a Radio you tuned on the street. Switch the radio off in the wheel and it pauses. Walk away from a car you left running and it gets quieter and duller until you're out of range.
+ViceWave puts your own music on a real radio station in GTA VI. Play Spotify, Spotifast, a YouTube tab, any music app on your PC, or your own music folder, tune to **Vice Spotify** in the radio wheel, and the song comes out of the car, your Clef headphones or a Radio you tuned on the street. Switch the radio off in the wheel and it pauses. Walk away from a car you left running and it gets quieter and duller until you're out of range.
 
 > **Spotify Radio is now ViceWave.** This repository used to ship the Spotify Radio Kerosene add-on (v0.7). From 1.0 it carries the ViceWave name, and the separate ViceWave repository is folded in here. The add-on file is still `SpotifyRadio.asi`, and your saved Kerosene settings carry over.
 
@@ -42,11 +43,33 @@ Get `ViceWave-1.5.0-win64.zip` from [ViceWave v1.5](https://github.com/Yannam-Bu
 
 ViceRPF isn't needed.
 
+### Checksums and VirusTotal
+
+| File | SHA-256 | VirusTotal |
+|---|---|---|
+| `ViceWave-1.5.0-win64.zip` (release download) | `df3f828d465325c81c865380b3c3fc72d00ac65edc3d37657c7bba91ad701aeb` | [0 detections](https://www.virustotal.com/gui/file/df3f828d465325c81c865380b3c3fc72d00ac65edc3d37657c7bba91ad701aeb) |
+| `files/SpotifyRadio.asi` (the add-on, inside the zip) | `57ef37965a304aa957d6a9e208e3d7ebc14d5cad26db9a7cd1161377efec1bcc` | scanned as part of the zip |
+
+Check your download in PowerShell with `Get-FileHash ViceWave-1.5.0-win64.zip`; the result must match the first line above and `SHA256SUMS.txt` on the release. The add-on is unsigned, so Windows SmartScreen may warn before setup runs.
+
+## Features
+
+- **A real station.** WKTT's slot becomes **Vice Spotify**, with its own name and logo in every radio wheel. Rename it or swap the logo for your own.
+- **Any music source.** **Any Music** follows whatever plays on Windows. Or pick Spotify, Spotifast or TIDAL, or **Local Files** for your own music folder.
+- **Plays where the game would.** From the car radio, from a car you left running, from Clef Headphones, or from a Radio in the world, with distance fade, muffling and panning outside the car.
+- **The radio controls it.** Turn the radio off and the music pauses; tune back and it carries on.
+- **Radio wheel player.** Title, artist, a seek bar and a volume bar under the station name, on a dark panel. Skip, go back, seek and change volume without leaving the wheel.
+- **Player card.** An on-screen card with cover art, title and progress: animated or classic, at any position and size, and optionally shrinking into a small pill.
+- **Synced lyrics** from `.lrc` files or [LRCLIB](https://lrclib.net), placed and sized where you want them.
+- **YouTube imports** straight into your music folder from the in-game menu.
+- **Controller and keyboard shortcuts** in and out of the radio wheel.
+- **Setup in one go.** One `.bat` checks and installs what's missing, updates over older versions, and keeps your settings.
+
 ## Uninstall and logs
 
 The zip has more tools next to setup. They remember the folders you gave setup, so you can press Enter through them.
 
-- **Uninstall ViceWave.bat** removes `SpotifyRadio.asi` and puts the original WKTT icon back from setup's backup.
+- **Uninstall ViceWave.bat** removes `SpotifyRadio.asi` and puts the original WKTT icon back from setup's backup. Your settings and the station folder stay for a reinstall.
 - **Make ViceWave Log.bat** saves a `ViceWave-log-<date>.txt` on your Desktop: the ViceWave lines from `ViceHook.log`, what's in your mods and plugins folders, the icon state, and whether Spotify or Spotifast is running. Attach it when you open an issue or ask for help.
 - **YouTube Sign-in.bat** sets up a YouTube sign-in for imports that YouTube blocks (Firefox or a cookies file).
 - **Update Station Artwork.bat** applies a changed station name or logo.
@@ -60,59 +83,82 @@ The zip has more tools next to setup. They remember the folders you gave setup, 
 | **Clef Headphones** | Equip them from the Items wheel and tune to Vice Spotify | Turn Off in their wheel, or tune away |
 | **Radio prop** | Tune a Radio in the world to Vice Spotify | Its own Turn Off, tuning away, or walking out of range |
 
-Outside a car the sound is placed in the world. It fades with distance, loses its highs as you walk off and pans left or right with the camera. A Radio prop follows its own Low, Medium and High volume prompt.
+Outside a car the sound is placed in the world. It fades with distance, loses its highs as you walk off and pans left or right with the camera. A Radio prop follows its own Low, Medium and High volume prompt, and **Radio Prop Range** (On Foot page) sets how far it carries.
+
+**Play On** (first page) can also start the music on Radio OFF, the ON DEMAND tab, in any vehicle, or only when you press Play. **Pause On Exit** pauses it when you tune away, walk out of range or leave a car with its engine off.
 
 Loading a save straight into a car tuned to WKTT is handled too: ViceWave switches that car's radio off for a moment, takes over the slot, and tunes it back to Vice Spotify.
 
-## Radio wheel controls
+## Controls
 
-With a radio wheel open on Vice Spotify while it plays:
+**In the radio wheel**, with Vice Spotify selected:
 
-| Button | Action |
-|---|---|
-| **B** | Next track |
-| **X** | Previous track |
-| **Y** | Volume High, Medium, Low (car and headphones) |
+| Xbox | PlayStation | Keyboard | Action |
+|---|---|---|---|
+| **B** | Circle | End | Next track |
+| **X** | Square | Home | Previous track |
+| **Y** | Triangle | | Radio Volume: High, Medium, Low |
+| **LT / RT** | L2 / R2 | U / O | Seek back / forward. A light squeeze moves one second, a full press jumps by **Seek Step**. |
+| | | Pause | Play / pause |
+| | | = / - | Volume up / down by **Volume Step** |
 
-Play / Pause, Next, Previous, **Radio Volume** (the same High, Medium and Low as Y) and the player's own Windows **Volume** are also on the first page of the Kerosene menu.
+Switch on **Controls Panel** (Radio Wheel page) to see these in the wheel. Controller icons are from [Kenney Input Prompts](https://kenney.nl/assets/input-prompts).
+
+**Out of the wheel**, while ViceWave plays (Shortcuts page):
+
+- **Stick Shortcuts** (on by default): hold the right stick in, then **X** for the previous track, **B** for the next, **A** for Radio Volume.
+- **Keyboard Shortcuts**: hold **Ctrl+Alt**, then **Space** plays or pauses, **Left/Right** change tracks, **Up/Down** change Volume. With Local Files, **Page Up/Page Down** seek and **R** toggles repeat.
+- **Play / Pause**, **Next** and **Previous** are also on the menu's first page.
+
+**Radio Volume** is how loud ViceWave plays from the car, headphones or a running car. **Volume** is the music app's own volume (or Local Files'), separate from it.
+
+## Radio wheel player
+
+Under the station name, the wheel shows the track's title and artist, a seek bar with elapsed and total time, and a volume bar while Radio Volume changes, all on a dark panel that stays readable over bright scenes. **Seek Strip Y** moves it up or down if a HUD layout shifts the wheel. **Track and Artist** switches the text on or off.
+
+## Player card
+
+The card shows cover art, title, artist, progress and play controls.
+
+- **Show Card**: Off, When Track Changes (5 sec), Always, or Always with the card shrinking to a pill 2 seconds after a change (it opens again for a new track, a pause or a volume change).
+- **Card Style**: Animated (slides, fades and morphs into the pill) or Classic.
+- **Pill Position**: where the pill sits on the big card, on a 3 × 3 grid.
+- **Card X**, **Card Y**, **Card Size** and **Preview Card** to place it.
+- **Visualizer** (experimental): bars behind the animated card that move with the music.
+
+## Local Files
+
+Set **Player** to **Local Files** and pick a folder under **Music Library > Music Folder** (setup asks for one too). The library scans subfolders and plays MP3, FLAC, WAV, OGG, M4A/AAC, WMA and MP4 audio. It needs no separate audio device.
+
+- **Shuffle**, **Repeat Current Track** with a **Repeat Count**, and **Remember Position** to resume the last track on the next launch.
+- **Level Tracks** evens out loudness to the **Loudness Target** (in LUFS).
+- **Radio Clock**: songs keep moving while you're tuned away, like a real station (with Pause On Exit off).
+- Put `cover.jpg` or `folder.png` in an album folder to show it on the player card.
+- **Move Current Track** then **Confirm Move** takes a track out of the library into a `removed-music` folder. Nothing is deleted.
+
+## Lyrics
+
+Switch on **Synced Lyrics** (Lyrics page). A UTF-8 `.lrc` file with the same name as the track, beside it, is used first. With **Find Lyrics Online**, ViceWave asks [LRCLIB](https://lrclib.net) for the rest, sending the track's title, artist and length. YouTube-style titles ("Artist - Song (Official Video) [id]") are cleaned up before the lookup, and a search fallback only takes a match within 3 seconds of the track's length. **Lyrics X**, **Lyrics Y** and **Lyrics Size** place them on screen. Found lyrics are cached.
+
+## Import music
+
+Open **Import Music**, paste a single YouTube or YouTube Music track URL and choose **Download to Music Folder**. Completed MP3s go in the music folder's `Online` subfolder and appear in Local Files on their own. **Cancel Download** stops it, and **Download Status** says what happened, including why a download failed (YouTube refused it, a sign-in is needed, the video is unavailable, a timeout, or the file is too big).
+
+Setup checks [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) and [FFmpeg](https://ffmpeg.org/download.html) before installing the add-on. Copies on Windows PATH or in `<build>\ViceWaveTools` are reused. Restart the launcher after changing PATH.
+
+If YouTube asks for a sign-in (a bot check or an age-restricted video), run **YouTube Sign-in.bat**. Chrome and Edge lock their cookies, so sign in with Firefox, or save a youtube.com cookies file. A spare Google account is safer.
+
+**Import Playlist** (experimental) downloads a playlist up to **Playlist Track Limit** tracks.
 
 ## Audio routing
 
-ViceWave can capture a desktop app and play the audio through its XAudio2 output. To avoid hearing two copies:
+For the music to come out of the car instead of your speakers, ViceWave captures the app and plays it through its own output with the radio's effects:
 
 1. Open Windows **Volume mixer**.
 2. Send your music app (Spotify, Spotifast, Chrome, Edge, Firefox, VLC...) to an output you're not listening to (a second device, a virtual cable, a muted monitor) and keep the app unmuted.
 3. Leave the game on your normal speakers or headphones.
 
-ViceWave finds that output, captures the app from it and applies the add-on’s radio behavior. **Now Playing** on the menu's first page shows what plays. If you skip this step, playback control still works and the music plays normally through Windows.
-
-## Local music
-
-**Player** starts on **Any Music**, which follows whatever plays on Windows. To play your own files instead, open **Kerosene > Addons > ViceWave**, set **Player** to **Local Files**, and enter a folder under **Music Library**. Tune to **Vice Spotify** to listen. The library scans subfolders and supports MP3, FLAC, WAV, OGG, M4A/AAC, WMA and MP4 audio. It plays through the default Windows output and requires no separate audio device.
-
-- Place `cover.jpg` or `folder.png` in an album folder to show it on the player card.
-- **Lyrics > Synced Lyrics** shows timed lyrics: from a UTF-8 `.lrc` file with the same basename as the track, or, with **Find Lyrics Online**, from [LRCLIB](https://lrclib.net). YouTube-style titles ("Artist - Song (Official Video)") are cleaned up before the lookup.
-- Under **Shortcuts**, enable **Keyboard Shortcuts** to use **Ctrl+Alt** with **Space** for play/pause, **Left/Right** for tracks, or **Up/Down** for volume. With Local Files, **Page Up/Page Down** seek ten seconds and **R** toggles repeat.
-
-## Import music
-
-Open **ViceWave > Import Music**, paste a single YouTube or YouTube Music track URL and choose **Download to Music Folder**. Completed MP3s go in the music folder's `Online` subfolder and appear in Local Files after a rescan.
-
-ViceWave setup verifies [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) and [FFmpeg](https://ffmpeg.org/download.html) before installing the add-on. Existing installs on Windows PATH or in `<build>\ViceWaveTools` are reused. Restart the launcher after changing PATH. **Download Status** reports import errors.
-
-**Import Playlist** (experimental) downloads up to the configured track limit. **Sync Plex** and **Sync Subsonic** (experimental, on the Experimental page) cache server tracks into the Music Folder and use Node.js plus the bundled `server-library.mjs` next to the add-on. Put the relevant JSON file in ViceWave's private Kerosene data folder:
-
-- `plex.json` accepts `server`, `token`, and either `playlistId` or `sectionId`.
-- `subsonic.json` accepts `server`, `username`, `password`, and optional `playlistId`, `shuffle`, and `bitrate`.
-- Both accept `cacheMiB` (default 2048) and stop when the cache is full. Keep these configuration files private.
-
-## Radio wheel
-
-- The wheel shows the title and artist on a dark seek strip under the station name. Adjust **Seek Strip Y** if a HUD layout shifts the wheel. Tap or hold **U/O**, or use **LT/RT** (**L2/R2**) on sources that support seeking. Keyboard steps and light trigger presses move one second. A full trigger press uses the configured seek step.
-- Enable **Controls Panel** to show the keyboard, Xbox and PlayStation bindings. Controller icons are from [Kenney Input Prompts](https://kenney.nl/assets/input-prompts).
-- **B** skips, **X** goes back, and **Y** steps Radio Volume (High, Medium, Low). Out of the wheel, hold the **right stick** in and press **X** (previous), **B** (next) or **A** (Radio Volume). The matching PlayStation buttons are Circle, Square, and Triangle.
-- **Game Mixer** (Experimental page) plays the music through the game's own car radio sound instead of your speakers. It needs a packet index (`custom-index.lsix`) this release doesn't ship, so leave it off.
-- TIDAL is available under **Player**. Start playback in the desktop app before tuning in.
+ViceWave finds that output and captures the app from it. **Now Playing** on the menu's first page shows what plays. If you skip this step, playback control still works and the music plays normally through Windows. Local Files needs none of this.
 
 ## Custom station name and artwork
 
@@ -120,43 +166,52 @@ Edit `ViceWaveStation/station.ini` and replace `ViceWaveStation/logo.png` before
 
 For an existing installation, close the game and edit the files under `mods/ViceWaveStation`. The add-on reads the name on launch. Run **Update Station Artwork.bat** to apply a changed PNG to WKTT. Use a square 256 × 256 PNG for best results. The artwork is shared by builds using the same game folder.
 
-## Settings
+## Menu
 
-Everything lives in **Kerosene > Addons > ViceWave** and is saved by Kerosene. The first page has what you use every drive; the rest sits on its own pages. Settings from 1.0 carry over to their new page.
+Everything lives in **Kerosene > Addons > ViceWave** and is saved by Kerosene. The first page has what you use every drive; the rest sits on its own pages. Settings from 1.0 move to their new page on their own.
 
 | Page | What's on it |
 |---|---|
-| **ViceWave** (first page) | Now Playing, Play / Pause, Next, Previous, **Enabled**, **Play On**, **Player**, **Pause On Exit**, **Radio Volume**, **Volume** |
-| **Player Card** | Show Card (Off, When Track Changes, Always, Always with a pill after 2 sec), Card Style, Pill Position, Card X, Card Y, Card Size, Preview |
-| **Lyrics** | Synced Lyrics, Find Lyrics Online, position and size |
-| **Radio Wheel** | Wheel Controls, Controls Panel, Track and Artist, Seek Strip, Seek Strip Y, Trigger Seeking, Seek Step |
+| **ViceWave** (first page) | Now Playing, Play / Pause, Next, Previous, **Enabled** (off until you switch it on), **Play On**, **Player**, **Pause On Exit**, **Radio Volume**, **Volume** |
+| **Player Card** | Show Card, Card Style, Pill Position, Card X, Card Y, Card Size, Preview Card |
+| **Lyrics** | Synced Lyrics, Find Lyrics Online, Lyrics X, Lyrics Y, Lyrics Size |
+| **Radio Wheel** | Wheel Controls (which prompts to show), Controls Panel, Track and Artist, Seek Strip, Seek Strip Y, Trigger Seeking, Seek Step |
 | **Shortcuts** | Stick Shortcuts, Keyboard Shortcuts, Volume Step, Pause When Unfocused |
-| **Music Library** | Music Folder, Shuffle, Remember Position, Radio Clock, Level Tracks, Loudness Target, Repeat |
-| **Import Music** | Track Link, Download, Cancel, Download Status, Import Playlist (experimental) |
-| **On Foot** | Clef Headphones, Radio Prop, Radio Prop Range |
-| **Experimental** | Game Mixer, Visualizer, Sync Plex, Sync Subsonic (tagged EXP: untested) |
+| **Music Library** | Music Folder, Library Status, Shuffle, Remember Position, Radio Clock, Level Tracks, Loudness Target, Repeat Count, Repeat Current Track, Move Current Track |
+| **Import Music** | Track Link, Download to Music Folder, Cancel Download, Download Status, Import Playlist, Playlist Track Limit |
+| **On Foot** | Clef Headphones, Radio Prop, Radio Prop Range, Forget Radio Prop |
+| **Experimental** | Game Mixer, Visualizer, Sync Plex, Sync Subsonic |
+
+## Experimental
+
+Items tagged **EXP** in the menu are untested or only partly tested. Switch them off if anything misbehaves.
+
+- **Game Mixer** plays the music through the game's own car radio sound instead of your speakers. It needs a packet index (`custom-index.lsix`) this release doesn't ship, so leave it off.
+- **Visualizer**: bars behind the animated player card.
+- **Import Playlist**: playlist downloads, up to a track limit.
+- **Sync Plex** and **Sync Subsonic** cache server tracks into the Music Folder, using Node.js and `server-library.mjs` next to the add-on. Put `plex.json` (`server`, `token`, and `playlistId` or `sectionId`) or `subsonic.json` (`server`, `username`, `password`, optional `playlistId`, `shuffle`, `bitrate`) in ViceWave's private Kerosene data folder. Both accept `cacheMiB` (default 2048). Keep these files private.
 
 ## What's new in 1.5
 
 - **Local Files**: your own music folder, with shuffle, loudness leveling, repeat, cover art and synced lyrics.
-- **YouTube imports** with separately installed yt-dlp and FFmpeg, clear failure messages and an optional sign-in.
+- **YouTube imports** with clear failure messages and an optional sign-in.
 - **Any Music** is the default player: whatever plays on Windows.
-- **Radio Volume** (High, Medium, Low) with Y in the wheel, and **stick shortcuts** outside it: hold the right stick, then X, B or A.
-- A **seek strip** with title, artist and a volume bar in the radio wheel, on a dark panel that reads over bright scenes.
+- **Radio Volume** (High, Medium, Low) with Y in the wheel, and **stick shortcuts** outside it.
+- A **radio wheel player** with title, artist, seek bar and volume bar on a dark panel.
 - **Show Card: Always, pill after 2 sec**, a **Pill Position** grid, and the animated card style.
-- **Lyrics** looked up online for downloaded songs too.
-- **A cleaner menu**: everything grouped into pages, untested features tagged EXP.
-- **Setup** keeps the `.bat` tools at the top of the ZIP and updates over 1.0. Setup installs missing dependencies before installing ViceWave.
+- **Lyrics** looked up online, for downloaded songs too.
+- **A cleaner menu**: grouped into pages, untested features tagged EXP.
+- **Setup** checks and installs what's missing before installing ViceWave, keeps only the `.bat` tools at the top of the zip, and updates over 1.0 with your settings kept.
 - Fixes: the wheel controls work when the game window isn't focused, the volume is found on every audio output, and saves that haven't unlocked all stations still get Vice Spotify.
 
 ## What changed from Spotify Radio 0.7
 
 - The WKTT slot becomes **Vice Spotify**, with the ViceWave icon and its own name in every radio wheel.
-- The radio wheel's Turn On and Turn Off now start and stop the music, read from the car's own receiver.
+- The radio wheel's Turn On and Turn Off start and stop the music, read from the car's own receiver.
 - Clef Headphones and Radio props in the world work as listening devices, with distance fade, muffling and panning.
 - A car left running keeps playing outside until the engine goes off.
 - Music is routed into the game when the app sits on a separate output.
-- Radio wheel buttons B, X and Y replace the right stick and d-pad controls.
+- Radio wheel buttons replace the right stick and d-pad controls.
 - The installer finds your build and moves old station add-ons to a backup.
 
 ## Requirements
