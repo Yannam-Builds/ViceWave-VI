@@ -26,7 +26,7 @@
   <a href="#build">Build</a>
 </p>
 
-ViceWave puts your own music on a real radio station in GTA VI. Play Spotify, Spotifast, a YouTube tab, any music app on your PC, or your own music folder, tune to **Vice Spotify** in the radio wheel, and the song comes out of the car, your Clef headphones or a Radio you tuned on the street. Switch the radio off in the wheel and it pauses. Walk away from a car you left running and it gets quieter and duller until you're out of range.
+ViceWave puts your own music on a real in-game radio station. Play Spotify, Spotifast, a YouTube tab, any music app on your PC, or your own music folder, tune to **Vice Spotify** in the radio wheel, and the song comes out of the car, your Clef headphones or a Radio you tuned on the street. Switch the radio off in the wheel and it pauses. Walk away from a car you left running and it gets quieter and duller until you're out of range.
 
 > **Spotify Radio is now ViceWave.** This repository used to ship the Spotify Radio Kerosene add-on (v0.7). From 1.0 it carries the ViceWave name, and the separate ViceWave repository is folded in here. The add-on file is still `SpotifyRadio.asi`, and your saved Kerosene settings carry over.
 
@@ -217,7 +217,7 @@ Items tagged **EXP** in the menu are untested or only partly tested. Switch them
 ## Requirements
 
 - Windows 10 or 11, x64. WinGet installs missing Windows tools, or you can install the prerequisites separately.
-- GTA VI Xbox build 1.0.2.1 on a runner with ViceHook and [Kerosene](https://github.com/ACDevkit/Kerosene) 0.14.0-alpha (setup can install it).
+- A runner with ViceHook and [Kerosene](https://github.com/ACDevkit/Kerosene) 0.14.0-alpha (setup can install it).
 - Any app that shows in Windows' media controls: Spotify, Spotifast, a browser tab, VLC. It plays in the game once it sits on a separate output.
 
 Tested on VODKA with VISE 0.9.0 and Kerosene 0.14.0-alpha. Other Kerosene builds should work but haven't been tried. ViceWave checks the game code it reads before using it, and turns a feature off rather than guessing when something doesn't match. If something misbehaves, run **Make ViceWave Log.bat** and attach the file it saves to an issue.
@@ -232,7 +232,7 @@ Run `src\build.bat` with the Visual Studio C++ tools installed. Set `VICEHOOK_SD
 - **SardineCat** for the on-foot headgear and portable radio research in LARP-SpotifyRadio.
 - [Kerosene](https://github.com/ACDevkit/Kerosene) for the add-on menu, and ViceHook and [VISE](https://github.com/letilav0/VISE) for the runtime.
 
-Spotify is a trademark of Spotify AB. ViceWave isn't affiliated with or endorsed by Spotify or Rockstar Games, and the release contains no game files.
+Spotify is a trademark of Spotify AB. ViceWave isn't affiliated with or endorsed by Spotify, and the release contains no game files.
 
 ## License
 
