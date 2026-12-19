@@ -84,7 +84,7 @@ public:
             base = reinterpret_cast<std::uintptr_t>(getGameBase());
             if (!supported(base)) return reject();
         }
-        if (selected != 255 && selected != -1) return Result::Waiting;
+        if (selected == static_cast<int>(slot)) return Result::Waiting;
         // Saves unlock stations as the story goes (22 late on). WKTT only has to be one of them.
         const int unlockedNow = AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS();
         seenUnlocked = unlockedNow;

@@ -143,7 +143,7 @@ listening::Point g_carPos{};
 constexpr uint64_t kChangeEntityRadio = 0xBB4785FF35F169D8ull;   // AUDIO::_CHANGE_ENTITY_RADIO_STATION
 constexpr Hash kRadioOff = 0x077E9145;
 Entity g_retuneCar{};
-bool g_retuneTried = false;       // the radio wheel showed Vice Spotify at the last check
+double g_retuneAt = -10.0;       // last retune attempt when spawning on stock WKTT
 // Y in the radio wheel steps the car radio and Clef headphones volume, like the Radio prop's own prompt.
 constexpr int kLevels[3] = {100, 60, 30};
 const char* const kRadioLevels[3] = {"High", "Medium", "Low"};
@@ -1036,18 +1036,23 @@ void rules() {
         }
         game_radio::set(g_station.hasCarrier(), false, 0);
         g_stationReady = result == wktt::Station::Result::Ready;
-        if (result == wktt::Station::Result::Waiting && tuned == static_cast<int>(wktt::slot) && !g_retuneTried &&
+        if (result == wktt::Station::Result::Waiting && tuned == static_cast<int>(wktt::slot) &&
+            g_clock - g_retuneAt >= 0.5 &&
             PED::IS_PED_IN_ANY_VEHICLE(PLAYER::PLAYER_PED_ID(), FALSE, FALSE, FALSE) && nativeExists(kChangeEntityRadio)) {
-            g_retuneTried = true;
+            g_retuneAt = g_clock;
             const Entity car = PED::GET_VEHICLE_PED_IS_USING(PLAYER::PLAYER_PED_ID(), FALSE);
-            if (car.valid()) {
-                vh::invoke<void>(kChangeEntityRadio, car, kRadioOff);
-                g_retuneCar = car;
-                logInfo("vicewave: car loaded on stock WKTT, tuning off for the takeover");
+            const auto tempStation = static_cast<Hash>(AUDIO::GET_RADIO_STATION_NAME(0));
+            if (car.valid() && tempStation && tempStation != wktt::key) {
+                const bool first = !g_retuneCar.valid();
+                if (vh::invoke<BOOL>(kChangeEntityRadio, car, tempStation, FALSE, FALSE)) {
+                    g_retuneCar = car;
+                    if (first) logInfo("vicewave: car loaded on stock WKTT, retuning off for the takeover");
+                }
             }
         }
         if (g_stationReady && g_retuneCar.valid()) {
-            if (ENTITY::DOES_ENTITY_EXIST(g_retuneCar)) vh::invoke<void>(kChangeEntityRadio, g_retuneCar, static_cast<Hash>(wktt::key));
+            if (ENTITY::DOES_ENTITY_EXIST(g_retuneCar))
+                vh::invoke<BOOL>(kChangeEntityRadio, g_retuneCar, static_cast<Hash>(wktt::key), FALSE, FALSE);
             g_retuneCar = {};
             logInfo("vicewave: tuned the car back to Vice Spotify");
         }
