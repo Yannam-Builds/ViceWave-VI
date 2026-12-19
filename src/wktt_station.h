@@ -24,7 +24,7 @@ constexpr std::uint64_t nameNative = 0xFB9357464D7135EAull;
 constexpr std::uintptr_t pcmPoolLookup = 0x4da9610, pcmPoolActive = 0x4da9630;
 constexpr std::uintptr_t pcmPoolBaseRva = 0x9af29f8, pcmPoolCapRva = 0x9af2a00, pcmPoolStrideRva = 0x9af2a04;
 constexpr std::uintptr_t pcmPoolBitsRva = 0x9aeb630;
-constexpr std::uintptr_t wavePlayerVtable = 0x65f4e20, opusDecoderVtable = 0x65f45d0;
+constexpr std::uintptr_t wavePlayerVtable = 0x65f4e20, opusDecoderVtable = 0x65f4730;
 constexpr std::size_t wavePlayerDecoderOffset = 0x60, opusDecoderStreamOffset = 0x5b58;
 
 template<class T>
@@ -122,7 +122,7 @@ public:
     // Deterministically resolves the live XApu stream IDs belonging to WKTT's replacement station.
     // Chain (1.0.2.1): replacement +0x14/+0x18 (active tracks, under +0x158 lock) -> track +0x50 (uint16 syncId)
     // -> global audPcmSource pool (0x9af29f8/0x9af2a00/0x9af2a04/0x9aeb630) -> audWavePlayer (vtable 0x65f4e20)
-    // matching syncId at +0x2a/+0x2e/+0x32/+0x34 -> audDecoderXApuOpus* at +0x60 (vtable 0x65f45d0) -> stream ID at +0x5b58.
+    // matching syncId at +0x2a/+0x2e/+0x32/+0x34 -> audDecoderXApuOpus* at +0x60 (vtable 0x65f4730) -> stream ID at +0x5b58.
     bool activeStreamIds(std::uint32_t (&out)[8], std::size_t& outCount, std::uint32_t& activeTracks) const {
         outCount = 0;
         activeTracks = 0;
