@@ -1,0 +1,56 @@
+// ViceWave's own music player: songs from a folder, decoded and queued here (no app to capture).
+// One worker thread scans the folder, decodes ahead into a two-second buffer and keeps the queue; a second,
+// low-priority thread measures loudness. The audio side pulls finished 44.1 kHz stereo samples with read().
+#pragma once
+#include <string>
+#include <vector>
+
+namespace player {
+
+using LogFn = void (*)(const char* line);
+
+struct Settings {
+    bool shuffle = true;
+    bool radioClock = true;      // songs keep moving while ViceWave isn't heard (not while paused)
+    bool rememberPosition = false;
+    bool level = true;           // even out song loudness
+    float levelTarget = -14;     // LUFS
+    int repeatCount = 1;         // how many more plays a repeat gives; 0 = until you stop it
+};
+
+struct Status {
+    bool ready = false;          // folder scanned
+    int songs = 0;               // in the library
+    bool playing = false;        // false: paused or nothing to play
+    bool repeating = false;
+    bool shuffle = true;
+    std::string title, artist, album;
+    std::wstring file, art;      // the song file; a cover image file beside it ("" if none)
+    double position = 0, length = 0;   // seconds
+    unsigned long long stamp = 0;      // GetTickCount64() of position
+    int index = -1, count = 0;         // place in the queue
+};
+
+void start(const std::wstring& musicFolder, const std::wstring& dataFolder, const Settings& settings, LogFn log);
+void stop();
+void configure(const Settings& settings);
+
+void play();
+void pause();
+void toggle();
+void next();
+void previous();                 // restarts the song if more than 3 s in
+void seekBy(double seconds);
+void seekTo(double seconds);
+void repeat();                   // toggle repeat of the song playing (Settings::repeatCount more plays)
+void setShuffle(bool on);
+bool removeCurrent();            // moves the file to removed-music and skips; false if it couldn't
+void heard(bool on);             // whether ViceWave is the station being heard right now (radio clock)
+
+// Pull up to `frames` stereo frames (44.1 kHz, 16-bit interleaved). Returns frames written; fewer (or 0)
+// when paused or starved. Call from one audio thread.
+size_t read(short* out, size_t frames);
+Status status();
+std::wstring musicFolder();
+
+}  // namespace player
