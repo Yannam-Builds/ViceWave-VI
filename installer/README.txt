@@ -1,5 +1,5 @@
-ViceWave 1.5
-============
+ViceWave 1.5.1
+==============
 
 Install (or update from 1.0 or 1.0.2)
 -------------------------------------
@@ -61,9 +61,16 @@ Radio Volume). Everything else sits on its own page: Player Card, Lyrics,
 Radio Wheel, Shortcuts, Music Library, Import Music, On Foot, Experimental.
 Settings from an older version carry over to their new page.
 
-Items tagged EXP are untested. Game Mixer (playing through the game's own
-car radio sound) is one of them and needs a packet index this alpha doesn't
-ship, so leave it off.
+Items tagged EXP are untested. Game Mixer (Experimental page) plays your
+music through the car radio's own sound instead of your speakers: the car
+radio switches it on and off, and distance and the cabin sound like any
+station. Setup installs the packet index it needs. Switch it on, restart
+the game, and tune to Vice Spotify. For app audio, the app still has to
+play on a separate silent output.
+
+The packet index is the Vice Spotify show's part of the index published by
+GTA6 Custom Radio (github.com/kunaiss/GTA-6-Custom-Radio-Station), a port
+of GTA6-FM by mastersword64. Thanks to both.
 
 YouTube imports
 ---------------

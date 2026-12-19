@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
 
 export const recommendedKerosene = '0.14.0-alpha';
 
@@ -169,6 +170,23 @@ export function testSignIn(mods) {
     const result = spawnSync(downloader, args, { encoding: 'utf8', timeout: 120000, windowsHide: true });
     const error = ((result.stderr || '').split(/\r?\n/).filter(line => line.startsWith('ERROR:')).pop() || '').slice(0, 200);
     return { ok: result.status === 0 && !error, title: (result.stdout || '').trim(), error };
+}
+
+// ---- Game Mixer packet index ----------------------------------------------------------------------------------------
+
+// Game Mixer recognizes the carried show's stream by its packet fingerprints (files\data\custom-index.lsix, the show's
+// part of the index published by GTA6 Custom Radio). It goes in the add-on's Kerosene data folder; a fuller copy
+// already there is kept.
+export function installMixerIndex(mods) {
+    const source = fileURLToPath(new URL('./data/custom-index.lsix', import.meta.url));
+    if (!fs.existsSync(source)) return 'not in this ZIP';
+    const target = path.join(path.dirname(valuesFile(mods)), 'custom-index.lsix');
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    if (fs.existsSync(target) && fs.statSync(target).size >= fs.statSync(source).size) return 'kept the one already installed';
+    const stage = target + '.installing';
+    fs.copyFileSync(source, stage);
+    fs.renameSync(stage, target);
+    return 'installed';
 }
 
 // ---- Local Files music folder ------------------------------------------------------------------------------------

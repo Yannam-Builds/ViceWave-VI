@@ -330,6 +330,7 @@ async function main() {
             if (!extras.findImportTool(mods, 'yt-dlp.exe'))
                 throw new Error('Install yt-dlp from https://github.com/yt-dlp/yt-dlp/releases and add it to PATH or ' + extras.toolsFolder(mods));
             extras.prepareImportFolder(mods);
+        ui.row('Game Mixer', 'packet index ' + extras.installMixerIndex(mods));
             await askSignIn(ui, answer, mods);
             return;
         }
@@ -415,6 +416,7 @@ async function main() {
         savePaths(chosen.gameInput, chosen.buildInput);
 
         extras.prepareImportFolder(mods);
+        ui.row('Game Mixer', 'packet index ' + extras.installMixerIndex(mods));
 
         ui.section('Local Files');
         const music = extras.musicFolder(mods);
