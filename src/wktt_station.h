@@ -20,6 +20,12 @@ constexpr std::uintptr_t allocate = 0x4f97130, construct = 0x1984410, initialize
 constexpr std::size_t tableOffset = 0x40, totalOffset = 0x840, unlockedOffset = 0x964;
 constexpr std::size_t metadataOffset = 0x360;
 constexpr std::uint64_t nameNative = 0xFB9357464D7135EAull;
+// Global audPcmSource pool (0x4da9610 / 0x4da9630) and vtables for deterministic WKTT stream ownership.
+constexpr std::uintptr_t pcmPoolLookup = 0x4da9610, pcmPoolActive = 0x4da9630;
+constexpr std::uintptr_t pcmPoolBaseRva = 0x9af29f8, pcmPoolCapRva = 0x9af2a00, pcmPoolStrideRva = 0x9af2a04;
+constexpr std::uintptr_t pcmPoolBitsRva = 0x9aeb630;
+constexpr std::uintptr_t wavePlayerVtable = 0x65f4e20, opusDecoderVtable = 0x65f45d0;
+constexpr std::size_t wavePlayerDecoderOffset = 0x60, opusDecoderStreamOffset = 0x5b58;
 
 template<class T>
 bool read(std::uintptr_t address, T& result) {
@@ -48,6 +54,12 @@ inline bool supported(std::uintptr_t base) {
         matches(base + initialize, initBytes) && matches(base + lockEnter, lockBytes) &&
         matches(base + lockLeave, unlockBytes) && matches(base + 0x4c08390, countBytes) &&
         matches(base + 0x5335960, lookupBytes) && matches(base + 0x19843c9, appendBytes);
+}
+
+inline bool ownershipSupported(std::uintptr_t base) {
+    constexpr std::uint8_t lookupBytes[]{0x89,0xc8,0x0f,0xaf,0x05,0xeb,0x93,0xd4,0x04,0x48,0x03,0x05,0xd8,0x93,0xd4,0x04,0xc3};
+    constexpr std::uint8_t activeBytes[]{0x0f,0xbf,0xc1,0x39,0x05,0xc7,0x93,0xd4,0x04,0x76,0x16,0x89,0xc1,0x48,0x8d,0x15,0xec,0x1f,0xd4,0x04};
+    return base && matches(base + pcmPoolLookup, lookupBytes) && matches(base + pcmPoolActive, activeBytes);
 }
 
 struct Lock {
@@ -98,12 +110,86 @@ public:
     }
 
     bool hasCarrier() const { return published && carrier; }
+    bool hasOwnedTrackList() const { return published && carrier && ownedTrackList; }
+    bool canTrackStreams() const { return published && carrier && streamLookupReady; }
     int seenUnlocked = -1;          // what the game reported on the last try, for the log
     std::uint32_t seenTotal = 0;
-    // What the carrier search saw: the Vault station's index (-1: none), its track count, and whether its list was readable.
+    // What the carrier search saw: the Vault station's index (-1: none), its track-list count, and whether WKTT's list is independent.
     int vaultIndex = -1, vaultMatches = 0;
     std::uint32_t vaultCount = 0, vaultFlags = 0;
     bool vaultEntries = false, vaultEntryRead = false;
+
+    // Deterministically resolves the live XApu stream IDs belonging to WKTT's replacement station.
+    // Chain (1.0.2.1): replacement +0x14/+0x18 (active tracks, under +0x158 lock) -> track +0x50 (uint16 syncId)
+    // -> global audPcmSource pool (0x9af29f8/0x9af2a00/0x9af2a04/0x9aeb630) -> audWavePlayer (vtable 0x65f4e20)
+    // matching syncId at +0x2a/+0x2e/+0x32/+0x34 -> audDecoderXApuOpus* at +0x60 (vtable 0x65f45d0) -> stream ID at +0x5b58.
+    bool activeStreamIds(std::uint32_t (&out)[8], std::size_t& outCount, std::uint32_t& activeTracks) const {
+        outCount = 0;
+        activeTracks = 0;
+        if (!hasCarrier() || !replacement || !streamLookupReady) return false;
+        std::uint16_t syncIds[16]{};
+        std::size_t syncCount = 0;
+        {
+            using Routine = void (*)(void*);
+            void* lock = reinterpret_cast<void*>(replacement + 0x158);
+            reinterpret_cast<Routine>(base + lockEnter)(lock);
+            std::uint32_t count = 0;
+            std::uintptr_t list = 0;
+            if (read(replacement + 0x14, count) && count <= 64 && read(replacement + 0x18, list) && list) {
+                activeTracks = count;
+                for (std::uint32_t i = 0; i < count && syncCount < 16; ++i) {
+                    std::uintptr_t track = 0;
+                    std::uint16_t sid = 0xffff;
+                    if (!read(list + i * sizeof(std::uintptr_t), track) || !track || !read(track + 0x50, sid) || sid == 0xffff)
+                        continue;
+                    bool dup = false;
+                    for (std::size_t j = 0; j < syncCount; ++j) if (syncIds[j] == sid) { dup = true; break; }
+                    if (!dup) syncIds[syncCount++] = sid;
+                }
+            }
+            reinterpret_cast<Routine>(base + lockLeave)(lock);
+        }
+        if (!syncCount) return true;
+        std::uintptr_t poolBase = 0;
+        std::uint32_t poolCap = 0, poolStride = 0;
+        if (!read(base + pcmPoolBaseRva, poolBase) || !poolBase ||
+            !read(base + pcmPoolCapRva, poolCap) || !poolCap || poolCap > 4096 ||
+            !read(base + pcmPoolStrideRva, poolStride) || poolStride < 0x80 || poolStride > 0x1000)
+            return false;
+        const std::uintptr_t wpVtExpected = base + wavePlayerVtable;
+        const std::uintptr_t decVtExpected = base + opusDecoderVtable;
+        const std::uint32_t words = (poolCap + 31u) / 32u;
+        for (std::uint32_t w = 0; w < words && outCount < 8; ++w) {
+            std::uint32_t mask = 0;
+            if (!read(base + pcmPoolBitsRva + w * sizeof(std::uint32_t), mask) || !mask) continue;
+            for (std::uint32_t bit = 0; bit < 32 && outCount < 8; ++bit) {
+                if (!(mask & (1u << bit))) continue;
+                const std::uint32_t idx = w * 32u + bit;
+                if (idx >= poolCap) break;
+                const std::uintptr_t wp = poolBase + static_cast<std::size_t>(idx) * poolStride;
+                std::uintptr_t vt = 0;
+                if (!read(wp, vt) || vt != wpVtExpected) continue;
+                std::uint16_t fields[6]{};   // +0x2a, +0x2c, +0x2e, +0x30, +0x32, +0x34
+                if (!read(wp + 0x2a, fields)) continue;
+                bool matched = false;
+                for (std::size_t j = 0; j < syncCount && !matched; ++j) {
+                    const std::uint16_t sid = syncIds[j];
+                    if (fields[0] == sid || fields[2] == sid || fields[4] == sid || fields[5] == sid)
+                        matched = true;
+                }
+                if (!matched) continue;
+                std::uintptr_t dec = 0, decVt = 0;
+                std::uint32_t streamId = 0;
+                if (!read(wp + wavePlayerDecoderOffset, dec) || !dec || !read(dec, decVt) || decVt != decVtExpected ||
+                    !read(dec + opusDecoderStreamOffset, streamId) || !streamId)
+                    continue;
+                bool dup = false;
+                for (std::size_t j = 0; j < outCount; ++j) if (out[j] == streamId) { dup = true; break; }
+                if (!dup) out[outCount++] = streamId;
+            }
+        }
+        return true;
+    }
 
     // With the carrier: the show's timed text cues (the song and artist names the radio wheel shows) taken off
     // the tracks WKTT's own station plays, so the game has no song text for Vice Spotify and shows nothing.
@@ -168,9 +254,11 @@ private:
                std::uint32_t unlocked) {
         Descriptor empty{};
         std::uint32_t order = 0;
-        struct TrackList { std::uintptr_t entries; std::uint32_t count, flags; std::uintptr_t state; };
-        static_assert(sizeof(TrackList) == 24);
-        TrackList carrierTracks{};
+        struct TrackListHeader { std::uintptr_t entries; std::uint32_t count, flags; std::uintptr_t state; };
+        static_assert(sizeof(TrackListHeader) == 24);
+        TrackListHeader vaultTracks{};
+        std::uintptr_t vaultDescAddr = 0;
+        std::uint32_t vaultDescCount = 0;
         bool foundEmpty = false;
         for (std::size_t i = 0; i < stations.size(); ++i) {
             std::uintptr_t address = 0;
@@ -185,37 +273,62 @@ private:
                 ++vaultMatches;
                 if (vaultIndex < 0) vaultIndex = static_cast<int>(i);
             }
-            if (useCarrier && i >= unlocked && field(data, 8) == vault)
-                read(stations[i] + 0x3b8, carrierTracks);
+            if (useCarrier && i >= unlocked && field(data, 8) == vault) {
+                read(stations[i] + 0x3b8, vaultTracks);
+                vaultDescAddr = address;
+                vaultDescCount = field(data, 0x3c);
+            }
             if (field(data, 8) == 0xc774fde1 && category == 0x10 && field(data, 0x3c) == 0) {
                 empty = data;
                 foundEmpty = true;
             }
         }
         if (!foundEmpty || order != 22000) return false;
-        auto* descriptor = static_cast<Descriptor*>(VirtualAlloc(nullptr, sizeof(Descriptor),
+
+        // Read Vault's descriptor track-list table (+0x3c count, +0x40 inline entries of 12 bytes each) so
+        // station::initialize (0x242ecb0) allocates WKTT's own independent TrackList via AddTrackList (0x14d88e0)
+        // instead of aliasing Vault station 22's runtime pointers at +0x3b8.
+        constexpr std::size_t listEntryBytes = 12;
+        std::array<std::uint8_t, 32 * listEntryBytes> vaultListEntries{};
+        std::uint32_t listCount = 0;
+        if (useCarrier && vaultDescAddr && vaultDescCount > 0 && vaultDescCount <= 32) {
+            const std::size_t bytes = static_cast<std::size_t>(vaultDescCount) * listEntryBytes;
+            SIZE_T got = 0;
+            if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(vaultDescAddr + 0x40),
+                vaultListEntries.data(), bytes, &got) && got == bytes)
+                listCount = vaultDescCount;
+        }
+        const std::size_t descSize = (std::max)(sizeof(Descriptor), std::size_t(0x40) + listCount * listEntryBytes);
+        auto* rawDesc = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, descSize,
             MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        if (!descriptor) return false;
+        if (!rawDesc) return false;
         void* station = reinterpret_cast<void* (*)(std::size_t)>(base + allocate)(0x660);
         if (!station) {
-            VirtualFree(descriptor, 0, MEM_RELEASE);
+            VirtualFree(rawDesc, 0, MEM_RELEASE);
             return false;
         }
-        *descriptor = empty;
-        setField(*descriptor, 1, field(empty, 1) & ~0x3cu);
-        setField(*descriptor, 8, key);
-        setField(*descriptor, 12, order);
-        reinterpret_cast<void* (*)(void*, const void*)>(base + construct)(station, descriptor);
+        Descriptor header = empty;
+        setField(header, 1, field(empty, 1) & ~0x3cu);
+        setField(header, 8, key);
+        setField(header, 12, order);
+        setField(header, 0x3c, listCount);
+        std::memcpy(rawDesc, header.data(), sizeof(Descriptor));
+        if (listCount)
+            std::memcpy(rawDesc + 0x40, vaultListEntries.data(), static_cast<std::size_t>(listCount) * listEntryBytes);
+        reinterpret_cast<void* (*)(void*, const void*)>(base + construct)(station, rawDesc);
         reinterpret_cast<void (*)(void*)>(base + initialize)(station);
-        std::uintptr_t trackEntry = 0;
-        vaultCount = carrierTracks.count;
-        vaultFlags = carrierTracks.flags;
-        vaultEntries = carrierTracks.entries != 0;
-        vaultEntryRead = carrierTracks.entries && read(carrierTracks.entries, trackEntry) && trackEntry;
-        trackEntry = 0;
-        if (useCarrier && carrierTracks.entries && carrierTracks.count && carrierTracks.count <= 64) {
-            std::memcpy(static_cast<std::uint8_t*>(station) + 0x3b8, &carrierTracks, sizeof carrierTracks);
+
+        TrackListHeader builtTracks{};
+        read(reinterpret_cast<std::uintptr_t>(station) + 0x3b8, builtTracks);
+        vaultCount = builtTracks.count;
+        vaultFlags = builtTracks.flags;
+        vaultEntries = builtTracks.entries != 0;
+        vaultEntryRead = builtTracks.entries && builtTracks.entries != vaultTracks.entries;
+        if (useCarrier && listCount && builtTracks.entries && builtTracks.count && builtTracks.count <= 64 &&
+            builtTracks.entries != vaultTracks.entries) {
             carrier = true;
+            ownedTrackList = true;
+            streamLookupReady = ownershipSupported(base);
         }
         manager = current;
         original = stations[slot];
@@ -231,7 +344,7 @@ private:
     }
 
     std::uintptr_t base = 0, manager = 0, original = 0, replacement = 0;
-    bool published = false, failed = false, carrier = false;
+    bool published = false, failed = false, carrier = false, ownedTrackList = false, streamLookupReady = false;
 };
 
 } // namespace wktt

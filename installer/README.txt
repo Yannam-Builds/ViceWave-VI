@@ -57,20 +57,17 @@ output, keep it unmuted, and leave the game on your usual output.
 Menu
 ----
 Kerosene > ViceWave has what you use every drive (Now Playing, Car Radio,
-Radio Volume). Everything else sits on its own page: Player Card, Lyrics,
-Radio Wheel, Shortcuts, Music Library, Import Music, On Foot, Experimental.
-Settings from an older version carry over to their new page.
+Game Mixer, Radio Volume). Everything else sits on its own page: Player Card,
+Lyrics, Radio Wheel, Shortcuts, Music Library, Import Music, On Foot,
+Experimental. Settings from an older version carry over to their new page.
 
-Items tagged EXP are untested. Game Mixer (Experimental page) plays your
-music through the car radio's own sound instead of your speakers: the car
-radio switches it on and off, and distance and the cabin sound like any
-station. Setup installs the packet index it needs. Switch it on, restart
-the game, and tune to Vice Spotify. For app audio, the app still has to
-play on a separate silent output.
-
-The packet index is the Vice Spotify show's part of the index published by
-GTA6 Custom Radio (github.com/kunaiss/GTA-6-Custom-Radio-Station), a port
-of GTA6-FM by mastersword64. Thanks to both.
+Game Mixer (Car Radio section, on by default) plays your music through the
+car radio's own sound instead of Windows speakers: the car radio switches it
+on and off, and distance and the cabin sound like any station. Setup installs
+the full packet index it needs (custom-index.lsix, fingerprints only, no
+audio). If the index is missing, ViceWave falls back cleanly to Windows audio
+output. For app audio, the app still has to play on a separate silent output.
+Items tagged EXP on the Experimental page are untested.
 
 YouTube imports
 ---------------

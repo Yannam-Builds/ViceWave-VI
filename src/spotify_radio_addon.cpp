@@ -60,7 +60,7 @@ bool g_enabled   = false;
 int  g_mode      = 4;
 wktt::Station g_station;
 bool g_stationReady = false, g_stationReported = false;
-bool g_nativeAudio = false, g_carrierReported = false, g_gameRouteLogged = false, g_nativeMusicLogged = false;
+bool g_nativeAudio = true, g_carrierReported = false, g_gameRouteLogged = false, g_debugLog = false;
 int  g_source    = 0;
 player::Settings g_librarySettings;
 std::wstring g_libraryFolder, g_libraryData;
@@ -936,10 +936,15 @@ void KEROSENE_CALL onTick(void*, double dt) {
         logInfo(line);
     }
     if (g_clock - g_winCheck > 2.0) { g_winCheck = g_clock; readWindow(); }
-    if (g_station.hasCarrier() && safeNow()) {   // the carried show's song names, off Vice Spotify's tracks
+    if (g_station.hasCarrier() && safeNow()) {
+        std::uint32_t ids[8]{};
+        std::size_t idCount = 0;
+        std::uint32_t activeTracks = 0;
+        if (g_station.activeStreamIds(ids, idCount, activeTracks))
+            game_radio::setOwnedStreams(ids, idCount, activeTracks);
         static std::uintptr_t lastTrack = 0;
         const auto cues = g_station.clearTrackText();
-        if (cues.cleared && cues.first != lastTrack) {
+        if (g_debugLog && cues.cleared && cues.first != lastTrack) {
             lastTrack = cues.first;
             char line[160];
             snprintf(line, sizeof line, "vicewave: game mixer: cleared the show's song text on Vice Spotify (%u track(s), %u cues on the first)",
@@ -1012,7 +1017,7 @@ void rules() {
             catch (...) {}
             if (!useCarrier && !g_carrierReported) {
                 g_carrierReported = true;
-                logInfo("vicewave: game mixer unavailable; check the 1.0.2.1 carrier packet index");
+                logInfo("vicewave: game mixer: custom-index.lsix missing or unreadable; using Windows audio output");
             }
         }
         const auto result = g_station.prepare(tuned, useCarrier);
@@ -1052,14 +1057,20 @@ void rules() {
                 "vicewave: this game build's WKTT registry was not recognized");
             if (!g_stationReady) toast("ViceWave: WKTT takeover unavailable on this build.");
             else if (useCarrier) {
-                logInfo(g_station.hasCarrier() ?
-                    "vicewave: Vault track list installed for native audio" :
-                    "vicewave: Vault track list unavailable; using Windows output");
-                char line[200];
-                snprintf(line, sizeof line, "vicewave: Vault search: station %d (%d with its key), %u track(s), flags 0x%X, list %s, first entry %s",
-                    g_station.vaultIndex, g_station.vaultMatches, g_station.vaultCount, g_station.vaultFlags,
-                    g_station.vaultEntries ? "present" : "missing", g_station.vaultEntryRead ? "readable" : "unreadable");
-                logInfo(line);
+                if (g_station.hasCarrier()) {
+                    logInfo(g_station.canTrackStreams() ?
+                        "vicewave: game mixer: ready (independent track list, stream ownership + packet index)" :
+                        "vicewave: game mixer: ready (independent track list, packet index)");
+                } else {
+                    logInfo("vicewave: game mixer: carrier track list unavailable; using Windows audio output");
+                }
+                if (g_debugLog) {
+                    char line[200];
+                    snprintf(line, sizeof line, "vicewave: Vault search: station %d (%d with its key), %u track list(s), flags 0x%X, independent %d",
+                        g_station.vaultIndex, g_station.vaultMatches, g_station.vaultCount, g_station.vaultFlags,
+                        g_station.hasOwnedTrackList() ? 1 : 0);
+                    logInfo(line);
+                }
             }
         }
     }
@@ -1112,7 +1123,10 @@ void rules() {
         // The car's wheel drives the same station / power signals a Radio prop uses, so a prop
         // tuned earlier can't be trusted after this. Tune it again to hear it.
         if (g_speakerPlaced) { g_speakerPlaced = g_speakerNearby = false; logInfo("vicewave: in a car, forgetting the Radio prop"); }
-        g_lastCar = PED::GET_VEHICLE_PED_IS_USING(PLAYER::PLAYER_PED_ID(), FALSE);
+        const Entity currentCar = PED::GET_VEHICLE_PED_IS_USING(PLAYER::PLAYER_PED_ID(), FALSE);
+        if (g_station.hasCarrier() && currentCar.valid() && g_lastCar.valid() && currentCar != g_lastCar)
+            game_radio::onVehicleChanged();
+        g_lastCar = currentCar;
         g_lastCarOn = r.spotify && r.powered;
     }
     // Out of it with the engine running and the radio on: it keeps playing from the car, like any car radio.
@@ -1179,15 +1193,15 @@ void rules() {
         const bool mixerCar = want && r.inCar && r.spotify && g_station.hasCarrier();
         if (!mixerCar || game_radio::active()) quietSince = -1;
         else if (quietSince < 0) quietSince = g_clock;
-        const bool hold = mixerCar && quietSince >= 0 && g_clock - quietSince > 2.0;
+        const bool hold = mixerCar && quietSince >= 0 && g_clock - quietSince > 1.5;
         if (hold != holding) {
             holding = hold;
-            logInfo(hold ? "vicewave: game mixer: the car radio isn't playing Vice Spotify (switched off?), holding the music"
-                         : "vicewave: game mixer: the car radio plays Vice Spotify again");
+            logInfo(hold ? "vicewave: game mixer: car radio paused, holding music"
+                         : "vicewave: game mixer: car radio resumed");
         }
         if (hold) want = false;
     }
-    {   // Diagnostics: the car radio's state whenever it changes.
+    if (g_debugLog) {
         static int last = -1;
         const int raw = r.inCar && g_nativeReady && g_lastCar.valid() ? native_listening::vehiclePowered(&g_lastCar) : -2;
         const int wheel = static_cast<int>(native_listening::power.load());
@@ -1197,18 +1211,6 @@ void rules() {
             char line[200];
             snprintf(line, sizeof line, "vicewave: radio state: in car %d, station %d%s, powered %d (car byte %d, wheel %d), mixer stream %d",
                 r.inCar, r.index, r.spotify ? " (Vice Spotify)" : "", r.powered, raw, wheel, game_radio::active());
-            logInfo(line);
-        }
-        static unsigned long long companionLogged = 0;
-        static ULONGLONG companionNext = 0;
-        if (const auto frames = game_radio::companionFrames.load(); frames != companionLogged && GetTickCount64() >= companionNext) {
-            companionNext = GetTickCount64() + 15000;
-            const bool first = companionLogged == 0;
-            companionLogged = frames;
-            char line[220];
-            snprintf(line, sizeof line, "vicewave: game mixer: %s the layer started with Vice Spotify (stream %u, recording %u, %u ms after it, was peaking %.2f; %llu frames so far)",
-                first ? "silencing" : "still silencing", game_radio::companionStream.load(), game_radio::companionRec.load(),
-                game_radio::companionDiff.load(), game_radio::companionPeak.exchange(0.f), frames);
             logInfo(line);
         }
         static unsigned labelsLogged = 0;
@@ -1265,54 +1267,64 @@ void rules() {
     const bool gameRoute = carrier && radioReceiver && game_radio::active();
     if (gameRoute != g_gameRouteLogged) {
         g_gameRouteLogged = gameRoute;
-        logInfo(gameRoute ? "vicewave: recognized Vault PCM; game mixer path active" :
-            "vicewave: no current game-mixer stream");
+        if (gameRoute) {
+            char line[180];
+            snprintf(line, sizeof line, "vicewave: game mixer: active (stream %u, %s, %s)",
+                game_radio::carrierStreamId.load(),
+                game_radio::lastMatchOwned.load() ? "owned" : "index",
+                localSource() ? "Local Files" : "app capture");
+            logInfo(line);
+        } else {
+            logInfo("vicewave: game mixer: inactive");
+        }
     }
     if (carrier && nativeExists(0xBD161DCEA2827A85ull)) game_radio::trackLength = vh::invoke<float>(0xBD161DCEA2827A85ull, wktt::key);
     {
-        static unsigned reported = 0;
-        const unsigned found = game_radio::carrierStreams.load();
-        if (found != reported) {
-            reported = found;
-            char line[200];
-            sprintf_s(line, "vicewave: game mixer: WKTT stream recognized (recording %u, %.1f s by index, game says %.1f s)",
-                game_radio::carrierRecording.load(), game_radio::carrierEstimate.load(), game_radio::carrierGameLength.load());
-            logInfo(line);
-        }
-        static ULONGLONG nextLength = 0;
-        if (carrier && GetTickCount64() > nextLength) {
-            nextLength = GetTickCount64() + 15000;
-            char line[360];
-            const float peak = game_radio::musicPeak.exchange(0.f);
-            const uint32_t targetRec = game_radio::showRecordings.empty() ? 0u : game_radio::showRecordings[0];
-            sprintf_s(line, "vicewave: game mixer: %s, WKTT track %.1f s, target %u, streams recognized %u, frames replaced %llu, music short %llu, music peak %.2f, show peak %.2f, ch %u (non-stereo %llu), largest request %u, app buffer %.2f s",
-                localSource() ? "Local Files" : "app capture", game_radio::trackLength.load(), targetRec, found,
-                game_radio::replacedFrames.load(), game_radio::shortFrames.load(), peak, game_radio::showPeak.exchange(0.f),
-                game_radio::carrierLastCh.load(), game_radio::nonStereoCarrier.load(), game_radio::largestRequest.load(), spatial::gameDepth());
-            logInfo(line);
-            {
-                char other[260];
-                const float nearPeak = game_radio::nearStreamPeak.exchange(0.f);
-                sprintf_s(other, "vicewave: game mixer: carrier stream %u; companion stream %u (%u ch, rec %u, peak %.2f); other conn matches %llu (last rec %u on stream %u)",
-                    game_radio::carrierStreamId.load(), game_radio::nearStreamId.load(), game_radio::nearStreamCh.load(),
-                    game_radio::nearStreamRec.load(), nearPeak, game_radio::siblingMatches.load(),
-                    game_radio::siblingRecording.load(), game_radio::siblingStream.load());
-                logInfo(other);
+        static ULONGLONG nextSteady = 0;
+        const auto nowMs = GetTickCount64();
+        if (g_debugLog) {
+            static unsigned reported = 0;
+            const unsigned found = game_radio::carrierStreams.load();
+            if (found != reported) {
+                reported = found;
+                char line[200];
+                sprintf_s(line, "vicewave: game mixer: index hit (recording %u, %.1f s by index, game says %.1f s)",
+                    game_radio::carrierRecording.load(), game_radio::carrierEstimate.load(), game_radio::carrierGameLength.load());
+                logInfo(line);
             }
-            sprintf_s(line, "vicewave: game mixer: radio packets seen %llu, found in index %llu, sequence follows %llu, last found recording %u (%u packets), last packet %u bytes for %u frames",
-                game_radio::packetsSeen.load(), game_radio::packetsMatched.load(), game_radio::sequenceFollows.load(), game_radio::lastMatch.load(),
-                game_radio::lastMatchPackets.load(), game_radio::lastInLen.load(), game_radio::lastFrames.load());
-            logInfo(line);
+            if (carrier && nowMs > nextSteady) {
+                nextSteady = nowMs + 15000;
+                char line[360];
+                const float peak = game_radio::musicPeak.exchange(0.f);
+                const uint32_t targetRec = game_radio::showRecordings.empty() ? 0u : game_radio::showRecordings[0];
+                sprintf_s(line, "vicewave: game mixer: %s, stream %u (%s), target %u, replaced %llu, short %llu, peak %.2f (show %.2f), ch %u, app buffer %.2f s, rate %.4f",
+                    localSource() ? "Local Files" : "app capture", game_radio::carrierStreamId.load(),
+                    game_radio::lastMatchOwned.load() ? "owned" : "index", targetRec,
+                    game_radio::replacedFrames.load(), game_radio::shortFrames.load(), peak,
+                    game_radio::showPeak.exchange(0.f), game_radio::carrierLastCh.load(),
+                    spatial::gameDepth(), spatial::gameRate());
+                logInfo(line);
+            }
+        } else if (gameRoute) {
+            if (!nextSteady) nextSteady = nowMs + 300000;   // one compact health line every 5 min while active
+            else if (nowMs >= nextSteady) {
+                nextSteady = nowMs + 300000;
+                char line[220];
+                sprintf_s(line, "vicewave: game mixer: steady (%s, %llu frames, %llu short, app buffer %.2f s, rate %.4f)",
+                    localSource() ? "Local Files" : "app capture",
+                    game_radio::replacedFrames.load(), game_radio::shortFrames.load(),
+                    spatial::gameDepth(), spatial::gameRate());
+                logInfo(line);
+            }
+        } else {
+            nextSteady = 0;
         }
     }
-    if (gameRoute && !g_nativeMusicLogged && game_radio::musicFrames.load() > 0) {
-        g_nativeMusicLogged = true;
-        logInfo(localSource() ? "vicewave: local music PCM submitted through the game mixer" : "vicewave: captured app audio submitted through the game mixer");
-    }
-    // Capture fills the game buffer as soon as WKTT carries a show; your speakers go quiet only once the game plays it.
-    // In the car on Vice Spotify with Game Mixer on, the music only goes through the game: the car's radio decides
-    // whether you hear it (switched off: silence), and there's no second copy from your speakers.
-    const bool gameOnly = carrier && radioReceiver && r.spotify;
+    // Capture fills the game buffer as soon as WKTT carries a show; your speakers go quiet once the game plays it.
+    // Inside a car on Vice Spotify with Game Mixer on, music goes only through the car radio (no duplicate speakers).
+    // On foot (Clef headphones, parked running car, Radio prop), Game Mixer takes over whenever the game streams
+    // WKTT and cleanly falls back to Windows spatial audio otherwise.
+    const bool gameOnly = carrier && radioReceiver && r.inCar && r.spotify;
     spatial::feedGame(carrier && radioReceiver && capture && !localSource(), (gameRoute || gameOnly) && !localSource());
     if ((gameRoute || gameOnly) && localSource()) spatial::setLocal({});
     else if (localSource()) {
@@ -1633,9 +1645,9 @@ void loadSavedValues() {
 }
 
 // The old value of a moved setting, or nothing if it has a value on its new page already (or never had one).
-bool movedValue(const char* page, const char* label, const char* oldLabel, std::string& value) {
+bool movedValue(const char* page, const char* label, const char* oldLabel, std::string& value, const char* oldPage = "ViceWave") {
     if (g_savedValues.count(std::string(page) + "/" + label)) return false;
-    const auto old = g_savedValues.find(std::string("ViceWave/") + (oldLabel ? oldLabel : label));
+    const auto old = g_savedValues.find(std::string(oldPage ? oldPage : "ViceWave") + "/" + (oldLabel ? oldLabel : label));
     if (old == g_savedValues.end()) return false;
     value = old->second;
     // Written now too, so the next launch reads it from the new key even before Kerosene saves again.
@@ -1652,9 +1664,9 @@ void KEROSENE_CALL txtUntested(void*, char* out, uint32_t capacity) { snprintf(o
 
 // For toggles, whole numbers and lists: shows the old value and applies it.
 void carryOver(KeroItem item, const char* page, const char* label, void (KEROSENE_CALL* apply)(void*, int32_t),
-               SettingKind kind, const char* oldLabel = nullptr) {
+               SettingKind kind, const char* oldLabel = nullptr, const char* oldPage = "ViceWave") {
     std::string value;
-    if (!item || !movedValue(page, label, oldLabel, value)) return;
+    if (!item || !movedValue(page, label, oldLabel, value, oldPage)) return;
     char* end = nullptr;
     const long number = strtol(value.c_str(), &end, 10);
     if (end == value.c_str()) return;
@@ -1662,6 +1674,15 @@ void carryOver(KeroItem item, const char* page, const char* label, void (KEROSEN
     else if (kind == kInt) g_api->item_set_int(g_api->context, item, static_cast<int32_t>(number));
     else g_api->item_set_list(g_api->context, item, static_cast<int32_t>(number));
     apply(nullptr, static_cast<int32_t>(number));
+}
+
+bool readDebugSwitch() {
+    wchar_t env[16]{};
+    if (GetEnvironmentVariableW(L"VICEWAVE_DEBUG", env, static_cast<DWORD>(std::size(env))) > 0 && env[0] == L'1')
+        return true;
+    const auto folder = online_import::addonFolder();
+    if (folder.empty()) return false;
+    return GetPrivateProfileIntW(L"Debug", L"GameMixer", 0, (folder + L"SpotifyRadioSpatial.ini").c_str()) != 0;
 }
 
 void carryOverText(KeroItem item, const char* page, const char* label, void (KEROSENE_CALL* apply)(void*, const char*)) {
@@ -1686,6 +1707,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
         !KEROSENE_API_HAS(api, subscribe) || !KEROSENE_API_HAS(api, add_text_input))
         return KEROSENE_UNSUPPORTED_ABI;
     g_api = api;
+    g_debugLog = readDebugSwitch();
     loadStationName();
     void* c = api->context;
     resetRide();
@@ -1733,6 +1755,9 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     keep(api->add_list(c, page, "Play On", "Vice Spotify (the default): tune the radio to Vice Spotify, the station that replaces WKTT. Radio OFF: plays when you switch the car radio off. ON DEMAND: the same with the radio's ON DEMAND tab. Any Vehicle: in every car. Button Only: only when you press Play.", kModes, 5, 4, onMode, nullptr));
     g_sourceItem = keep(api->add_list(c, page, "Player", "Any Music (default) follows whatever plays on Windows: Spotify, Spotifast, YouTube in a browser, VLC. Local Files plays your own Music Folder.", kSources, kSourceCount, 0, onSource, nullptr));
     keep(api->add_toggle(c, page, "Pause On Exit", "Pause when you tune away, walk out of range, or get out of a car with its engine off. A car left running keeps playing outside. On by default.", 1, onPauseExit, nullptr));
+    const KeroItem mixerItem = keep(api->add_toggle(c, page, "Game Mixer", "Plays your music through the car radio's own sound instead of Windows speakers, so distance and the cabin treat it like any station. Falls back cleanly if the packet index is missing. Takes effect after a restart.", 1, onNativeAudio, nullptr));
+    carryOver(mixerItem, "ViceWave", "Game Mixer", onNativeAudio, kToggle, "Game Mixer", "Experimental");
+    carryOver(mixerItem, "ViceWave", "Game Mixer", onNativeAudio, kToggle, "Game Mixer (Experimental)", "ViceWave");
     g_levelItem = keep(api->add_list(c, page, "Radio Volume", "How loud ViceWave plays from the car radio, Clef headphones or a car left running. Y (Triangle) in the radio wheel steps through the same three.", kRadioLevels, 3, 0, onRadioLevel, nullptr));
     g_volItem = api->add_int(c, page, "Volume", "The music app's own volume (or Local Files'), separate from Radio Volume.", 100, 0, 100, 5, "%d%%", onVolume, nullptr);
 
@@ -1806,7 +1831,6 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
 
     // ---- Experimental ----
     api->add_info(c, labPage, "About", "These are untested or only partly tested. Switch them off if anything misbehaves.", txtUntested, nullptr);
-    carryOver(exp(keep(api->add_toggle(c, labPage, "Game Mixer", "Plays your music through the game's own car radio sound instead of your speakers. Needs custom-index.lsix for game 1.0.2.1 in the add-on's folder. Takes effect after a restart.", 0, onNativeAudio, nullptr))), "Experimental", "Game Mixer", onNativeAudio, kToggle, "Game Mixer (Experimental)");
     carryOver(exp(keep(api->add_toggle(c, labPage, "Visualizer", "Animated card only: bars behind the card that move with the music.", 0, onViz, nullptr))), "Experimental", "Visualizer", onViz, kToggle);
     exp(api->add_action(c, labPage, "Sync Plex", "Download from your Plex server using plex.json in ViceWave's data folder.", onServerSync, kPlex));
     exp(api->add_action(c, labPage, "Sync Subsonic", "Download from a Subsonic server using subsonic.json in ViceWave's data folder.", onServerSync, kSubsonic));

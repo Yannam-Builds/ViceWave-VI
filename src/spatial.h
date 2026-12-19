@@ -26,6 +26,7 @@ float loudness();
 // push: keep captured audio for the game; mute: the game plays it now, so your speakers get silence.
 void feedGame(bool push, bool mute);
 std::size_t readGame(float* out, std::size_t frames);   // 48 kHz stereo float frames (-1..1); one reader only
-float gameDepth();                                      // seconds of audio waiting for the game   // the latest captured peak, 0..1, without resetting anything
+float gameDepth();                                      // seconds of audio waiting for the game
+float gameRate();                                       // current drift-compensation playback rate (~1.0)
 
 }

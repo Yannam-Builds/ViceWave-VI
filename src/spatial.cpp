@@ -44,6 +44,7 @@ std::array<float, gameCapacity * 2> gameRing{};
 std::atomic<std::size_t> gameWrite{0}, gameRead{0};
 std::atomic<bool> gamePush{false}, gameMute{false};
 std::atomic<unsigned> gameFlush{0};
+std::atomic<float> gameRateVal{1.f};
 void pushGameFloat(const float* samples, UINT32 frames) {
     const std::size_t w = gameWrite.load(std::memory_order_relaxed);
     const std::size_t r = gameRead.load(std::memory_order_acquire);
@@ -426,7 +427,7 @@ void run() {
                             stream = std::move(candidate);
                         } else playback = Status::Unavailable;
                     }
-                    recheck = GetTickCount64() + 750;
+                    recheck = GetTickCount64() + (stream ? (app.empty() ? 1000 : 2500) : 750);
                 }
                 if (stream) {
                     if (stream->process(mix)) playback = stream->hasSamples() ? Status::Playing : Status::WaitingForAudio;
@@ -474,40 +475,124 @@ void feedGame(bool push, bool mute) {
 std::size_t readGame(float* out, std::size_t frames) {
     static unsigned flushSeen = 0;
     static bool primed = false, started = false;
+    static double frac = 0.0, rate = 1.0;
+    static double smoothAvail = sampleRate * 0.35;
+    static float prevL = 0.f, prevR = 0.f;
+    static bool hasPrev = false;
+
     std::size_t r = gameRead.load(std::memory_order_relaxed);
     const std::size_t w = gameWrite.load(std::memory_order_acquire);
     if (const unsigned flush = gameFlush.load(); flush != flushSeen) {
         flushSeen = flush;
         r = w;
-        primed = started = false;
+        primed = started = hasPrev = false;
+        frac = 0.0;
+        rate = 1.0;
+        smoothAvail = sampleRate * 0.35;
+        gameRateVal.store(1.f, std::memory_order_relaxed);
     }
     std::size_t available = w - r;
+    constexpr std::size_t targetFrames = sampleRate * 35 / 100;   // 0.35 s target occupancy
     if (!primed) {
         // 0.35 s before the first sound, so the game's first burst of requests doesn't empty it; 0.08 s after a
         // dropout (game_radio fades in and out around it).
-        if (available < (started ? sampleRate * 8 / 100 : sampleRate * 35 / 100)) {
+        if (available < (started ? sampleRate * 8 / 100 : targetFrames)) {
             gameRead.store(r, std::memory_order_release);
             return 0;
         }
         primed = started = true;
+        hasPrev = false;
+        frac = 0.0;
+        rate = 1.0;
+        smoothAvail = static_cast<double>(available);
+        gameRateVal.store(1.f, std::memory_order_relaxed);
     }
-    if (available > sampleRate * 6 / 5) {   // more than 1.2 s behind: skip to 0.4 s so it stays in time
-        r = w - sampleRate * 2 / 5;
+    if (available > sampleRate * 6 / 5) {   // more than 1.2 s behind (e.g. game stall): jump back to 0.35 s
+        r = w - targetFrames;
         available = w - r;
+        hasPrev = false;
+        frac = 0.0;
+        rate = 1.0;
+        smoothAvail = static_cast<double>(targetFrames);
+        gameRateVal.store(1.f, std::memory_order_relaxed);
     }
-    const std::size_t n = (std::min)(frames, available);
-    for (std::size_t i = 0; i < n; ++i) {
-        const std::size_t at = (r + i) % gameCapacity;
-        out[2 * i] = gameRing[2 * at];
-        out[2 * i + 1] = gameRing[2 * at + 1];
+
+    // Gentle clock-drift servo: steers playback rate within +/-0.15% (+/-2.6 cents, inaudible) outside a
+    // +/-50 ms deadband around 0.35 s, keeping long app-capture sessions locked without underruns or jumps.
+    smoothAvail += 0.04 * (static_cast<double>(available) - smoothAvail);
+    const double err = smoothAvail - static_cast<double>(targetFrames);
+    constexpr double deadband = sampleRate * 0.05;   // +/-50 ms
+    double targetRate = 1.0;
+    if (err > deadband)
+        targetRate = 1.0 + (std::min)(0.0015, (err - deadband) / (sampleRate * 80.0));
+    else if (err < -deadband)
+        targetRate = 1.0 - (std::min)(0.0015, (-err - deadband) / (sampleRate * 80.0));
+    rate += std::clamp(targetRate - rate, -0.00004, 0.00004);
+    gameRateVal.store(static_cast<float>(rate), std::memory_order_relaxed);
+
+    auto sampleAt = [&](std::size_t idx, int ch) -> float {
+        const std::size_t at = (r + idx) % gameCapacity;
+        return gameRing[2 * at + ch];
+    };
+    auto cubic = [](float y0, float y1, float y2, float y3, float t) -> float {
+        const float a = -0.5f * y0 + 1.5f * y1 - 1.5f * y2 + 0.5f * y3;
+        const float b = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+        const float c = -0.5f * y0 + 0.5f * y2;
+        return ((a * t + b) * t + c) * t + y1;
+    };
+
+    if (std::fabs(rate - 1.0) < 1e-6 && frac < 1e-6) {
+        const std::size_t n = (std::min)(frames, available);
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t at = (r + i) % gameCapacity;
+            out[2 * i] = gameRing[2 * at];
+            out[2 * i + 1] = gameRing[2 * at + 1];
+        }
+        if (n > 0) {
+            const std::size_t lastAt = (r + n - 1) % gameCapacity;
+            prevL = gameRing[2 * lastAt];
+            prevR = gameRing[2 * lastAt + 1];
+            hasPrev = true;
+        }
+        gameRead.store(r + n, std::memory_order_release);
+        if (n < frames) primed = false;
+        return n;
     }
-    gameRead.store(r + n, std::memory_order_release);
-    if (n < frames) primed = false;
-    return n;
+
+    double pos = frac;
+    std::size_t produced = 0;
+    for (; produced < frames; ++produced) {
+        const std::size_t idx = static_cast<std::size_t>(pos);
+        if (idx + 2 >= available) break;
+        const float t = static_cast<float>(pos - static_cast<double>(idx));
+        const float l0 = idx > 0 ? sampleAt(idx - 1, 0) : (hasPrev ? prevL : sampleAt(0, 0));
+        const float r0 = idx > 0 ? sampleAt(idx - 1, 1) : (hasPrev ? prevR : sampleAt(0, 1));
+        out[2 * produced]     = cubic(l0, sampleAt(idx, 0), sampleAt(idx + 1, 0), sampleAt(idx + 2, 0), t);
+        out[2 * produced + 1] = cubic(r0, sampleAt(idx, 1), sampleAt(idx + 1, 1), sampleAt(idx + 2, 1), t);
+        pos += rate;
+    }
+    const std::size_t consumed = (std::min)(static_cast<std::size_t>(std::floor(pos)), available);
+    frac = pos - static_cast<double>(consumed);
+    if (consumed > 0) {
+        const std::size_t lastAt = (r + consumed - 1) % gameCapacity;
+        prevL = gameRing[2 * lastAt];
+        prevR = gameRing[2 * lastAt + 1];
+        hasPrev = true;
+    }
+    gameRead.store(r + consumed, std::memory_order_release);
+    if (produced < frames) {
+        primed = false;
+        frac = 0.0;
+    }
+    return produced;
 }
 
 float gameDepth() {
     return float(gameWrite.load() - gameRead.load()) / sampleRate;
+}
+
+float gameRate() {
+    return gameRateVal.load(std::memory_order_relaxed);
 }
 void setLocal(Mix mix) {
     const std::lock_guard<std::mutex> guard(requestLock);

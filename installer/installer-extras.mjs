@@ -174,9 +174,9 @@ export function testSignIn(mods) {
 
 // ---- Game Mixer packet index ----------------------------------------------------------------------------------------
 
-// Game Mixer recognizes the carried show's stream by its packet fingerprints (files\data\custom-index.lsix, the show's
-// part of the index published by GTA6 Custom Radio). It goes in the add-on's Kerosene data folder; a fuller copy
-// already there is kept.
+// Game Mixer uses packet fingerprints (files\data\custom-index.lsix, built from audio.rpf by tools\build_index.py)
+// alongside live station stream ownership. It goes in the add-on's Kerosene data folder; a fuller copy already there
+// is kept.
 export function installMixerIndex(mods) {
     const source = fileURLToPath(new URL('./data/custom-index.lsix', import.meta.url));
     if (!fs.existsSync(source)) return 'not in this ZIP';

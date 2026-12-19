@@ -2,19 +2,19 @@
 
 // GTA VI 1.0.2.1: ViceWave heard through the game's own audio.
 //
-// WKTT's station carries the Vault's long show (wktt_station.h), so the game streams a real recording on it, in
-// the car or from any radio tuned to it. Every radio packet goes through the Xbox audio interface the runner
-// emulates: EnqueueCommand(PROCESS) hands the decoder one compressed packet, DequeueResult hands back the
-// decoded float PCM. Packets are fingerprinted when they are queued, because some runners (VODKA) decode on
-// their own threads afterwards and the packet may already be reused when the result comes back. A packet index
-// (custom-index.lsix, which the player supplies: CRC32 of two consecutive packets -> recording) names the
-// recording each stream plays. The stream whose recording is as long as the game says WKTT's current track is
-// gets ViceWave's music written over its decoded sound before the game places it in the world, so distance,
-// the car's cabin and the game's radio volume apply as they do to any station.
+// WKTT's replacement station builds its own independent TrackList carrying the Vault's long show
+// (wktt_station.h), so the game streams a real 48 kHz stereo Opus recording on Vice Spotify.
+//
+// Stream ownership is deterministic: wktt::Station::activeStreamIds() walks WKTT's active tracks
+// (+0x14/+0x18 -> syncId at +0x50) through the global audPcmSource pool to audWavePlayer ->
+// audDecoderXApuOpus (+0x5b58) to learn WKTT's exact XApu stream IDs. Packet fingerprinting against
+// custom-index.lsix (CRC32 of two consecutive packets -> recording) acts as an instant cross-check
+// and first-packet cover before the script thread's next tick. Other cars tuned to real Vault or
+// unrelated game SFX are never touched.
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -61,8 +61,7 @@ inline bool hooked = false;
 // ---- the packet index ----------------------------------------------------------------------------------------
 inline std::vector<std::pair<uint64_t, uint32_t>> index;       // sorted by key
 inline std::unordered_map<uint32_t, uint32_t> packetsOf;       // recording -> packets it has in the index
-constexpr uint32_t showPackets = 15000;
-inline std::vector<uint32_t> showRecordings;                   // recordings long enough to be a show
+inline std::vector<uint32_t> showRecordings;                   // Vault recording ID(s)
 
 inline bool loadIndex(const std::wstring& file) {
     FILE* fp = nullptr;
@@ -82,10 +81,10 @@ inline bool loadIndex(const std::wstring& file) {
         ++counts[entries[i].second];
     }
     std::sort(entries.begin(), entries.end());
-    // WKTT carries the Vault's 84-minute show (5014.1 s). The index samples every 8th packet after the first 64,
-    // so Vault is ~31,394 pairs (recording 1731). The two other long shows belong to other stations: WWFM
-    // (~45,254 pairs, ~7232 s) and On-U (~18,835 pairs, ~3005 s). Pick the single recording in Vault's band.
-    constexpr uint32_t vaultMinPairs = 25000, vaultMaxPairs = 38000, vaultTargetPairs = 31394;
+    // WKTT carries the Vault's 84-minute show (5014.1 s). Sampling the first 64 pairs and every 8th pair
+    // thereafter puts Vault at ~31,394-31,395 pairs, well separated from the next longest shows (~37,568 and
+    // ~18,836 pairs). Works with both our full audio.rpf index and a Vault-only index.
+    constexpr uint32_t vaultMinPairs = 25000, vaultMaxPairs = 35000, vaultTargetPairs = 31395;
     std::vector<uint32_t> shows;
     uint32_t best = 0, bestDiff = ~0u;
     for (const auto& [recording, packets] : counts) {
@@ -132,50 +131,56 @@ inline bool copyTo(void* to, const void* from, size_t bytes) {
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+// ---- deterministic WKTT stream ownership -------------------------------------------------------------------
+inline SRWLOCK ownedLock = SRWLOCK_INIT;
+inline std::array<uint32_t, 8> ownedIds{};
+inline size_t ownedCount = 0;
+inline std::atomic<bool> ownershipVerified{false};     // true once activeStreamIds() resolved a real WKTT XApu stream
+inline std::atomic<uint32_t> wkttActiveTracks{0};
+inline std::atomic<bool> lastMatchOwned{false};        // whether the currently active stream was matched by ownership
+
+inline bool isOwnedStream(uint32_t stream) {
+    if (!stream) return false;
+    AcquireSRWLockShared(&ownedLock);
+    bool found = false;
+    for (size_t i = 0; i < ownedCount; ++i) {
+        if (ownedIds[i] == stream) { found = true; break; }
+    }
+    ReleaseSRWLockShared(&ownedLock);
+    return found;
+}
+
 // ---- what plays where --------------------------------------------------------------------------------------
-// The game's length for WKTT's current track (seconds), set from the script thread every tick.
 inline std::atomic<float> trackLength{0.f};
 inline std::atomic<bool> published{false}, playing{false}, fromApp{false};
 inline std::atomic<uint32_t> carrierRecording{0};
-inline std::atomic<unsigned long long> shortFrames{0};   // music frames the source had no samples for yet
+inline std::atomic<unsigned long long> shortFrames{0};
 inline std::atomic<int> gain{100};
 inline std::atomic<ULONGLONG> lastCarrier{0};
 inline std::atomic<unsigned long long> replacedFrames{0}, musicFrames{0};
-// For the log: the recording last taken as WKTT's, its length from the index, and the game's length then.
 inline std::atomic<float> carrierEstimate{0.f}, carrierGameLength{0.f};
 inline std::atomic<unsigned> carrierStreams{0};
-// Diagnostics: every compressed radio packet seen, those found in the index, and the last recording found.
-inline std::atomic<unsigned long long> packetsSeen{0}, packetsMatched{0}, sequenceFollows{0};
-inline std::atomic<void*> carrierConnection{nullptr};
-inline std::atomic<unsigned long long> siblingMatches{0};
-inline std::atomic<uint32_t> siblingRecording{0}, siblingStream{0}, carrierStreamId{0};
+inline std::atomic<uint32_t> carrierStreamId{0};
+inline std::atomic<unsigned long long> packetsSeen{0}, packetsMatched{0};
 inline std::atomic<uint32_t> lastMatch{0}, lastMatchPackets{0}, lastFrames{0}, lastInLen{0};
-inline std::atomic<ULONGLONG> carrierActivatedAt{0};
-constexpr ULONGLONG companionWindow = 700;   // ms between the carrier's start and a layer started with it
-inline std::atomic<unsigned long long> companionFrames{0};
-inline std::atomic<uint32_t> companionStream{0}, companionRec{0}, companionDiff{0};
-inline std::atomic<float> companionPeak{0.f};   // loudest the silenced layer was, since the last log line
 inline std::atomic<unsigned long long> nonStereoCarrier{0};
-inline std::atomic<uint32_t> carrierLastCh{0}, nearStreamId{0}, nearStreamCh{0}, nearStreamRec{0};
-inline std::atomic<float> nearStreamPeak{0.f};
+inline std::atomic<uint32_t> carrierLastCh{0};
 
-// One receiver plays the music (the one heard first); a second radio on WKTT stays quiet rather than taking every
-// other block of it. All of this is touched only under musicLock, so overlapping decoder calls can't mix state.
+// One receiver plays the music (the one heard first); any secondary WKTT stream gets silence so two
+// receivers on Vice Spotify cannot steal alternating blocks. Guarded by musicLock.
 inline SRWLOCK musicLock = SRWLOCK_INIT;
 inline void* primaryConnection = nullptr;
 inline uint32_t primaryStream = 0;
 inline ULONGLONG primaryAt = 0;
-inline unsigned phase = 0;
 inline float lastLeft = 0, lastRight = 0, fade = 0, limGain = 1.f;
-inline std::atomic<float> musicPeak{0}, showPeak{0};             // loudest music sample written since the last read, 0..1
-inline std::atomic<uint32_t> largestRequest{0};     // largest single decoder request, in frames
+inline std::atomic<float> musicPeak{0}, showPeak{0};
+inline std::atomic<uint32_t> largestRequest{0};
 
 struct Stream {
-    uint32_t previous = 0, sequence = 0;
+    uint32_t previous = 0;
     bool seen = false;
     bool carrier = false;
     uint32_t recording = 0, matches = 0;
-    ULONGLONG activatedAt = 0;
 };
 inline SRWLOCK streamsLock = SRWLOCK_INIT;
 inline std::unordered_map<uint64_t, Stream> streams;
@@ -183,8 +188,6 @@ inline uint64_t keyOf(void* connection, uint32_t stream) {
     return uint64_t(reinterpret_cast<uintptr_t>(connection)) * 0x9E3779B97F4A7C15ull ^ stream;
 }
 
-// WKTT carries the Vault's long show (recording 1731). Every 64-bit CRC pair in the index is unique across all
-// 1.62M entries, so a single match identifies the stream immediately without leaking ~0.5 s of raw Vault audio.
 constexpr uint32_t matchesNeeded = 1;
 inline bool isShow(uint32_t recording) {
     return std::find(showRecordings.begin(), showRecordings.end(), recording) != showRecordings.end();
@@ -196,20 +199,63 @@ inline void noteCarrier(uint32_t recording, uint32_t frames) {
     carrierGameLength = trackLength.load(std::memory_order_relaxed);
 }
 
+// Called from the script thread (onTick) with the exact XApu stream IDs belonging to WKTT's replacement station.
+inline void setOwnedStreams(const uint32_t* ids, size_t count, uint32_t activeTracks) {
+    wkttActiveTracks.store(activeTracks, std::memory_order_relaxed);
+    if (count > ownedIds.size()) count = ownedIds.size();
+    bool changed = false;
+    AcquireSRWLockExclusive(&ownedLock);
+    if (count != ownedCount) changed = true;
+    else {
+        for (size_t i = 0; i < count; ++i)
+            if (ownedIds[i] != ids[i]) { changed = true; break; }
+    }
+    if (changed) {
+        ownedCount = count;
+        for (size_t i = 0; i < count; ++i) ownedIds[i] = ids[i];
+    }
+    ReleaseSRWLockExclusive(&ownedLock);
+    if (count > 0) ownershipVerified.store(true, std::memory_order_release);
+    if (changed && count > 0) {
+        // If the primary stream is no longer among WKTT's owned streams (e.g. switched cars), release it now
+        // so the new car's stream takes over immediately without waiting for the 1.5 s inactivity timeout.
+        AcquireSRWLockExclusive(&musicLock);
+        if (primaryStream) {
+            bool stillOwned = false;
+            for (size_t i = 0; i < count; ++i)
+                if (ids[i] == primaryStream) { stillOwned = true; break; }
+            if (!stillOwned) {
+                primaryConnection = nullptr;
+                primaryStream = 0;
+                primaryAt = 0;
+                lastLeft = lastRight = fade = 0;
+                limGain = 1.f;
+            }
+        }
+        ReleaseSRWLockExclusive(&musicLock);
+    }
+}
+
+inline void onVehicleChanged() {
+    AcquireSRWLockExclusive(&musicLock);
+    primaryConnection = nullptr;
+    primaryStream = 0;
+    primaryAt = 0;
+    lastLeft = lastRight = fade = 0;
+    limGain = 1.f;
+    ReleaseSRWLockExclusive(&musicLock);
+}
+
 inline HRESULT WINAPI queued(void* connection, const uint8_t* command, uint32_t* total) {
     const Enqueue next = originalEnqueue;
     uint8_t c[64];
     if (!command || !copyFrom(c, command, sizeof c)) return next(connection, command, total);
-    uint32_t kind = 0, stream = 0, sequence = 0;
+    uint32_t kind = 0, stream = 0;
     std::memcpy(&kind, c, 4);
     std::memcpy(&stream, c + 4, 4);
-    std::memcpy(&sequence, c + 8, 4);
     if (kind == kActivate) {
-        const auto now = GetTickCount64();
         AcquireSRWLockExclusive(&streamsLock);
-        Stream& s = streams[keyOf(connection, stream)];
-        s = Stream{};
-        s.activatedAt = now;
+        streams[keyOf(connection, stream)] = Stream{};
         ReleaseSRWLockExclusive(&streamsLock);
     } else if (kind == kDeactivate) {
         AcquireSRWLockExclusive(&streamsLock);
@@ -236,46 +282,27 @@ inline HRESULT WINAPI queued(void* connection, const uint8_t* command, uint32_t*
             ++packetsSeen;
             lastFrames = frames;
             lastInLen = inLen;
-            const auto now = GetTickCount64();
             AcquireSRWLockExclusive(&streamsLock);
-            if (streams.size() > 4096)   // never grows without bound; the carrier keeps its place
+            if (streams.size() > 4096)
                 for (auto it = streams.begin(); it != streams.end();) it = it->second.carrier ? std::next(it) : streams.erase(it);
             Stream& s = streams[keyOf(connection, stream)];
-            if (!s.activatedAt) s.activatedAt = now;
-            // (The command's sequence number counts across the whole connection, not per stream, so it can't
-            // tell whether two packets of one stream follow each other: every pair is looked up.)
-            if (s.seen && sequence == s.sequence + 1) ++sequenceFollows;
             if (s.seen && !s.carrier) {
                 const uint32_t recording = recordingOf(uint64_t(s.previous) << 32 | current);
-                if (recording && connection == carrierConnection.load(std::memory_order_relaxed)) {
-                    // Another stream on the carrier's connection: is WKTT playing something else beside the show?
-                    ++siblingMatches;
-                    siblingRecording = recording;
-                    siblingStream = stream;
-                }
                 if (recording) {
                     ++packetsMatched;
                     lastMatch = recording;
                     const auto counted = packetsOf.find(recording);
                     lastMatchPackets = counted == packetsOf.end() ? 0 : counted->second;
-                }
-                // The index holds every 8th packet pair after the first 64, so misses in between are normal:
-                // only a different recording starts the count again.
-                if (recording) {
                     if (recording == s.recording) ++s.matches;
                     else { s.recording = recording; s.matches = 1; }
                 }
                 if (s.matches >= matchesNeeded && isShow(recording)) {
                     s.carrier = true;
-                    carrierConnection = connection;
-                    carrierStreamId = stream;
-                    carrierActivatedAt = s.activatedAt;
                     noteCarrier(recording, frames);
                     ++carrierStreams;
                 }
             }
             s.previous = current;
-            s.sequence = sequence;
             s.seen = true;
             ReleaseSRWLockExclusive(&streamsLock);
         }
@@ -301,70 +328,29 @@ inline HRESULT WINAPI decoded(void* connection, Result* address) {
     const uint32_t frameBytes = result.outputBytes / result.frames;
     const uint32_t ch = frameBytes / 4;
     if (ch < 1 || ch > 8 || result.outputBytes != result.frames * ch * 4) return status;
-    AcquireSRWLockShared(&streamsLock);
-    const auto it = streams.find(keyOf(connection, result.stream));
-    const bool known = it != streams.end();
-    const bool carrier = known && it->second.carrier;
-    const uint32_t rec = known ? it->second.recording : 0;
-    const ULONGLONG actAt = known ? it->second.activatedAt : 0;
-    ReleaseSRWLockShared(&streamsLock);
+
+    const bool owned = isOwnedStream(result.stream);
+    bool carrier = owned;
     if (!carrier) {
-        // A stream the game started together with Vice Spotify's own (within companionWindow ms, on the same
-        // connection) is a second layer of the carried show, the bass heard under the music and on its own when
-        // the music is paused. It gets silence too. Logged, so the window can be tuned.
-        {
-            const auto cat = carrierActivatedAt.load(std::memory_order_relaxed);
-            if (cat && actAt && connection == carrierConnection.load(std::memory_order_relaxed)) {
-                const auto diff = actAt > cat ? actAt - cat : cat - actAt;
-                if (diff <= companionWindow && writablePcm(result)) {
-                    thread_local std::vector<float> layer;
-                    const size_t samples = size_t(result.frames) * ch;
-                    layer.resize(samples);
-                    float p = 0.f;
-                    if (copyFrom(layer.data(), result.output, result.outputBytes))
-                        for (size_t i = 0; i < samples; ++i) p = (std::max)(p, std::fabs(layer[i]));
-                    std::fill(layer.begin(), layer.end(), 0.f);
-                    if (copyTo(result.output, layer.data(), result.outputBytes)) {
-                        companionFrames += result.frames;
-                        companionStream = result.stream;
-                        companionRec = rec;
-                        companionDiff = static_cast<uint32_t>(diff);
-                        if (p > companionPeak.load(std::memory_order_relaxed)) companionPeak = p;
-                    }
-                    return status;
-                }
-            }
+        // Once deterministic ownership has resolved a real WKTT stream on this session, trust it exclusively
+        // so other cars tuned to the real Vault station 22 are never mistaken for Vice Spotify.
+        // Before the first ownership hit (first ~16 ms of the first tune-in, or if pool lookup is unavailable),
+        // allow the packet index to cover WKTT while WKTT actually has an active track.
+        if (!ownershipVerified.load(std::memory_order_acquire) &&
+            (wkttActiveTracks.load(std::memory_order_relaxed) > 0 || playing.load(std::memory_order_relaxed))) {
+            AcquireSRWLockShared(&streamsLock);
+            const auto it = streams.find(keyOf(connection, result.stream));
+            carrier = it != streams.end() && it->second.carrier;
+            ReleaseSRWLockShared(&streamsLock);
         }
-        // Companion-stream check: if another stream activated near the carrier on the same connection, note its
-        // channel layout and peak (throttled) so any background bass layer shows up in the log.
-        const auto cat = carrierActivatedAt.load(std::memory_order_relaxed);
-        if (cat && actAt && connection == carrierConnection.load(std::memory_order_relaxed)) {
-            const auto diff = actAt > cat ? actAt - cat : cat - actAt;
-            if (diff <= 2000) {
-                static std::atomic<ULONGLONG> nextProbe{0};
-                const auto now = GetTickCount64();
-                auto due = nextProbe.load(std::memory_order_relaxed);
-                if (now >= due && nextProbe.compare_exchange_strong(due, now + 200, std::memory_order_relaxed)) {
-                    thread_local std::vector<float> probe;
-                    const size_t samples = size_t(result.frames) * ch;
-                    probe.resize(samples);
-                    float p = 0.f;
-                    if (copyFrom(probe.data(), result.output, result.outputBytes))
-                        for (size_t i = 0; i < samples; ++i) p = (std::max)(p, std::fabs(probe[i]));
-                    if (p > nearStreamPeak.load(std::memory_order_relaxed)) {
-                        nearStreamPeak = p;
-                        nearStreamId = result.stream;
-                        nearStreamCh = ch;
-                        nearStreamRec = rec;
-                    }
-                }
-            }
-        }
-        return status;
     }
+    if (!carrier) return status;
     if (!writablePcm(result)) return status;
+
     carrierLastCh = ch;
     if (ch != 2) ++nonStereoCarrier;
+    carrierStreamId = result.stream;
+    lastMatchOwned = owned;
 
     thread_local std::vector<float> pcm;
     thread_local float sourceF[5760 * 2];
@@ -377,7 +363,6 @@ inline HRESULT WINAPI decoded(void* connection, Result* address) {
     if (!same && (!primaryConnection || now - primaryAt > 1500)) {
         primaryConnection = connection;
         primaryStream = result.stream;
-        phase = 0;
         lastLeft = lastRight = fade = 0;
         limGain = 1.f;
     }
@@ -387,7 +372,6 @@ inline HRESULT WINAPI decoded(void* connection, Result* address) {
     size_t music = 0;
     float peak = 0;
     if (primary) {
-        // What the game itself would have played here, for comparing levels in the log.
         float original = 0;
         thread_local std::vector<float> game;
         game.resize(totalSamples);
@@ -396,7 +380,6 @@ inline HRESULT WINAPI decoded(void* connection, Result* address) {
         if (original > showPeak.load(std::memory_order_relaxed)) showPeak = original;
     }
     if (primary && playing.load(std::memory_order_relaxed)) {
-        // Both sources run at the game's own 48 kHz, so samples go across one for one: no resampling.
         const size_t count = result.frames;
         const bool app = fromApp.load(std::memory_order_relaxed);
         size_t available = 0;
@@ -463,7 +446,7 @@ inline bool active() {
 // app: the music comes from the captured app (Spotify, Spotifast, any app) instead of Local Files.
 inline void set(bool hasCarrier, bool wanted, int volume, bool app = false) {
     if (!hasCarrier || app) player::preferGameOutput(false);
-    if (!hasCarrier || !wanted || !app) spatial::feedGame(false, false);   // every stop path ends the app feed
+    if (!hasCarrier || !wanted || !app) spatial::feedGame(false, false);
     if (!hasCarrier) lastCarrier = 0;
     fromApp = app;
     gain = std::clamp(volume, 0, 100);
@@ -471,8 +454,6 @@ inline void set(bool hasCarrier, bool wanted, int volume, bool app = false) {
     published = hasCarrier;
 }
 
-// Puts `replacement` into an import slot. `original` is published before the slot changes, so a call that
-// lands on the hook at once always has somewhere to go.
 template <class Fn>
 inline bool swapSlot(uintptr_t address, void* replacement, Fn& original) {
     uintptr_t entry = 0;
@@ -500,7 +481,8 @@ inline void restoreSlot(uintptr_t address, void* mine, void* original) {
     VirtualProtect(reinterpret_cast<void*>(address), sizeof(void*), protection, &previous);
 }
 
-// Loads the index and takes both decoder slots. The add-on stays loaded for the game's lifetime (pinned).
+// Loads the packet index and takes both decoder slots. Missing/invalid index fails cleanly before WKTT gets
+// the carrier track list, so ViceWave falls back to Windows output without the Vault show ever playing.
 inline bool attach(const std::wstring& indexFile) {
     if (hooked) return true;
     const auto base = reinterpret_cast<uintptr_t>(getGameBase());
@@ -508,7 +490,6 @@ inline bool attach(const std::wstring& indexFile) {
     HMODULE self = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
         reinterpret_cast<LPCWSTR>(&decoded), &self)) return false;
-    // Enqueue first: until it runs nothing is recognized, so the dequeue side does nothing either.
     if (!swapSlot(base + enqueueSlot, reinterpret_cast<void*>(&queued), originalEnqueue)) return false;
     if (!swapSlot(base + dequeueSlot, reinterpret_cast<void*>(&decoded), originalDequeue)) {
         restoreSlot(base + enqueueSlot, reinterpret_cast<void*>(&queued), reinterpret_cast<void*>(originalEnqueue));

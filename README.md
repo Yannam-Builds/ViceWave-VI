@@ -66,7 +66,7 @@ Check your download in PowerShell with `Get-FileHash ViceWave-1.5.0-win64.zip`; 
 - **Any music source.** **Any Music** follows whatever plays on Windows. Or pick Spotify, Spotifast or TIDAL, or **Local Files** for your own music folder.
 - **Plays where the game would.** From the car radio, from a car you left running, from Clef Headphones, or from a Radio in the world, with distance fade, muffling and panning outside the car.
 - **The radio controls it.** Turn the radio off and the music pauses; tune back and it carries on.
-- **Game Mixer** (experimental): your music plays through the car radio's own sound, so the car, the cabin and distance treat it like any station.
+- **Game Mixer**: your music plays through the car radio's own sound instead of Windows speakers, so the car, the cabin and distance treat it like any station. On by default, with a clean fallback to Windows audio if the packet index is missing.
 - **Radio wheel player.** Title, artist, a seek bar and a volume bar under the station name, on a dark panel. Skip, go back, seek and change volume without leaving the wheel.
 - **Player card.** An on-screen card with cover art, title and progress: animated or classic, at any position and size, and optionally shrinking into a small pill.
 - **Synced lyrics** from `.lrc` files or [LRCLIB](https://lrclib.net), placed and sized where you want them.
@@ -181,7 +181,7 @@ Everything lives in **Kerosene > Addons > ViceWave** and is saved by Kerosene. T
 
 | Page | What's on it |
 |---|---|
-| **ViceWave** (first page) | Now Playing, Play / Pause, Next, Previous, **Enabled** (off until you switch it on), **Play On**, **Player**, **Pause On Exit**, **Radio Volume**, **Volume** |
+| **ViceWave** (first page) | Now Playing, Play / Pause, Next, Previous, **Enabled** (off until you switch it on), **Play On**, **Player**, **Pause On Exit**, **Game Mixer**, **Radio Volume**, **Volume** |
 | **Player Card** | Show Card, Card Style, Pill Position, Card X, Card Y, Card Size, Preview Card |
 | **Lyrics** | Synced Lyrics, Find Lyrics Online, Lyrics X, Lyrics Y, Lyrics Size |
 | **Radio Wheel** | Wheel Controls (which prompts to show), Controls Panel, Track and Artist, Seek Strip, Seek Strip Y, Trigger Seeking, Seek Step |
@@ -189,16 +189,19 @@ Everything lives in **Kerosene > Addons > ViceWave** and is saved by Kerosene. T
 | **Music Library** | Music Folder, Library Status, Shuffle, Remember Position, Radio Clock, Level Tracks, Loudness Target, Repeat Count, Repeat Current Track, Move Current Track |
 | **Import Music** | Track Link, Download to Music Folder, Cancel Download, Download Status, Import Playlist, Playlist Track Limit |
 | **On Foot** | Clef Headphones, Radio Prop, Radio Prop Range, Forget Radio Prop |
-| **Experimental** | Game Mixer, Visualizer, Sync Plex, Sync Subsonic |
+| **Experimental** | Visualizer, Sync Plex, Sync Subsonic |
 
 ## Experimental
 
 Items tagged **EXP** in the menu are untested or only partly tested. Switch them off if anything misbehaves.
 
-- **Game Mixer** plays your music through the car radio's own sound instead of your speakers: the car radio switches it on and off, and distance and the cabin sound like any station. Setup installs the packet index it needs (`custom-index.lsix`, fingerprints only, no audio). Switch it on, restart, and tune a car to Vice Spotify. For app audio the app still has to play on a separate silent output; Local Files needs nothing.
 - **Visualizer**: bars behind the animated player card.
 - **Import Playlist**: playlist downloads, up to a track limit.
 - **Sync Plex** and **Sync Subsonic** cache server tracks into the Music Folder, using Node.js and `server-library.mjs` next to the add-on. Put `plex.json` (`server`, `token`, and `playlistId` or `sectionId`) or `subsonic.json` (`server`, `username`, `password`, optional `playlistId`, `shuffle`, `bitrate`) in ViceWave's private Kerosene data folder. Both accept `cacheMiB` (default 2048). Keep these files private.
+
+## Game Mixer
+
+**Game Mixer** (first page, under **Car Radio**, on by default) plays your music through the car radio's own audio instead of Windows speakers: the car radio switches it on and off, and distance and the cabin sound like any station. Setup installs the full packet index (`custom-index.lsix`, packet fingerprints only, no audio). If the index is missing, ViceWave falls back cleanly to Windows audio output without playing the stock carrier audio. For desktop app audio the app still has to play on a separate silent output; Local Files needs nothing. Changing the Game Mixer toggle takes effect after a restart.
 
 ## What's new in 1.5
 
@@ -210,7 +213,7 @@ Items tagged **EXP** in the menu are untested or only partly tested. Switch them
 - **Show Card: Always, pill after 2 sec**, a **Pill Position** grid, and the animated card style.
 - **Lyrics** looked up online, for downloaded songs too.
 - **A cleaner menu**: grouped into pages, untested features tagged EXP.
-- **Game Mixer** (experimental): music through the car radio's own sound, with the packet index installed by setup.
+- **Game Mixer**: music through the car radio's own sound (on by default), with live stream ownership, drift control, clean fallback, and a full packet index installed by setup.
 - **Setup** checks and installs what's missing before installing ViceWave, keeps only the `.bat` tools at the top of the zip, and updates over 1.0 with your settings kept.
 - Fixes: the wheel controls work when the game window isn't focused, the volume is found on every audio output, and saves that haven't unlocked all stations still get Vice Spotify.
 
