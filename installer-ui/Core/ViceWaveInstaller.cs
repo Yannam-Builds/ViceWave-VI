@@ -15,6 +15,7 @@ namespace ViceWaveStudio.Core
         public string BuildFolder { get; set; } = "";
         public string MusicFolder { get; set; } = "";
         public int Edition { get; set; } = 0;
+        public string Language { get; set; } = "";
     }
 
     public sealed class StandaloneSettings
@@ -110,6 +111,7 @@ namespace ViceWaveStudio.Core
                     else if (k == "BuildFolder") p.BuildFolder = v;
                     else if (k == "MusicFolder" && !string.IsNullOrEmpty(v)) p.MusicFolder = v;
                     else if (k == "Edition" && int.TryParse(v, out int ed)) p.Edition = ed;
+                    else if (k == "Language") p.Language = v;
                 }
             }
             catch { }
@@ -120,7 +122,7 @@ namespace ViceWaveStudio.Core
         {
             try
             {
-                string text = $"GameFolder={paths.GameFolder ?? ""}\r\nBuildFolder={paths.BuildFolder ?? ""}\r\nMusicFolder={paths.MusicFolder ?? ""}\r\nEdition={paths.Edition}\r\n";
+                string text = $"GameFolder={paths.GameFolder ?? ""}\r\nBuildFolder={paths.BuildFolder ?? ""}\r\nMusicFolder={paths.MusicFolder ?? ""}\r\nEdition={paths.Edition}\r\nLanguage={paths.Language ?? ""}\r\n";
                 File.WriteAllText(SavedPathsFile(), text, new UTF8Encoding(false));
             }
             catch { }

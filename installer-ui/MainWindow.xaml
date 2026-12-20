@@ -29,13 +29,27 @@
                     </StackPanel>
                 </StackPanel>
 
-                <!-- Detected Build Readout (Real state only; hidden until detected) -->
-                <Border x:Name="RailDetectedBox" DockPanel.Dock="Bottom" Visibility="Collapsed" Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="12,10">
-                    <StackPanel>
-                        <TextBlock x:Name="RailBuildName" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentAmber}" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock x:Name="RailTargetShort" FontSize="11.5" FontFamily="{StaticResource MonoFont}" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
-                    </StackPanel>
-                </Border>
+                <!-- Bottom Stack: Language Toggle + Detected Build Readout -->
+                <StackPanel DockPanel.Dock="Bottom">
+                    <Border x:Name="RailDetectedBox" Visibility="Collapsed" Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock x:Name="RailBuildName" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource AccentAmber}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="RailTargetShort" FontSize="11.5" FontFamily="{StaticResource MonoFont}" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Clean EN / ES Language Switcher -->
+                    <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="3">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <RadioButton x:Name="RbLangEn" Grid.Column="0" Style="{StaticResource LangPill}" GroupName="Lang" Content="English" IsChecked="True" Checked="Lang_Changed"/>
+                            <RadioButton x:Name="RbLangEs" Grid.Column="1" Style="{StaticResource LangPill}" GroupName="Lang" Content="Español" Checked="Lang_Changed"/>
+                        </Grid>
+                    </Border>
+                </StackPanel>
 
                 <!-- Navigation -->
                 <StackPanel>
@@ -56,12 +70,12 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <TextBlock Grid.Row="0" Text="Install ViceWave" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,20"/>
+                <TextBlock x:Name="HeadingInstall" Grid.Row="0" Text="Install ViceWave" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,20"/>
 
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="0,0,4,0">
                         <!-- Edition Picker -->
-                        <TextBlock Text="Edition" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,8"/>
+                        <TextBlock x:Name="LabelEdition" Text="Edition" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,8"/>
                         <Grid Margin="0,0,0,20">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -70,14 +84,14 @@
                             </Grid.ColumnDefinitions>
                             <RadioButton x:Name="RbKerosene" Grid.Column="0" Style="{StaticResource EditionCard}" GroupName="Edition" IsChecked="True" Checked="Edition_Changed">
                                 <StackPanel>
-                                    <TextBlock Text="Kerosene edition" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="Live 9-page in-game menu inside Kerosene. Installs SpotifyRadio.asi." FontSize="12.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                    <TextBlock x:Name="TxtEdKeroTitle" Text="Kerosene edition" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                    <TextBlock x:Name="TxtEdKeroDesc" Text="Live 9-page in-game menu inside Kerosene. Installs SpotifyRadio.asi." FontSize="12.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 </StackPanel>
                             </RadioButton>
                             <RadioButton x:Name="RbStandalone" Grid.Column="2" Style="{StaticResource EditionCard}" GroupName="Edition" Checked="Edition_Changed">
                                 <StackPanel>
-                                    <TextBlock Text="Standalone (no Kerosene)" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                    <TextBlock Text="Runs directly on ViceHook or VISE with live-reloading ViceWave.ini." FontSize="12.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                    <TextBlock x:Name="TxtEdStandTitle" Text="Standalone (no Kerosene)" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                    <TextBlock x:Name="TxtEdStandDesc" Text="Runs directly on ViceHook or VISE with live-reloading ViceWave.ini." FontSize="12.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 </StackPanel>
                             </RadioButton>
                         </Grid>
@@ -87,44 +101,44 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="8"/>
-                                <ColumnDefinition Width="88"/>
+                                <ColumnDefinition Width="92"/>
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Game folder" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,6"/>
+                            <TextBlock x:Name="LabelGameFolder" Grid.Row="0" Grid.Column="0" Text="Game folder" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,6"/>
                             <TextBlock x:Name="GameCheckText" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3" HorizontalAlignment="Right" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
                             <TextBox x:Name="TxtGameFolder" Grid.Row="1" Grid.Column="0" Style="{StaticResource DarkTextBox}" TextChanged="Folders_Changed"/>
-                            <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource SecondaryButton}" Content="Browse" Click="BrowseGame_Click"/>
+                            <Button x:Name="BtnBrowseGame" Grid.Row="1" Grid.Column="2" Style="{StaticResource SecondaryButton}" Content="Browse" Click="BrowseGame_Click"/>
                         </Grid>
 
                         <Grid Margin="0,0,0,12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="8"/>
-                                <ColumnDefinition Width="88"/>
+                                <ColumnDefinition Width="92"/>
                                 <ColumnDefinition Width="8"/>
-                                <ColumnDefinition Width="72"/>
+                                <ColumnDefinition Width="76"/>
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Build folder" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,6"/>
+                            <TextBlock x:Name="LabelBuildFolder" Grid.Row="0" Grid.Column="0" Text="Build folder" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,6"/>
                             <TextBlock Text="VODKA, LARP, LarpMoreBetter, SHADDER, Kelvaroq" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="5" HorizontalAlignment="Right" FontSize="12" Foreground="{StaticResource TextMuted}" Margin="0,0,0,6"/>
                             <TextBox x:Name="TxtBuildFolder" Grid.Row="1" Grid.Column="0" Style="{StaticResource DarkTextBox}" TextChanged="Folders_Changed"/>
-                            <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource SecondaryButton}" Content="Browse" Click="BrowseBuild_Click"/>
-                            <Button Grid.Row="1" Grid.Column="4" Style="{StaticResource SecondaryButton}" Content="Scan" Click="ScanRunners_Click"/>
+                            <Button x:Name="BtnBrowseBuild" Grid.Row="1" Grid.Column="2" Style="{StaticResource SecondaryButton}" Content="Browse" Click="BrowseBuild_Click"/>
+                            <Button x:Name="BtnScan" Grid.Row="1" Grid.Column="4" Style="{StaticResource SecondaryButton}" Content="Scan" Click="ScanRunners_Click"/>
                         </Grid>
 
-                        <!-- Target selector when multiple valid targets exist (e.g. VODKA mods + plugins) -->
+                        <!-- Target selector when multiple valid targets exist -->
                         <Grid x:Name="MultiTargetRow" Visibility="Collapsed" Margin="0,0,0,12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="120"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="Target folder" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="LabelTargetFolder" Grid.Column="0" Text="Target folder" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
                             <ComboBox x:Name="CmbTargets" Grid.Column="1" Style="{StaticResource DarkComboBox}" SelectionChanged="Target_Changed"/>
                         </Grid>
 
@@ -144,16 +158,16 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="8"/>
-                                <ColumnDefinition Width="88"/>
+                                <ColumnDefinition Width="92"/>
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Music folder" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,6"/>
-                            <TextBlock Text="Local Files and YouTube imports" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3" HorizontalAlignment="Right" FontSize="12" Foreground="{StaticResource TextMuted}" Margin="0,0,0,6"/>
+                            <TextBlock x:Name="LabelMusicFolder" Grid.Row="0" Grid.Column="0" Text="Music folder" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,6"/>
+                            <TextBlock x:Name="HintMusicFolder" Text="Local Files and YouTube imports" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3" HorizontalAlignment="Right" FontSize="12" Foreground="{StaticResource TextMuted}" Margin="0,0,0,6"/>
                             <TextBox x:Name="TxtMusicFolder" Grid.Row="1" Grid.Column="0" Style="{StaticResource DarkTextBox}"/>
-                            <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource SecondaryButton}" Content="Browse" Click="BrowseMusic_Click"/>
+                            <Button x:Name="BtnBrowseMusic" Grid.Row="1" Grid.Column="2" Style="{StaticResource SecondaryButton}" Content="Browse" Click="BrowseMusic_Click"/>
                         </Grid>
                     </StackPanel>
                 </ScrollViewer>
@@ -161,7 +175,7 @@
                 <!-- Action Footer -->
                 <Border Grid.Row="2" BorderBrush="{StaticResource BorderHairline}" BorderThickness="0,1,0,0" Padding="0,16,0,0" Margin="0,12,0,0">
                     <DockPanel LastChildFill="True">
-                        <Button x:Name="BtnInstall" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="Install ViceWave" MinWidth="156" Click="Install_Click"/>
+                        <Button x:Name="BtnInstall" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="Install ViceWave" MinWidth="164" Click="Install_Click"/>
                         <TextBlock x:Name="StatusText" VerticalAlignment="Center" FontSize="13" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,16,0"/>
                     </DockPanel>
                 </Border>
@@ -175,7 +189,7 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <TextBlock Grid.Row="0" Text="Station and settings" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,20"/>
+                <TextBlock x:Name="HeadingStudio" Grid.Row="0" Text="Station and settings" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,20"/>
 
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="0,0,4,0">
@@ -191,7 +205,7 @@
                                     <Image x:Name="ImgStationPreview" Width="76" Height="76" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
                                 </Border>
                                 <StackPanel Grid.Column="2" VerticalAlignment="Center">
-                                    <TextBlock Text="Station name" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,6"/>
+                                    <TextBlock x:Name="LabelStationName" Text="Station name" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,6"/>
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -203,17 +217,17 @@
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <TextBox x:Name="TxtStationName" Grid.Column="0" Style="{StaticResource DarkTextBox}" Text="Vice Spotify"/>
-                                        <Button Grid.Column="2" Style="{StaticResource SecondaryButton}" Content="Choose PNG" Click="ChooseLogo_Click"/>
-                                        <Button Grid.Column="4" Style="{StaticResource SecondaryButton}" Content="Reset" Click="ResetLogo_Click"/>
-                                        <Button Grid.Column="6" Style="{StaticResource PrimaryButton}" Content="Apply" MinHeight="36" Padding="16,0" Click="ApplyArtwork_Click"/>
+                                        <Button x:Name="BtnChooseLogo" Grid.Column="2" Style="{StaticResource SecondaryButton}" Content="Choose PNG" Click="ChooseLogo_Click"/>
+                                        <Button x:Name="BtnResetLogo" Grid.Column="4" Style="{StaticResource SecondaryButton}" Content="Reset" Click="ResetLogo_Click"/>
+                                        <Button x:Name="BtnApplyLogo" Grid.Column="6" Style="{StaticResource PrimaryButton}" Content="Apply" MinHeight="36" Padding="16,0" Click="ApplyArtwork_Click"/>
                                     </Grid>
                                 </StackPanel>
                             </Grid>
                         </Border>
 
                         <!-- Standalone ViceWave.ini Live Settings -->
-                        <TextBlock Text="Standalone settings (ViceWave.ini)" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4"/>
-                        <TextBlock Text="Reloads automatically in-game within 2 seconds while running Standalone edition." FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,14"/>
+                        <TextBlock x:Name="HeadingStandaloneIni" Text="Standalone settings (ViceWave.ini)" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,4"/>
+                        <TextBlock x:Name="SubStandaloneIni" Text="Reloads automatically in-game within 2 seconds while running Standalone edition." FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,14"/>
 
                         <Grid Margin="0,0,0,16">
                             <Grid.ColumnDefinitions>
@@ -228,46 +242,23 @@
                             </Grid.RowDefinitions>
 
                             <StackPanel Grid.Row="0" Grid.Column="0">
-                                <TextBlock Text="Player source" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
-                                <ComboBox x:Name="CmbPlayer" Style="{StaticResource DarkComboBox}">
-                                    <ComboBoxItem Content="Any Music (Spotify, browser, VLC...)"/>
-                                    <ComboBoxItem Content="Spotify desktop"/>
-                                    <ComboBoxItem Content="Spotifast"/>
-                                    <ComboBoxItem Content="Local Files"/>
-                                    <ComboBoxItem Content="TIDAL"/>
-                                </ComboBox>
+                                <TextBlock x:Name="LabelPlayerSource" Text="Player source" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+                                <ComboBox x:Name="CmbPlayer" Style="{StaticResource DarkComboBox}"/>
                             </StackPanel>
 
                             <StackPanel Grid.Row="0" Grid.Column="2">
-                                <TextBlock Text="Show player card" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
-                                <ComboBox x:Name="CmbShowCard" Style="{StaticResource DarkComboBox}">
-                                    <ComboBoxItem Content="Off"/>
-                                    <ComboBoxItem Content="When track changes (5 s)"/>
-                                    <ComboBoxItem Content="Always (full card)"/>
-                                    <ComboBoxItem Content="Always (pill after 2 s)"/>
-                                </ComboBox>
+                                <TextBlock x:Name="LabelShowCard" Text="Show player card" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+                                <ComboBox x:Name="CmbShowCard" Style="{StaticResource DarkComboBox}"/>
                             </StackPanel>
 
                             <StackPanel Grid.Row="2" Grid.Column="0">
-                                <TextBlock Text="Card style" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
-                                <ComboBox x:Name="CmbCardStyle" Style="{StaticResource DarkComboBox}">
-                                    <ComboBoxItem Content="Classic"/>
-                                    <ComboBoxItem Content="Animated"/>
-                                </ComboBox>
+                                <TextBlock x:Name="LabelCardStyle" Text="Card style" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+                                <ComboBox x:Name="CmbCardStyle" Style="{StaticResource DarkComboBox}"/>
                             </StackPanel>
 
                             <StackPanel Grid.Row="2" Grid.Column="2">
-                                <TextBlock Text="Local Files crossfade" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
-                                <ComboBox x:Name="CmbCrossfade" Style="{StaticResource DarkComboBox}">
-                                    <ComboBoxItem Content="0 s (gapless)"/>
-                                    <ComboBoxItem Content="1 s"/>
-                                    <ComboBoxItem Content="2 s"/>
-                                    <ComboBoxItem Content="3 s"/>
-                                    <ComboBoxItem Content="4 s"/>
-                                    <ComboBoxItem Content="5 s"/>
-                                    <ComboBoxItem Content="6 s"/>
-                                    <ComboBoxItem Content="8 s"/>
-                                </ComboBox>
+                                <TextBlock x:Name="LabelCrossfade" Text="Local Files crossfade" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+                                <ComboBox x:Name="CmbCrossfade" Style="{StaticResource DarkComboBox}"/>
                             </StackPanel>
                         </Grid>
 
@@ -299,7 +290,7 @@
 
                 <Border Grid.Row="2" BorderBrush="{StaticResource BorderHairline}" BorderThickness="0,1,0,0" Padding="0,16,0,0" Margin="0,12,0,0">
                     <DockPanel LastChildFill="True">
-                        <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="Save settings" MinWidth="140" Click="SaveSettings_Click"/>
+                        <Button x:Name="BtnSaveSettings" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="Save settings" MinWidth="150" Click="SaveSettings_Click"/>
                         <TextBlock x:Name="StudioStatusText" VerticalAlignment="Center" FontSize="13" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,16,0"/>
                     </DockPanel>
                 </Border>
@@ -313,45 +304,45 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <TextBlock Grid.Row="0" Text="Tools" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,20"/>
+                <TextBlock x:Name="HeadingTools" Grid.Row="0" Text="Tools" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,20"/>
 
                 <StackPanel Grid.Row="1">
                     <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="16,14" Margin="0,0,0,12">
                         <DockPanel LastChildFill="True">
-                            <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Content="Export log" MinWidth="120" Click="ExportLog_Click"/>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="Diagnostic log" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                <TextBlock Text="Saves ViceHook.log, vise.log, and build status to your Desktop." FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0"/>
+                            <Button x:Name="BtnExportLog" DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Content="Export log" MinWidth="136" Click="ExportLog_Click"/>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock x:Name="ToolLogTitle" Text="Diagnostic log" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                <TextBlock x:Name="ToolLogDesc" Text="Saves ViceHook.log, vise.log, and build status to your Desktop." FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </DockPanel>
                     </Border>
 
                     <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="16,14" Margin="0,0,0,12">
                         <DockPanel LastChildFill="True">
-                            <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Content="Restore icon" MinWidth="120" Click="RestoreIcon_Click"/>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="Restore stock radio icon" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                <TextBlock Text="Restores ttdb_ui.ttpf from setup's original backup." FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0"/>
+                            <Button x:Name="BtnRestoreIcon" DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Content="Restore icon" MinWidth="136" Click="RestoreIcon_Click"/>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock x:Name="ToolIconTitle" Text="Restore stock radio icon" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                <TextBlock x:Name="ToolIconDesc" Text="Restores ttdb_ui.ttpf from setup's original backup." FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </DockPanel>
                     </Border>
 
                     <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="16,14" Margin="0,0,0,12">
                         <DockPanel LastChildFill="True">
-                            <Button x:Name="BtnInstallDeps" DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Content="Install missing" MinWidth="120" Click="InstallImportTools_Click"/>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="YouTube import tools" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                <TextBlock x:Name="ToolsDepStatus" Text="Checking yt-dlp and FFmpeg..." FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0"/>
+                            <Button x:Name="BtnInstallDeps" DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Content="Install missing" MinWidth="136" Click="InstallImportTools_Click"/>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock x:Name="ToolDepsTitle" Text="YouTube import tools" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                <TextBlock x:Name="ToolsDepStatus" FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </DockPanel>
                     </Border>
 
                     <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="10" Padding="16,14">
                         <DockPanel LastChildFill="True">
-                            <Button DockPanel.Dock="Right" Style="{StaticResource DangerButton}" Content="Uninstall" MinWidth="120" Click="Uninstall_Click"/>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="Remove ViceWave from build" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                <TextBlock Text="Removes the add-on from the selected build and restores the stock icon." FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0"/>
+                            <Button x:Name="BtnUninstall" DockPanel.Dock="Right" Style="{StaticResource DangerButton}" Content="Uninstall" MinWidth="136" Click="Uninstall_Click"/>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock x:Name="ToolUninstallTitle" Text="Remove ViceWave from build" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                <TextBlock x:Name="ToolUninstallDesc" Text="Removes the add-on from the selected build and restores the stock icon." FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </DockPanel>
                     </Border>

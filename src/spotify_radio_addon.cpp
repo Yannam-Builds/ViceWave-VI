@@ -575,7 +575,8 @@ void pushCard() {
     s.showWheel = showWheel;
     s.showSeek = showSeek;
     s.seekMetadata = showSeek && native_listening::showTrack.load();
-    native_listening::overlayTrack = s.seekMetadata;
+    const bool prevOverlay = native_listening::overlayTrack.exchange(s.seekMetadata);
+    if (prevOverlay != s.seekMetadata) native_listening::refreshLiveTrack(true);
     s.seekY = static_cast<float>(g_seekStripY);
     s.seekDirection = g_seekDirection;
     if (showSeek && g_st.seekable && g_wheelSeek && g_controlPreset != 4 && (g_controlPreset != 1 || g_lastPad))
@@ -997,6 +998,8 @@ void rules() {
     if (std::strcmp(st.title, g_st.title) || std::strcmp(st.artist, g_st.artist) || st.status != g_st.status)
         native_listening::publishTrack(st.status == media::NOT_RUNNING ? "" : st.title,
             st.status == media::NOT_RUNNING ? "" : st.artist);
+    if (g_nativeReady && viceWheelOpen(GetTickCount64()))
+        native_listening::refreshLiveTrack();
     g_st = st;
     if (g_enabled && g_showLyrics && g_onlineLyrics && mediaHere() && st.posMs >= 0 &&
         (!localSource() || !g_libraryStatus.hasLyrics)) {

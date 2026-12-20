@@ -45,6 +45,12 @@ namespace ViceWaveStudio
         {
             _loading = true;
             var saved = ViceWaveInstaller.LoadPaths();
+            if (saved.Language == "es") Strings.IsSpanish = true;
+            else if (saved.Language == "en") Strings.IsSpanish = false;
+
+            RbLangEs.IsChecked = Strings.IsSpanish;
+            RbLangEn.IsChecked = !Strings.IsSpanish;
+
             if (saved.Edition == 1) RbStandalone.IsChecked = true;
             else RbKerosene.IsChecked = true;
 
@@ -54,7 +60,6 @@ namespace ViceWaveStudio
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic), "ViceWave")
                 : saved.MusicFolder;
 
-            // Auto-fill game folder if empty and found on disk
             if (string.IsNullOrWhiteSpace(TxtGameFolder.Text))
             {
                 var games = RunnerDiscovery.ScanCommonGameFolders();
@@ -62,6 +67,7 @@ namespace ViceWaveStudio
             }
 
             LoadPreviewImage(null);
+            ApplyLanguage();
             _loading = false;
             RefreshDetection();
             RefreshToolStatus();
@@ -69,6 +75,93 @@ namespace ViceWaveStudio
 
         private ViceWaveEdition SelectedEdition =>
             RbStandalone.IsChecked == true ? ViceWaveEdition.Standalone : ViceWaveEdition.Kerosene;
+
+        private void Lang_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_loading || ViewInstall == null) return;
+            Strings.IsSpanish = RbLangEs.IsChecked == true;
+            ApplyLanguage();
+            RefreshDetection();
+            RefreshToolStatus();
+            var saved = ViceWaveInstaller.LoadPaths();
+            saved.Language = Strings.IsSpanish ? "es" : "en";
+            ViceWaveInstaller.SavePaths(saved);
+        }
+
+        private void ApplyLanguage()
+        {
+            Title = Strings.T("WindowTitle");
+            NavInstall.Content = Strings.T("NavInstall");
+            NavStudio.Content = Strings.T("NavStudio");
+            NavTools.Content = Strings.T("NavTools");
+
+            HeadingInstall.Text = Strings.T("HeadingInstall");
+            LabelEdition.Text = Strings.T("LabelEdition");
+            TxtEdKeroTitle.Text = Strings.T("EdKeroTitle");
+            TxtEdKeroDesc.Text = Strings.T("EdKeroDesc");
+            TxtEdStandTitle.Text = Strings.T("EdStandTitle");
+            TxtEdStandDesc.Text = Strings.T("EdStandDesc");
+
+            LabelGameFolder.Text = Strings.T("LabelGameFolder");
+            LabelBuildFolder.Text = Strings.T("LabelBuildFolder");
+            LabelTargetFolder.Text = Strings.T("LabelTargetFolder");
+            LabelMusicFolder.Text = Strings.T("LabelMusicFolder");
+            HintMusicFolder.Text = Strings.T("HintMusicFolder");
+            BtnBrowseGame.Content = Strings.T("BtnBrowse");
+            BtnBrowseBuild.Content = Strings.T("BtnBrowse");
+            BtnBrowseMusic.Content = Strings.T("BtnBrowse");
+            BtnScan.Content = Strings.T("BtnScan");
+            BtnInstallKerosene.Content = Strings.T("BtnInstallKerosene");
+
+            HeadingStudio.Text = Strings.T("HeadingStudio");
+            LabelStationName.Text = Strings.T("LabelStationName");
+            BtnChooseLogo.Content = Strings.T("BtnChoosePng");
+            BtnResetLogo.Content = Strings.T("BtnReset");
+            BtnApplyLogo.Content = Strings.T("BtnApply");
+            HeadingStandaloneIni.Text = Strings.T("HeadingStandaloneIni");
+            SubStandaloneIni.Text = Strings.T("SubStandaloneIni");
+            LabelPlayerSource.Text = Strings.T("LabelPlayerSource");
+            LabelShowCard.Text = Strings.T("LabelShowCard");
+            LabelCardStyle.Text = Strings.T("LabelCardStyle");
+            LabelCrossfade.Text = Strings.T("LabelCrossfade");
+
+            PopulateCombo(CmbPlayer, new[] { Strings.T("Player0"), Strings.T("Player1"), Strings.T("Player2"), Strings.T("Player3"), Strings.T("Player4") });
+            PopulateCombo(CmbShowCard, new[] { Strings.T("Card0"), Strings.T("Card1"), Strings.T("Card2"), Strings.T("Card3") });
+            PopulateCombo(CmbCardStyle, new[] { Strings.T("Style0"), Strings.T("Style1") });
+            PopulateCombo(CmbCrossfade, new[] { Strings.T("Crossfade0"), "1 s", "2 s", "3 s", "4 s", "5 s", "6 s", "8 s" });
+
+            ChkGameMixer.Content = Strings.T("ChkGameMixer");
+            ChkAutoRoute.Content = Strings.T("ChkAutoRoute");
+            ChkAccent.Content = Strings.T("ChkAccent");
+            ChkMood.Content = Strings.T("ChkMood");
+            ChkPauseExit.Content = Strings.T("ChkPauseExit");
+            ChkLyrics.Content = Strings.T("ChkLyrics");
+            ChkOnlineLyrics.Content = Strings.T("ChkOnlineLyrics");
+            ChkSeekStrip.Content = Strings.T("ChkSeekStrip");
+            ChkStickShortcuts.Content = Strings.T("ChkStickShortcuts");
+            ChkKeyboardShortcuts.Content = Strings.T("ChkKeyboardShortcuts");
+            BtnSaveSettings.Content = Strings.T("BtnSaveSettings");
+
+            HeadingTools.Text = Strings.T("HeadingTools");
+            ToolLogTitle.Text = Strings.T("ToolLogTitle");
+            ToolLogDesc.Text = Strings.T("ToolLogDesc");
+            BtnExportLog.Content = Strings.T("BtnExportLog");
+            ToolIconTitle.Text = Strings.T("ToolIconTitle");
+            ToolIconDesc.Text = Strings.T("ToolIconDesc");
+            BtnRestoreIcon.Content = Strings.T("BtnRestoreIcon");
+            ToolDepsTitle.Text = Strings.T("ToolDepsTitle");
+            ToolUninstallTitle.Text = Strings.T("ToolUninstallTitle");
+            ToolUninstallDesc.Text = Strings.T("ToolUninstallDesc");
+            BtnUninstall.Content = Strings.T("BtnUninstall");
+        }
+
+        private static void PopulateCombo(ComboBox box, string[] labels)
+        {
+            int idx = box.SelectedIndex;
+            box.Items.Clear();
+            foreach (string l in labels) box.Items.Add(l);
+            box.SelectedIndex = idx >= 0 && idx < labels.Length ? idx : 0;
+        }
 
         private void Nav_Checked(object sender, RoutedEventArgs e)
         {
@@ -108,12 +201,12 @@ namespace ViceWaveStudio
             }
             else if (validGame != null)
             {
-                GameCheckText.Text = "Verified";
+                GameCheckText.Text = Strings.T("GameVerified");
                 GameCheckText.Foreground = (Brush)FindResource("SuccessBrush");
             }
             else
             {
-                GameCheckText.Text = "game_scarlett_master.exe not found";
+                GameCheckText.Text = Strings.T("GameMissing");
                 GameCheckText.Foreground = (Brush)FindResource("ErrorBrush");
             }
 
@@ -124,7 +217,7 @@ namespace ViceWaveStudio
             {
                 _loading = true;
                 CmbTargets.Items.Clear();
-                foreach (var c in _candidates) CmbTargets.Items.Add($"{c.BuildName} — {c.TargetDir}");
+                foreach (var c in _candidates) CmbTargets.Items.Add($"{c.BuildName} ({c.TargetDir})");
                 CmbTargets.SelectedIndex = 0;
                 MultiTargetRow.Visibility = Visibility.Visible;
                 _loading = false;
@@ -144,7 +237,7 @@ namespace ViceWaveStudio
             {
                 DetectionCard.Visibility = Visibility.Collapsed;
                 RailDetectedBox.Visibility = Visibility.Collapsed;
-                BtnInstall.Content = "Install ViceWave";
+                BtnInstall.Content = Strings.T("BtnInstall");
                 return;
             }
 
@@ -157,12 +250,12 @@ namespace ViceWaveStudio
 
                 var parts = new List<string> { _selected.TargetDir };
                 if (SelectedEdition == ViceWaveEdition.Kerosene)
-                    parts.Add("Kerosene " + (_selected.KeroseneVersion ?? "detected"));
+                    parts.Add(Strings.F("DetectKero", _selected.KeroseneVersion ?? Strings.T("DetectDetected")));
                 else
-                    parts.Add("ViceHook ready (no Kerosene required)");
+                    parts.Add(Strings.T("DetectStandaloneReady"));
 
                 if (_selected.OldAdapters.Count > 0)
-                    parts.Add($"{_selected.OldAdapters.Count} older radio file(s) will be backed up");
+                    parts.Add(Strings.F("DetectOldAdapters", _selected.OldAdapters.Count));
 
                 DetectDetail.Text = string.Join("\n", parts);
                 RailDetectedBox.Visibility = Visibility.Visible;
@@ -170,18 +263,18 @@ namespace ViceWaveStudio
                 RailTargetShort.Text = Path.GetFileName(Path.GetDirectoryName(_selected.TargetDir)) + "\\" + Path.GetFileName(_selected.TargetDir);
 
                 bool updating = SelectedEdition == ViceWaveEdition.Kerosene ? _selected.HasViceWaveKerosene : _selected.HasViceWaveStandalone;
-                BtnInstall.Content = updating ? "Update ViceWave" : "Install ViceWave";
+                BtnInstall.Content = Strings.T(updating ? "BtnUpdate" : "BtnInstall");
             }
             else
             {
                 RailDetectedBox.Visibility = Visibility.Collapsed;
-                BtnInstall.Content = "Install ViceWave";
+                BtnInstall.Content = Strings.T("BtnInstall");
                 string norm = RunnerDiscovery.NormalizeBuildRoot(rawBuild);
                 if (string.IsNullOrEmpty(norm) || !Directory.Exists(norm))
                 {
-                    DetectTitle.Text = "Folder not found";
+                    DetectTitle.Text = Strings.T("DetectNotFound");
                     DetectTitle.Foreground = (Brush)FindResource("ErrorBrush");
-                    DetectDetail.Text = "Choose the runner folder or click Scan to search common game folders.";
+                    DetectDetail.Text = Strings.T("DetectNotFoundDetail");
                     BtnInstallKerosene.Visibility = Visibility.Collapsed;
                     return;
                 }
@@ -191,23 +284,23 @@ namespace ViceWaveStudio
                     var standaloneCheck = RunnerDiscovery.DiscoverTargets(rawBuild, ViceWaveEdition.Standalone);
                     if (standaloneCheck.Count > 0)
                     {
-                        DetectTitle.Text = standaloneCheck[0].BuildName + " needs Kerosene";
+                        DetectTitle.Text = Strings.F("DetectNeedsKero", standaloneCheck[0].BuildName);
                         DetectTitle.Foreground = (Brush)FindResource("AccentAmber");
-                        DetectDetail.Text = "ViceHook.dll is installed, but Kerosene.asi is missing. Install Kerosene 0.14.1-alpha or switch to Standalone edition.";
+                        DetectDetail.Text = Strings.T("DetectNeedsKeroDetail");
                     }
                     else
                     {
-                        DetectTitle.Text = "Kerosene and ViceHook not found";
+                        DetectTitle.Text = Strings.T("DetectNoKeroOrVh");
                         DetectTitle.Foreground = (Brush)FindResource("AccentAmber");
-                        DetectDetail.Text = "Install the official Kerosene 0.14.1-alpha release into this build first.";
+                        DetectDetail.Text = Strings.T("DetectNoKeroOrVhDetail");
                     }
                     BtnInstallKerosene.Visibility = Visibility.Visible;
                 }
                 else
                 {
-                    DetectTitle.Text = "ViceHook.dll not found";
+                    DetectTitle.Text = Strings.T("DetectNoVh");
                     DetectTitle.Foreground = (Brush)FindResource("ErrorBrush");
-                    DetectDetail.Text = "Standalone edition needs ViceHook.dll (or VISE) in this build. You can install ViceHook via Kerosene or switch builds.";
+                    DetectDetail.Text = Strings.T("DetectNoVhDetail");
                     BtnInstallKerosene.Visibility = Visibility.Visible;
                 }
             }
@@ -227,19 +320,19 @@ namespace ViceWaveStudio
 
         private void BrowseGame_Click(object sender, RoutedEventArgs e)
         {
-            string picked = PickFolder(TxtGameFolder.Text, "Select game folder (containing game_scarlett_master.exe)");
+            string picked = PickFolder(TxtGameFolder.Text, Strings.T("LabelGameFolder"));
             if (picked != null) TxtGameFolder.Text = picked;
         }
 
         private void BrowseBuild_Click(object sender, RoutedEventArgs e)
         {
-            string picked = PickFolder(TxtBuildFolder.Text, "Select build folder (VODKA, LARP, LarpMoreBetter, SHADDER, Kelvaroq...)");
+            string picked = PickFolder(TxtBuildFolder.Text, Strings.T("LabelBuildFolder"));
             if (picked != null) TxtBuildFolder.Text = picked;
         }
 
         private void BrowseMusic_Click(object sender, RoutedEventArgs e)
         {
-            string picked = PickFolder(TxtMusicFolder.Text, "Select music folder for Local Files");
+            string picked = PickFolder(TxtMusicFolder.Text, Strings.T("LabelMusicFolder"));
             if (picked != null) TxtMusicFolder.Text = picked;
         }
 
@@ -255,21 +348,20 @@ namespace ViceWaveStudio
 
             if (runners.Count == 0)
             {
-                SetStatus("No builds found in common Games folders. Browse to your build folder.", true);
+                SetStatus(Strings.T("ErrNoRunnersFound"), true);
                 return;
             }
 
             if (runners.Count == 1)
             {
                 TxtBuildFolder.Text = runners[0].BuildRoot;
-                SetStatus($"Found {runners[0].BuildName}.", false);
+                SetStatus(Strings.F("MsgFoundBuild", runners[0].BuildName), false);
                 return;
             }
 
-            // Show clean picker dialog
             var picker = new Window
             {
-                Title = "Select detected build",
+                Title = Strings.T("DlgSelectBuildTitle"),
                 Width = 520,
                 Height = 320,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
@@ -285,7 +377,7 @@ namespace ViceWaveStudio
                 DwmSetWindowAttribute(h, 20, ref dark, sizeof(int));
             };
             var root = new StackPanel { Margin = new Thickness(20) };
-            root.Children.Add(new TextBlock { Text = "Detected builds", FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) });
+            root.Children.Add(new TextBlock { Text = Strings.T("DlgDetectedBuilds"), FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) });
             var list = new ListBox
             {
                 Height = 185,
@@ -298,7 +390,7 @@ namespace ViceWaveStudio
                 list.Items.Add($"{r.BuildName}  ({r.BuildRoot})");
             list.SelectedIndex = 0;
             root.Children.Add(list);
-            var btn = new Button { Content = "Use selected build", Style = (Style)FindResource("PrimaryButton"), Margin = new Thickness(0, 12, 0, 0), HorizontalAlignment = HorizontalAlignment.Right };
+            var btn = new Button { Content = Strings.T("DlgUseSelected"), Style = (Style)FindResource("PrimaryButton"), Margin = new Thickness(0, 12, 0, 0), HorizontalAlignment = HorizontalAlignment.Right };
             btn.Click += (s, args) => { picker.DialogResult = true; picker.Close(); };
             root.Children.Add(btn);
             picker.Content = root;
@@ -306,7 +398,7 @@ namespace ViceWaveStudio
             if (picker.ShowDialog() == true && list.SelectedIndex >= 0)
             {
                 TxtBuildFolder.Text = runners[list.SelectedIndex].BuildRoot;
-                SetStatus($"Selected {runners[list.SelectedIndex].BuildName}.", false);
+                SetStatus(Strings.F("MsgSelectedBuild", runners[list.SelectedIndex].BuildName), false);
             }
         }
 
@@ -318,14 +410,14 @@ namespace ViceWaveStudio
                 var running = RunnerDiscovery.RunningGameProcesses(plan.BuildRoot);
                 if (running.Count > 0)
                 {
-                    SetStatus($"Close the game first ({string.Join(", ", running)} is running).", true);
+                    SetStatus(Strings.F("MsgCloseGame", string.Join(", ", running)), true);
                     return;
                 }
                 BtnInstallKerosene.IsEnabled = false;
                 BtnInstall.IsEnabled = false;
                 await KeroseneInstaller.InstallAsync(plan, msg => Dispatcher.Invoke(() => SetStatus(msg, false)));
                 RefreshDetection();
-                SetStatus($"Kerosene {KeroseneInstaller.RecommendedVersion} installed to {plan.TargetDir}.", false);
+                SetStatus(Strings.F("MsgKeroInstalled", KeroseneInstaller.RecommendedVersion, plan.TargetDir), false, true);
             }
             catch (Exception ex)
             {
@@ -341,16 +433,8 @@ namespace ViceWaveStudio
         private async void Install_Click(object sender, RoutedEventArgs e)
         {
             string game = RunnerDiscovery.ValidateGameFolder(TxtGameFolder.Text);
-            if (game == null)
-            {
-                SetStatus("Choose a valid game folder containing game_scarlett_master.exe.", true);
-                return;
-            }
-            if (_selected == null)
-            {
-                SetStatus("Choose a valid build folder or install Kerosene first.", true);
-                return;
-            }
+            if (game == null) { SetStatus(Strings.T("ErrPickGame"), true); return; }
+            if (_selected == null) { SetStatus(Strings.T("ErrPickBuild"), true); return; }
 
             var edition = SelectedEdition;
             string target = _selected.TargetDir;
@@ -370,14 +454,13 @@ namespace ViceWaveStudio
                     GameFolder = game,
                     BuildFolder = TxtBuildFolder.Text.Trim(),
                     MusicFolder = music,
-                    Edition = (int)edition
+                    Edition = (int)edition,
+                    Language = Strings.IsSpanish ? "es" : "en"
                 });
 
                 RefreshDetection();
-                string edText = edition == ViceWaveEdition.Kerosene
-                    ? "Installed Kerosene edition. Open Kerosene > Addons > ViceWave and switch on Enabled."
-                    : "Installed Standalone edition (no Kerosene required). Tune to Vice Spotify in-game.";
-                if (!string.IsNullOrEmpty(backup)) edText += " Older radio add-ons were moved to _backup.";
+                string edText = Strings.T(edition == ViceWaveEdition.Kerosene ? "MsgInstalledKero" : "MsgInstalledStand");
+                if (!string.IsNullOrEmpty(backup)) edText += Strings.T("MsgBackedUp");
                 SetStatus(edText, false, true);
             }
             catch (Exception ex)
@@ -438,14 +521,14 @@ namespace ViceWaveStudio
         {
             var dlg = new Microsoft.Win32.OpenFileDialog
             {
-                Title = "Choose station logo",
+                Title = Strings.T("BtnChoosePng"),
                 Filter = "Images (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg"
             };
             if (dlg.ShowDialog() == true)
             {
                 _customLogoPath = dlg.FileName;
                 LoadPreviewImage(_customLogoPath);
-                StudioStatusText.Text = "Ready to apply " + Path.GetFileName(_customLogoPath) + ".";
+                StudioStatusText.Text = Strings.F("MsgLogoReady", Path.GetFileName(_customLogoPath));
                 StudioStatusText.Foreground = (Brush)FindResource("TextSecondary");
             }
         }
@@ -455,13 +538,13 @@ namespace ViceWaveStudio
             _customLogoPath = null;
             TxtStationName.Text = "Vice Spotify";
             LoadPreviewImage(null);
-            StudioStatusText.Text = "Default Vice Spotify artwork selected. Click Apply to update.";
+            StudioStatusText.Text = Strings.T("MsgLogoDefault");
             StudioStatusText.Foreground = (Brush)FindResource("TextSecondary");
         }
 
         private async void ApplyArtwork_Click(object sender, RoutedEventArgs e)
         {
-            if (_selected == null) { StudioStatusText.Text = "Select a build folder on the Install tab first."; StudioStatusText.Foreground = (Brush)FindResource("ErrorBrush"); return; }
+            if (_selected == null) { StudioStatusText.Text = Strings.T("MsgSelectBuildFirst"); StudioStatusText.Foreground = (Brush)FindResource("ErrorBrush"); return; }
             string game = RunnerDiscovery.ValidateGameFolder(TxtGameFolder.Text);
             string target = _selected.TargetDir;
             string name = TxtStationName.Text.Trim();
@@ -470,7 +553,7 @@ namespace ViceWaveStudio
             {
                 await Task.Run(() => ViceWaveInstaller.SaveStationAppearance(game, target, name, logo,
                     msg => Dispatcher.Invoke(() => { StudioStatusText.Text = msg; })));
-                StudioStatusText.Text = "Station artwork updated for next launch.";
+                StudioStatusText.Text = Strings.T("MsgArtworkApplied");
                 StudioStatusText.Foreground = (Brush)FindResource("SuccessBrush");
             }
             catch (Exception ex)
@@ -482,7 +565,7 @@ namespace ViceWaveStudio
 
         private void SaveSettings_Click(object sender, RoutedEventArgs e)
         {
-            if (_selected == null) { StudioStatusText.Text = "Select a build folder on the Install tab first."; StudioStatusText.Foreground = (Brush)FindResource("ErrorBrush"); return; }
+            if (_selected == null) { StudioStatusText.Text = Strings.T("MsgSelectBuildFirst"); StudioStatusText.Foreground = (Brush)FindResource("ErrorBrush"); return; }
             try
             {
                 int[] cfMap = { 0, 1, 2, 3, 4, 5, 6, 8 };
@@ -504,7 +587,7 @@ namespace ViceWaveStudio
                 s.MusicFolder = TxtMusicFolder.Text.Trim();
 
                 ViceWaveInstaller.SaveStandaloneSettings(_selected.TargetDir, s);
-                StudioStatusText.Text = "Saved ViceWave.ini. Active Standalone sessions reload within 2 seconds.";
+                StudioStatusText.Text = Strings.T("MsgSavedIni");
                 StudioStatusText.Foreground = (Brush)FindResource("SuccessBrush");
             }
             catch (Exception ex)
@@ -521,18 +604,18 @@ namespace ViceWaveStudio
             bool hasFf = ViceWaveInstaller.FindToolOnPath("ffmpeg.exe", target);
             if (hasYt && hasFf)
             {
-                ToolsDepStatus.Text = "yt-dlp and FFmpeg are installed.";
+                ToolsDepStatus.Text = Strings.T("ToolDepsInstalled");
                 BtnInstallDeps.IsEnabled = false;
-                BtnInstallDeps.Content = "Installed";
+                BtnInstallDeps.Content = Strings.T("BtnInstalled");
             }
             else
             {
                 var missing = new List<string>();
                 if (!hasYt) missing.Add("yt-dlp");
                 if (!hasFf) missing.Add("FFmpeg");
-                ToolsDepStatus.Text = "Missing: " + string.Join(", ", missing) + ". Optional, only needed for YouTube imports.";
+                ToolsDepStatus.Text = Strings.F("ToolDepsMissing", string.Join(", ", missing));
                 BtnInstallDeps.IsEnabled = true;
-                BtnInstallDeps.Content = "Install via WinGet";
+                BtnInstallDeps.Content = Strings.T("BtnInstallWinget");
             }
         }
 
@@ -541,7 +624,7 @@ namespace ViceWaveStudio
             try
             {
                 string file = ViceWaveInstaller.ExportDiagnosticLog(RunnerDiscovery.ValidateGameFolder(TxtGameFolder.Text), _selected?.TargetDir);
-                ToolsStatusText.Text = "Saved " + file;
+                ToolsStatusText.Text = Strings.F("MsgLogSaved", file);
                 ToolsStatusText.Foreground = (Brush)FindResource("SuccessBrush");
                 try { Process.Start("explorer.exe", $"/select,\"{file}\""); } catch { }
             }
@@ -555,11 +638,11 @@ namespace ViceWaveStudio
         private void RestoreIcon_Click(object sender, RoutedEventArgs e)
         {
             string game = RunnerDiscovery.ValidateGameFolder(TxtGameFolder.Text);
-            if (game == null) { ToolsStatusText.Text = "Select the game folder on the Install tab first."; ToolsStatusText.Foreground = (Brush)FindResource("ErrorBrush"); return; }
+            if (game == null) { ToolsStatusText.Text = Strings.T("ErrPickGame"); ToolsStatusText.Foreground = (Brush)FindResource("ErrorBrush"); return; }
             try
             {
                 bool restored = RadioIconPatcher.RestoreRadioIcon(game);
-                ToolsStatusText.Text = restored ? "Restored original WKTT icon." : "No icon backup found in the game folder.";
+                ToolsStatusText.Text = Strings.T(restored ? "MsgIconRestored" : "MsgNoIconBackup");
                 ToolsStatusText.Foreground = (Brush)FindResource(restored ? "SuccessBrush" : "TextSecondary");
             }
             catch (Exception ex)
@@ -572,7 +655,7 @@ namespace ViceWaveStudio
         private async void InstallImportTools_Click(object sender, RoutedEventArgs e)
         {
             BtnInstallDeps.IsEnabled = false;
-            ToolsStatusText.Text = "Installing missing tools via WinGet...";
+            ToolsStatusText.Text = Strings.T("MsgWingetRunning");
             ToolsStatusText.Foreground = (Brush)FindResource("TextSecondary");
             try
             {
@@ -585,7 +668,7 @@ namespace ViceWaveStudio
                         Process.Start(new ProcessStartInfo("winget", "install --id yt-dlp.yt-dlp --exact --source winget --no-upgrade") { UseShellExecute = true })?.WaitForExit();
                 });
                 RefreshToolStatus();
-                ToolsStatusText.Text = "WinGet finished. Restart your runner if PATH updated.";
+                ToolsStatusText.Text = Strings.T("MsgWingetDone");
                 ToolsStatusText.Foreground = (Brush)FindResource("SuccessBrush");
             }
             catch (Exception ex)
@@ -597,14 +680,14 @@ namespace ViceWaveStudio
 
         private void Uninstall_Click(object sender, RoutedEventArgs e)
         {
-            if (_selected == null) { ToolsStatusText.Text = "Select a build folder on the Install tab first."; ToolsStatusText.Foreground = (Brush)FindResource("ErrorBrush"); return; }
-            var confirm = MessageBox.Show($"Remove ViceWave from {_selected.BuildName} ({_selected.TargetDir}) and restore the stock radio icon?", "Uninstall ViceWave", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (_selected == null) { ToolsStatusText.Text = Strings.T("MsgSelectBuildFirst"); ToolsStatusText.Foreground = (Brush)FindResource("ErrorBrush"); return; }
+            var confirm = MessageBox.Show(Strings.F("MsgUninstallConfirm", _selected.BuildName, _selected.TargetDir), Strings.T("MsgUninstallTitle"), MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (confirm != MessageBoxResult.Yes) return;
             try
             {
                 bool restored = ViceWaveInstaller.UninstallFromBuild(RunnerDiscovery.ValidateGameFolder(TxtGameFolder.Text), _selected.TargetDir);
                 RefreshDetection();
-                ToolsStatusText.Text = restored ? "ViceWave removed and original WKTT icon restored." : "ViceWave removed from build.";
+                ToolsStatusText.Text = Strings.T(restored ? "MsgRemovedIcon" : "MsgRemoved");
                 ToolsStatusText.Foreground = (Brush)FindResource("SuccessBrush");
             }
             catch (Exception ex)

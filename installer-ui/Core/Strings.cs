@@ -1,0 +1,144 @@
+using System.Collections.Generic;
+using System.Globalization;
+
+namespace ViceWaveStudio.Core
+{
+    public static class Strings
+    {
+        public static bool IsSpanish { get; set; } =
+            CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("es", System.StringComparison.OrdinalIgnoreCase);
+
+        private static readonly Dictionary<string, (string En, string Es)> Map = new Dictionary<string, (string, string)>
+        {
+            ["WindowTitle"] = ("ViceWave Setup", "Instalador de ViceWave"),
+            ["NavInstall"] = ("Install", "Instalar"),
+            ["NavStudio"] = ("Station & Settings", "Estación y ajustes"),
+            ["NavTools"] = ("Tools", "Herramientas"),
+
+            ["HeadingInstall"] = ("Install ViceWave", "Instalar ViceWave"),
+            ["LabelEdition"] = ("Edition", "Edición"),
+            ["EdKeroTitle"] = ("Kerosene edition", "Edición Kerosene"),
+            ["EdKeroDesc"] = ("Live 9-page in-game menu inside Kerosene. Installs SpotifyRadio.asi.", "Menú en vivo de 9 páginas dentro de Kerosene. Instala SpotifyRadio.asi."),
+            ["EdStandTitle"] = ("Standalone (no Kerosene)", "Independiente (sin Kerosene)"),
+            ["EdStandDesc"] = ("Runs directly on ViceHook or VISE with live-reloading ViceWave.ini.", "Funciona directo en ViceHook o VISE con recarga en vivo de ViceWave.ini."),
+
+            ["LabelGameFolder"] = ("Game folder", "Carpeta del juego"),
+            ["LabelBuildFolder"] = ("Build folder", "Carpeta del emulador"),
+            ["LabelTargetFolder"] = ("Target folder", "Carpeta destino"),
+            ["LabelMusicFolder"] = ("Music folder", "Carpeta de música"),
+            ["HintMusicFolder"] = ("Local Files and YouTube imports", "Archivos locales e importaciones de YouTube"),
+            ["BtnBrowse"] = ("Browse", "Examinar"),
+            ["BtnScan"] = ("Scan", "Buscar"),
+            ["BtnInstallKerosene"] = ("Install Kerosene 0.14.1", "Instalar Kerosene 0.14.1"),
+            ["BtnInstall"] = ("Install ViceWave", "Instalar ViceWave"),
+            ["BtnUpdate"] = ("Update ViceWave", "Actualizar ViceWave"),
+
+            ["GameVerified"] = ("Verified", "Verificada"),
+            ["GameMissing"] = ("game_scarlett_master.exe not found", "No se encontró game_scarlett_master.exe"),
+            ["DetectKero"] = ("Kerosene {0}", "Kerosene {0}"),
+            ["DetectDetected"] = ("detected", "detectado"),
+            ["DetectStandaloneReady"] = ("ViceHook ready (no Kerosene required)", "ViceHook listo (sin Kerosene)"),
+            ["DetectOldAdapters"] = ("{0} older radio file(s) will be backed up", "Se respaldarán {0} archivo(s) de radio anterior"),
+            ["DetectNotFound"] = ("Folder not found", "Carpeta no encontrada"),
+            ["DetectNotFoundDetail"] = ("Choose the runner folder or click Scan to search common game folders.", "Elige la carpeta del emulador o pulsa Buscar para escanear carpetas comunes."),
+            ["DetectNeedsKero"] = ("{0} needs Kerosene", "{0} necesita Kerosene"),
+            ["DetectNeedsKeroDetail"] = ("ViceHook.dll is installed, but Kerosene.asi is missing. Install Kerosene 0.14.1-alpha or switch to Standalone edition.", "ViceHook.dll está instalado, pero falta Kerosene.asi. Instala Kerosene 0.14.1-alpha o cambia a la edición independiente."),
+            ["DetectNoKeroOrVh"] = ("Kerosene and ViceHook not found", "Faltan Kerosene y ViceHook"),
+            ["DetectNoKeroOrVhDetail"] = ("Install the official Kerosene 0.14.1-alpha release into this build first.", "Instala primero la versión oficial Kerosene 0.14.1-alpha en este emulador."),
+            ["DetectNoVh"] = ("ViceHook.dll not found", "No se encontró ViceHook.dll"),
+            ["DetectNoVhDetail"] = ("Standalone edition needs ViceHook.dll (or VISE) in this build. You can install ViceHook via Kerosene or switch builds.", "La edición independiente requiere ViceHook.dll (o VISE). Puedes instalar ViceHook con Kerosene o elegir otro emulador."),
+
+            ["ErrPickGame"] = ("Choose a valid game folder containing game_scarlett_master.exe.", "Elige una carpeta del juego válida con game_scarlett_master.exe."),
+            ["ErrPickBuild"] = ("Choose a valid build folder or install Kerosene first.", "Elige una carpeta de emulador válida o instala Kerosene primero."),
+            ["ErrNoRunnersFound"] = ("No builds found in common Games folders. Browse to your build folder.", "No se encontraron emuladores en carpetas comunes. Examina manualmente."),
+            ["MsgFoundBuild"] = ("Found {0}.", "Encontrado: {0}."),
+            ["MsgSelectedBuild"] = ("Selected {0}.", "Seleccionado: {0}."),
+            ["MsgKeroInstalled"] = ("Kerosene {0} installed to {1}.", "Kerosene {0} instalado en {1}."),
+            ["MsgInstalledKero"] = ("Installed Kerosene edition. Open Kerosene > Addons > ViceWave and switch on Enabled.", "Edición Kerosene instalada. Abre Kerosene > Addons > ViceWave y activa Enabled."),
+            ["MsgInstalledStand"] = ("Installed Standalone edition (no Kerosene required). Tune to Vice Spotify in-game.", "Edición independiente instalada (sin Kerosene). Sintoniza Vice Spotify en el juego."),
+            ["MsgBackedUp"] = (" Older radio add-ons were moved to _backup.", " Los mods anteriores se movieron a _backup."),
+            ["DlgSelectBuildTitle"] = ("Select detected build", "Seleccionar emulador detectado"),
+            ["DlgDetectedBuilds"] = ("Detected builds", "Emuladores detectados"),
+            ["DlgUseSelected"] = ("Use selected build", "Usar selección"),
+
+            ["HeadingStudio"] = ("Station and settings", "Estación y ajustes"),
+            ["LabelStationName"] = ("Station name", "Nombre de la estación"),
+            ["BtnChoosePng"] = ("Choose PNG", "Elegir PNG"),
+            ["BtnReset"] = ("Reset", "Restablecer"),
+            ["BtnApply"] = ("Apply", "Aplicar"),
+            ["HeadingStandaloneIni"] = ("Standalone settings (ViceWave.ini)", "Ajustes independientes (ViceWave.ini)"),
+            ["SubStandaloneIni"] = ("Reloads automatically in-game within 2 seconds while running Standalone edition.", "Se recarga automáticamente en el juego en 2 segundos en la edición independiente."),
+            ["LabelPlayerSource"] = ("Player source", "Fuente de música"),
+            ["LabelShowCard"] = ("Show player card", "Tarjeta del reproductor"),
+            ["LabelCardStyle"] = ("Card style", "Estilo de tarjeta"),
+            ["LabelCrossfade"] = ("Local Files crossfade", "Crossfade de archivos locales"),
+
+            ["Player0"] = ("Any Music (Spotify, browser, VLC...)", "Cualquier música (Spotify, navegador, VLC...)"),
+            ["Player1"] = ("Spotify desktop", "Spotify escritorio"),
+            ["Player2"] = ("Spotifast", "Spotifast"),
+            ["Player3"] = ("Local Files", "Archivos locales"),
+            ["Player4"] = ("TIDAL", "TIDAL"),
+
+            ["Card0"] = ("Off", "Oculta"),
+            ["Card1"] = ("When track changes (5 s)", "Al cambiar canción (5 s)"),
+            ["Card2"] = ("Always (full card)", "Siempre (tarjeta completa)"),
+            ["Card3"] = ("Always (pill after 2 s)", "Siempre (píldora a los 2 s)"),
+            ["Style0"] = ("Classic", "Clásico"),
+            ["Style1"] = ("Animated", "Animado"),
+            ["Crossfade0"] = ("0 s (gapless)", "0 s (sin pausas)"),
+
+            ["ChkGameMixer"] = ("Game Mixer", "Mezclador del juego (Game Mixer)"),
+            ["ChkAutoRoute"] = ("Auto-route app audio", "Enrutar audio automáticamente"),
+            ["ChkAccent"] = ("Album art accent", "Color dinámico de carátula"),
+            ["ChkMood"] = ("Dynamic mood playlists", "Playlists dinámicas por ambiente"),
+            ["ChkPauseExit"] = ("Pause on car exit", "Pausar al bajar del coche"),
+            ["ChkLyrics"] = ("Synced lyrics", "Letras sincronizadas"),
+            ["ChkOnlineLyrics"] = ("Find lyrics online (LRCLIB)", "Buscar letras en línea (LRCLIB)"),
+            ["ChkSeekStrip"] = ("Radio wheel seek strip", "Barra de progreso en la rueda"),
+            ["ChkStickShortcuts"] = ("Controller stick shortcuts", "Atajos de mando (stick derecho)"),
+            ["ChkKeyboardShortcuts"] = ("Keyboard shortcuts", "Atajos de teclado"),
+            ["BtnSaveSettings"] = ("Save settings", "Guardar ajustes"),
+            ["MsgSelectBuildFirst"] = ("Select a build folder on the Install tab first.", "Selecciona una carpeta del emulador en la pestaña Instalar."),
+            ["MsgArtworkApplied"] = ("Station artwork updated for next launch.", "Arte de la estación actualizado para el próximo inicio."),
+            ["MsgLogoReady"] = ("Ready to apply {0}.", "Listo para aplicar {0}."),
+            ["MsgLogoDefault"] = ("Default Vice Spotify artwork selected. Click Apply to update.", "Arte predeterminado seleccionado. Pulsa Aplicar para actualizar."),
+            ["MsgSavedIni"] = ("Saved ViceWave.ini. Active Standalone sessions reload within 2 seconds.", "ViceWave.ini guardado. La edición independiente recarga en 2 segundos."),
+
+            ["HeadingTools"] = ("Tools", "Herramientas"),
+            ["ToolLogTitle"] = ("Diagnostic log", "Registro de diagnóstico"),
+            ["ToolLogDesc"] = ("Saves ViceHook.log, vise.log, and build status to your Desktop.", "Guarda ViceHook.log, vise.log y estado del emulador en el Escritorio."),
+            ["BtnExportLog"] = ("Export log", "Exportar registro"),
+            ["ToolIconTitle"] = ("Restore stock radio icon", "Restaurar icono original"),
+            ["ToolIconDesc"] = ("Restores ttdb_ui.ttpf from setup's original backup.", "Restaura ttdb_ui.ttpf desde el respaldo original del instalador."),
+            ["BtnRestoreIcon"] = ("Restore icon", "Restaurar icono"),
+            ["ToolDepsTitle"] = ("YouTube import tools", "Herramientas de importación de YouTube"),
+            ["ToolDepsInstalled"] = ("yt-dlp and FFmpeg are installed.", "yt-dlp y FFmpeg están instalados."),
+            ["ToolDepsMissing"] = ("Missing: {0}. Optional, only needed for YouTube imports.", "Faltan: {0}. Opcionales, solo para descargas de YouTube."),
+            ["BtnInstalled"] = ("Installed", "Instalado"),
+            ["BtnInstallWinget"] = ("Install via WinGet", "Instalar con WinGet"),
+            ["ToolUninstallTitle"] = ("Remove ViceWave from build", "Quitar ViceWave del emulador"),
+            ["ToolUninstallDesc"] = ("Removes the add-on from the selected build and restores the stock icon.", "Elimina el mod del emulador seleccionado y restaura el icono original."),
+            ["BtnUninstall"] = ("Uninstall", "Desinstalar"),
+            ["MsgLogSaved"] = ("Saved {0}", "Guardado en {0}"),
+            ["MsgIconRestored"] = ("Restored original WKTT icon.", "Icono original de WKTT restaurado."),
+            ["MsgNoIconBackup"] = ("No icon backup found in the game folder.", "No se encontró respaldo del icono en la carpeta del juego."),
+            ["MsgUninstallConfirm"] = ("Remove ViceWave from {0} ({1}) and restore the stock radio icon?", "¿Eliminar ViceWave de {0} ({1}) y restaurar el icono original?"),
+            ["MsgUninstallTitle"] = ("Uninstall ViceWave", "Desinstalar ViceWave"),
+            ["MsgRemovedIcon"] = ("ViceWave removed and original WKTT icon restored.", "ViceWave eliminado e icono original restaurado."),
+            ["MsgRemoved"] = ("ViceWave removed from build.", "ViceWave eliminado del emulador."),
+            ["MsgWingetRunning"] = ("Installing missing tools via WinGet...", "Instalando herramientas con WinGet..."),
+            ["MsgWingetDone"] = ("WinGet finished. Restart your runner if PATH updated.", "WinGet terminó. Reinicia el emulador si se actualizó el PATH."),
+            ["MsgCloseGame"] = ("Close the game first ({0} is running).", "Cierra el juego primero ({0} está en ejecución).")
+        };
+
+        public static string T(string key)
+        {
+            if (Map.TryGetValue(key, out var pair))
+                return IsSpanish ? pair.Es : pair.En;
+            return key;
+        }
+
+        public static string F(string key, params object[] args) =>
+            string.Format(CultureInfo.InvariantCulture, T(key), args);
+    }
+}

@@ -14,7 +14,7 @@ inline constexpr uintptr_t textVtable = 0x61a2c90, updateRva = 0x22b8850;
 inline constexpr uintptr_t uiReturn = 0x2a2239a, powerQuery = 0x4c083b0, setterRva = 0xb84d20;
 inline constexpr char brand[] = "Vice Spotify";
 inline constexpr uint32_t radioPage = 0x2c790e9c, stationLabel = 0xf73ec61a;
-inline constexpr uint32_t songLabel = 0x9809dd82, artistLabel = 0x9cd9cb41;
+inline constexpr uint32_t songLabel = 0x9809dd82, artistLabel = 0x9cd9cb41, artistLabelAlt = 0x37ed7580;
 inline constexpr uint32_t rawText = 0x6844ca32, displayText = 0xb5a7cd47;
 inline constexpr uint32_t styleProperty = 0xb90f95b4, poweredOffStyle = 0x44fe7615;
 
@@ -68,6 +68,8 @@ inline char stationName[96] = "Vice Spotify";
 inline char previousStationName[96] = "Vice Spotify";
 inline std::atomic<bool> showTrack{true};
 inline std::atomic<bool> overlayTrack{false};
+inline std::atomic<uint32_t> trackVersion{0}, appliedVersion{0};
+inline std::atomic<DWORD> uiThreadId{0};
 
 inline void copyLabel(char (&out)[96], const char* text) {
     size_t size = 0;
@@ -84,9 +86,14 @@ inline void publishTrack(const char* title, const char* artist) {
     WheelTrack next{};
     copyLabel(next.title, title);
     copyLabel(next.artist, artist);
+    bool changed = false;
     AcquireSRWLockExclusive(&trackLock);
-    wheelTrack = next;
+    if (std::strcmp(wheelTrack.title, next.title) != 0 || std::strcmp(wheelTrack.artist, next.artist) != 0) {
+        wheelTrack = next;
+        changed = true;
+    }
     ReleaseSRWLockExclusive(&trackLock);
+    if (changed) trackVersion.fetch_add(1, std::memory_order_release);
 }
 
 inline void publishStationName(const char* name) {
@@ -100,11 +107,12 @@ inline void publishStationName(const char* name) {
     ReleaseSRWLockExclusive(&trackLock);
 }
 
-inline std::atomic<uintptr_t> songWidget{0}, artistWidget{0};
+inline std::atomic<uintptr_t> songWidget{0}, artistWidget{0}, artistAltWidget{0};
 inline void observe(bool active) {
     if (enabled.exchange(active) && !active) {
         songWidget = 0;
         artistWidget = 0;
+        artistAltWidget = 0;
         channel = Channel::Unknown;
         power = Power::Unknown;
         volume = 100;
@@ -163,13 +171,21 @@ inline void action(const char* text) {
     }
 }
 
-inline void setLabel(uintptr_t widget, const char* label) {
-    settingText = true;
-    setRaw(widget, label);
-    settingText = false;
+inline void setLabelSafe(uintptr_t widget, const char* label) {
+    __try {
+        settingText = true;
+        setRaw(widget, label);
+        settingText = false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        settingText = false;
+    }
 }
 
-// Our track on one of the two song lines (or nothing, with the seek strip showing it). A real station's line holds
+inline void setLabel(uintptr_t widget, const char* label) {
+    setLabelSafe(widget, label);
+}
+
+// Our track on one of the song/artist lines (or nothing, with the seek strip showing it). A real station's line holds
 // a text ID at +0x198 and no string, so it reads as "" while the game draws a song name: setting our text clears it.
 inline void showOurTrack(uintptr_t widget, uint32_t name) {
     if (!setRaw || !widget || channel != Channel::Wktt || power == Power::Off) return;
@@ -191,6 +207,20 @@ inline void refreshLine(std::atomic<uintptr_t>& kept, uint32_t expect) {
     if (widget && radioText(widget, name) && name == expect) showOurTrack(widget, name);
 }
 
+// Refreshes the game's original Scaleform radio-wheel song & artist widgets in place while the wheel stays open
+// (handles manual B/X track skips and automatic track advances without closing and reopening the wheel).
+inline void refreshLiveTrack(bool force = false) {
+    if (!enabled.load(std::memory_order_relaxed) || !setRaw || channel != Channel::Wktt || power == Power::Off) return;
+    const DWORD tid = uiThreadId.load(std::memory_order_relaxed);
+    if (!tid || tid != GetCurrentThreadId()) return;
+    const uint32_t ver = trackVersion.load(std::memory_order_acquire);
+    if (!force && ver == appliedVersion.load(std::memory_order_relaxed)) return;
+    refreshLine(songWidget, songLabel);
+    refreshLine(artistWidget, artistLabel);
+    refreshLine(artistAltWidget, artistLabelAlt);
+    appliedVersion.store(ver, std::memory_order_relaxed);
+}
+
 inline void textUpdate(uintptr_t widget, const uint32_t* property) {
     if (settingText) { original(widget, property); return; }
     uint32_t name = 0;
@@ -200,9 +230,11 @@ inline void textUpdate(uintptr_t widget, const uint32_t* property) {
     // The song and artist lines also change from other places in the game: with Game Mixer on, Vice Spotify
     // carries a real show, and its track names arrive from the station's own update, not the wheel's. Those
     // count too, for these two lines only.
-    const bool songLine = radio && (name == songLabel || name == artistLabel);
+    const bool songLine = radio && (name == songLabel || name == artistLabel || name == artistLabelAlt);
+    if (radio) uiThreadId.store(GetCurrentThreadId(), std::memory_order_relaxed);
     if (radio && name == songLabel) songWidget = widget;
     if (radio && name == artistLabel) artistWidget = widget;
+    if (radio && name == artistLabelAlt) artistAltWidget = widget;
     const bool record = radio && channel == Channel::Wktt;
     const bool relevant = radio && (fromWheel || songLine);
     if (songLine && !fromWheel) otherCaller = caller - image;
@@ -227,14 +259,18 @@ inline void textUpdate(uintptr_t widget, const uint32_t* property) {
         uint32_t style = 0;
         if (wktt::read(widget + 0x12c, style)) {
             const Power was = power.exchange(style == poweredOffStyle ? Power::Off : Power::On);
-            if (was == Power::Off && power == Power::On) { refreshLine(songWidget, songLabel); refreshLine(artistWidget, artistLabel); }
+            if (was == Power::Off && power == Power::On) {
+                refreshLine(songWidget, songLabel);
+                refreshLine(artistWidget, artistLabel);
+                refreshLine(artistAltWidget, artistLabelAlt);
+            }
         }
         return;
     }
     // The song and artist lines: with Game Mixer on, Vice Spotify carries a real show, and the game fills these
     // with the show's own track names through properties other than the text ones. Ours go back in after any of
     // them.
-    if ((name == songLabel || name == artistLabel) && key != rawText && key != displayText) {
+    if (songLine && key != rawText && key != displayText) {
         if (!setRaw || channel != Channel::Wktt || power == Power::Off) return;
         char shown[96]{};
         textAt(widget, shown);
@@ -271,8 +307,10 @@ inline void textUpdate(uintptr_t widget, const uint32_t* property) {
             // counted as selected: put our track on them now, before the game's names get drawn.
             refreshLine(songWidget, songLabel);
             refreshLine(artistWidget, artistLabel);
+            refreshLine(artistAltWidget, artistLabelAlt);
+            appliedVersion.store(trackVersion.load(std::memory_order_relaxed), std::memory_order_relaxed);
         }
-    } else if (name == songLabel || name == artistLabel) {
+    } else if (songLine) {
         if (!setRaw || channel != Channel::Wktt || power == Power::Off)
             return;
         if (!TryAcquireSRWLockShared(&trackLock)) return;
@@ -289,7 +327,20 @@ inline void textUpdate(uintptr_t widget, const uint32_t* property) {
         const Power was = power.load();
         action(before);
         action(after);
-        if (was == Power::Off && power == Power::On) { refreshLine(songWidget, songLabel); refreshLine(artistWidget, artistLabel); }
+        if (was == Power::Off && power == Power::On) {
+            refreshLine(songWidget, songLabel);
+            refreshLine(artistWidget, artistLabel);
+            refreshLine(artistAltWidget, artistLabelAlt);
+        }
+        if (channel == Channel::Wktt && power != Power::Off) {
+            const uint32_t ver = trackVersion.load(std::memory_order_acquire);
+            if (ver != appliedVersion.load(std::memory_order_relaxed)) {
+                refreshLine(songWidget, songLabel);
+                refreshLine(artistWidget, artistLabel);
+                refreshLine(artistAltWidget, artistLabelAlt);
+                appliedVersion.store(ver, std::memory_order_relaxed);
+            }
+        }
     }
 }
 
