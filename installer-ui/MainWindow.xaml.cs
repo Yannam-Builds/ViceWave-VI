@@ -22,6 +22,7 @@ namespace ViceWaveStudio
 
         private List<RunnerCandidate> _candidates = new List<RunnerCandidate>();
         private RunnerCandidate _selected;
+        private UpdateInfo _availableUpdate;
         private string _customLogoPath;
         private bool _loading = true;
 
@@ -71,6 +72,7 @@ namespace ViceWaveStudio
             _loading = false;
             RefreshDetection();
             RefreshToolStatus();
+            _ = CheckForUpdatesAsync(silent: true);
         }
 
         private ViceWaveEdition SelectedEdition =>
@@ -112,6 +114,12 @@ namespace ViceWaveStudio
             BtnBrowseMusic.Content = Strings.T("BtnBrowse");
             BtnScan.Content = Strings.T("BtnScan");
             BtnInstallKerosene.Content = Strings.T("BtnInstallKerosene");
+            BtnInstall.Content = Strings.T("BtnInstall");
+            BtnUpdateMain.Content = Strings.T("BtnUpdate");
+            BtnUninstallMain.Content = Strings.T("BtnUninstallShort");
+            BtnDownloadUpdate.Content = Strings.T("BtnDownloadUpdate");
+            if (_availableUpdate != null)
+                TxtUpdateBanner.Text = Strings.F("BannerUpdateText", _availableUpdate.TagName);
 
             HeadingStudio.Text = Strings.T("HeadingStudio");
             LabelStationName.Text = Strings.T("LabelStationName");
@@ -143,6 +151,11 @@ namespace ViceWaveStudio
             BtnSaveSettings.Content = Strings.T("BtnSaveSettings");
 
             HeadingTools.Text = Strings.T("HeadingTools");
+            ToolUpdateTitle.Text = Strings.T("ToolUpdateTitle");
+            ToolUpdateDesc.Text = _availableUpdate != null
+                ? Strings.F("ToolUpdateFound", _availableUpdate.TagName)
+                : Strings.F("ToolUpdateCurrent", UpdateService.CurrentVersion);
+            BtnCheckUpdates.Content = _availableUpdate != null ? Strings.T("BtnDownloadUpdate") : Strings.T("BtnCheckUpdates");
             ToolLogTitle.Text = Strings.T("ToolLogTitle");
             ToolLogDesc.Text = Strings.T("ToolLogDesc");
             BtnExportLog.Content = Strings.T("BtnExportLog");
@@ -230,6 +243,37 @@ namespace ViceWaveStudio
             UpdateDetectionCard();
         }
 
+        private void UpdateActionButtons()
+        {
+            bool hasTarget = _selected != null;
+            bool hasAnyInstall = hasTarget && (_selected.HasViceWaveKerosene || _selected.HasViceWaveStandalone);
+            bool hasSelectedEdition = hasTarget && (SelectedEdition == ViceWaveEdition.Kerosene
+                ? _selected.HasViceWaveKerosene
+                : _selected.HasViceWaveStandalone);
+
+            BtnUninstallMain.IsEnabled = hasAnyInstall;
+            BtnUpdateMain.IsEnabled = hasAnyInstall;
+            BtnInstall.IsEnabled = hasTarget;
+
+            // Highlight the primary action for the current state: Update when already installed, Install when fresh.
+            var primary = (Style)FindResource("PrimaryButton");
+            var secondary = (Style)FindResource("SecondaryButton");
+            if (hasSelectedEdition)
+            {
+                BtnUpdateMain.Style = primary;
+                BtnInstall.Style = secondary;
+                BtnInstall.Height = 38;
+                BtnUpdateMain.Height = 38;
+            }
+            else
+            {
+                BtnInstall.Style = primary;
+                BtnUpdateMain.Style = secondary;
+                BtnInstall.Height = 38;
+                BtnUpdateMain.Height = 38;
+            }
+        }
+
         private void UpdateDetectionCard()
         {
             string rawBuild = TxtBuildFolder.Text.Trim();
@@ -237,7 +281,7 @@ namespace ViceWaveStudio
             {
                 DetectionCard.Visibility = Visibility.Collapsed;
                 RailDetectedBox.Visibility = Visibility.Collapsed;
-                BtnInstall.Content = Strings.T("BtnInstall");
+                UpdateActionButtons();
                 return;
             }
 
@@ -261,14 +305,12 @@ namespace ViceWaveStudio
                 RailDetectedBox.Visibility = Visibility.Visible;
                 RailBuildName.Text = _selected.BuildName;
                 RailTargetShort.Text = Path.GetFileName(Path.GetDirectoryName(_selected.TargetDir)) + "\\" + Path.GetFileName(_selected.TargetDir);
-
-                bool updating = SelectedEdition == ViceWaveEdition.Kerosene ? _selected.HasViceWaveKerosene : _selected.HasViceWaveStandalone;
-                BtnInstall.Content = Strings.T(updating ? "BtnUpdate" : "BtnInstall");
+                UpdateActionButtons();
             }
             else
             {
                 RailDetectedBox.Visibility = Visibility.Collapsed;
-                BtnInstall.Content = Strings.T("BtnInstall");
+                UpdateActionButtons();
                 string norm = RunnerDiscovery.NormalizeBuildRoot(rawBuild);
                 if (string.IsNullOrEmpty(norm) || !Directory.Exists(norm))
                 {
@@ -432,6 +474,16 @@ namespace ViceWaveStudio
 
         private async void Install_Click(object sender, RoutedEventArgs e)
         {
+            await RunInstallOrUpdateAsync(isUpdate: false);
+        }
+
+        private async void Update_Click(object sender, RoutedEventArgs e)
+        {
+            await RunInstallOrUpdateAsync(isUpdate: true);
+        }
+
+        private async Task RunInstallOrUpdateAsync(bool isUpdate)
+        {
             string game = RunnerDiscovery.ValidateGameFolder(TxtGameFolder.Text);
             if (game == null) { SetStatus(Strings.T("ErrPickGame"), true); return; }
             if (_selected == null) { SetStatus(Strings.T("ErrPickBuild"), true); return; }
@@ -443,6 +495,8 @@ namespace ViceWaveStudio
             string customLogo = _customLogoPath;
 
             BtnInstall.IsEnabled = false;
+            BtnUpdateMain.IsEnabled = false;
+            BtnUninstallMain.IsEnabled = false;
             try
             {
                 string backup = await Task.Run(() =>
@@ -459,7 +513,10 @@ namespace ViceWaveStudio
                 });
 
                 RefreshDetection();
-                string edText = Strings.T(edition == ViceWaveEdition.Kerosene ? "MsgInstalledKero" : "MsgInstalledStand");
+                string key = isUpdate
+                    ? (edition == ViceWaveEdition.Kerosene ? "MsgUpdatedKero" : "MsgUpdatedStand")
+                    : (edition == ViceWaveEdition.Kerosene ? "MsgInstalledKero" : "MsgInstalledStand");
+                string edText = Strings.T(key);
                 if (!string.IsNullOrEmpty(backup)) edText += Strings.T("MsgBackedUp");
                 SetStatus(edText, false, true);
             }
@@ -469,7 +526,117 @@ namespace ViceWaveStudio
             }
             finally
             {
-                BtnInstall.IsEnabled = true;
+                UpdateActionButtons();
+            }
+        }
+
+        private void UninstallMain_Click(object sender, RoutedEventArgs e)
+        {
+            if (_selected == null) { SetStatus(Strings.T("ErrPickBuild"), true); return; }
+            var confirm = MessageBox.Show(Strings.F("MsgUninstallConfirm", _selected.BuildName, _selected.TargetDir), Strings.T("MsgUninstallTitle"), MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (confirm != MessageBoxResult.Yes) return;
+            try
+            {
+                bool restored = ViceWaveInstaller.UninstallFromBuild(RunnerDiscovery.ValidateGameFolder(TxtGameFolder.Text), _selected.TargetDir);
+                RefreshDetection();
+                SetStatus(Strings.T(restored ? "MsgRemovedIcon" : "MsgRemoved"), false, true);
+            }
+            catch (Exception ex)
+            {
+                SetStatus(ex.Message, true);
+            }
+        }
+
+        private async Task CheckForUpdatesAsync(bool silent)
+        {
+            try
+            {
+                if (!silent) BtnCheckUpdates.IsEnabled = false;
+                var info = await UpdateService.CheckLatestAsync();
+                _availableUpdate = info;
+                if (info != null)
+                {
+                    TxtUpdateBanner.Text = Strings.F("BannerUpdateText", info.TagName);
+                    UpdateBanner.Visibility = Visibility.Visible;
+                    ToolUpdateDesc.Text = Strings.F("ToolUpdateFound", info.TagName);
+                    BtnCheckUpdates.Content = Strings.T("BtnDownloadUpdate");
+                    if (!silent)
+                    {
+                        ToolsStatusText.Text = Strings.F("ToolUpdateFound", info.TagName);
+                        ToolsStatusText.Foreground = (Brush)FindResource("AccentAmber");
+                    }
+                }
+                else
+                {
+                    UpdateBanner.Visibility = Visibility.Collapsed;
+                    ToolUpdateDesc.Text = Strings.F("ToolUpdateUpToDate", UpdateService.CurrentVersion);
+                    BtnCheckUpdates.Content = Strings.T("BtnCheckUpdates");
+                    if (!silent)
+                    {
+                        ToolsStatusText.Text = Strings.F("ToolUpdateUpToDate", UpdateService.CurrentVersion);
+                        ToolsStatusText.Foreground = (Brush)FindResource("SuccessBrush");
+                    }
+                }
+            }
+            catch
+            {
+                if (!silent)
+                {
+                    ToolsStatusText.Text = Strings.T("ToolUpdateFailed");
+                    ToolsStatusText.Foreground = (Brush)FindResource("ErrorBrush");
+                }
+            }
+            finally
+            {
+                if (!silent) BtnCheckUpdates.IsEnabled = true;
+            }
+        }
+
+        private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
+        {
+            if (_availableUpdate != null)
+            {
+                await RunSelfUpdateAsync();
+                return;
+            }
+            await CheckForUpdatesAsync(silent: false);
+        }
+
+        private async void DownloadUpdate_Click(object sender, RoutedEventArgs e)
+        {
+            await RunSelfUpdateAsync();
+        }
+
+        private async Task RunSelfUpdateAsync()
+        {
+            if (_availableUpdate == null) return;
+            BtnDownloadUpdate.IsEnabled = false;
+            BtnCheckUpdates.IsEnabled = false;
+            try
+            {
+                await UpdateService.DownloadAndLaunchMsiAsync(_availableUpdate, msg =>
+                    Dispatcher.Invoke(() =>
+                    {
+                        SetStatus(msg, false);
+                        ToolsStatusText.Text = msg;
+                        ToolsStatusText.Foreground = (Brush)FindResource("TextSecondary");
+                    }));
+                Application.Current.Shutdown();
+            }
+            catch (Exception ex)
+            {
+                SetStatus(ex.Message, true);
+                ToolsStatusText.Text = ex.Message;
+                ToolsStatusText.Foreground = (Brush)FindResource("ErrorBrush");
+                if (!string.IsNullOrEmpty(_availableUpdate?.ReleaseUrl))
+                {
+                    try { Process.Start(new ProcessStartInfo(_availableUpdate.ReleaseUrl) { UseShellExecute = true }); } catch { }
+                }
+            }
+            finally
+            {
+                BtnDownloadUpdate.IsEnabled = true;
+                BtnCheckUpdates.IsEnabled = true;
             }
         }
 

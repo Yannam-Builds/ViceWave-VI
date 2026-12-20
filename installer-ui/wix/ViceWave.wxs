@@ -3,7 +3,7 @@
 
   <Package Name="ViceWave"
            Manufacturer="ViceWave"
-           Version="1.7.0"
+           Version="1.7.1"
            UpgradeCode="9F3E7B42-8C4A-4A5D-9E61-4F7D2A8B1700"
            Scope="perUser"
            Compressed="yes">

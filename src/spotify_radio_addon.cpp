@@ -28,6 +28,7 @@
 #include "native_listening.h"
 #include "spatial.h"
 #include "vicefx.h"
+#include "update_check.h"
 #include <algorithm>
 #include <map>
 #include <memory>
@@ -986,6 +987,13 @@ void drawLyrics() {
 
 void KEROSENE_CALL onTick(void*, double dt) {
     g_clock += dt;
+    {
+        char upMsg[160];
+        if (update_check::consumeToast(upMsg, sizeof upMsg)) {
+            logInfo(upMsg);
+            toast(upMsg);
+        }
+    }
     if (online_import::poll()) {
         char line[260];
         snprintf(line, sizeof line, "vicewave: import: %s", online_import::status());
@@ -2550,7 +2558,12 @@ vicefx::EditorState standaloneEditorState() {
     s.pulseDir = g_editor.pulseDir;
     s.pulseSeq = g_editor.pulseSeq;
     s.tabs = {L"Player", L"Card", L"Lyrics", L"Library"};
-    s.subtitle = g_clock < g_editor.savedUntil ? L"Saved" : L"Live Editor";
+    if (g_clock < g_editor.savedUntil) {
+        s.subtitle = L"Saved";
+    } else {
+        const std::string tag = update_check::availableTag();
+        s.subtitle = tag.empty() ? L"Live Editor" : (L"Update " + wide(tag.c_str()) + L" available");
+    }
     s.hint = g_editor.usingPad
         ? L"D-Pad Nav  \u00b7  Up=Tabs  \u00b7  A Toggle  \u00b7  B Close"
         : L"Ctrl+F7 Close  \u00b7  Q/E Tab  \u00b7  Arrows Adjust";
@@ -2688,8 +2701,9 @@ void standaloneMain() {
         if (g_enabled && g_wanted && !localSource()) media::pauseIfPlayingSync();
     });
     spatial::start();
+    update_check::start();
     loadStandaloneConfig(true);
-    logInfo("vicewave: standalone 1.7.0 ready (Ctrl+F7 or RB+Down live editor)");
+    logInfo("vicewave: standalone 1.7.1 ready (Ctrl+F7 or RB+Down live editor)");
     toast("ViceWave Standalone ready (Ctrl+F7 / RB+Down)");
 
     LARGE_INTEGER freq{}, last{};
@@ -2742,7 +2756,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "local.pranav.spotify-radio");
     snprintf(out->name, sizeof out->name, "ViceWave");
-    snprintf(out->version, sizeof out->version, "1.7.0");
+    snprintf(out->version, sizeof out->version, "1.7.1");
     return KEROSENE_OK;
 }
 
@@ -2774,6 +2788,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
         if (g_enabled && g_wanted && !localSource()) media::pauseIfPlayingSync();
     });
     spatial::start();
+    update_check::start();
     api->register_tick(c, onTick, nullptr);
     api->subscribe(c, KEROSENE_EVENT_EFFECTS_OFF, onEffectsOff, nullptr);
 

@@ -114,6 +114,17 @@ namespace ViceWaveStudio.Core
             return null;
         }
 
+        private static bool HasExe(string dir, string pattern)
+        {
+            try
+            {
+                if (!Directory.Exists(dir)) return false;
+                var rx = new Regex(pattern, RegexOptions.IgnoreCase);
+                return Directory.GetFiles(dir, "*.exe").Any(f => rx.IsMatch(Path.GetFileName(f)));
+            }
+            catch { return false; }
+        }
+
         public static string DetectBuildName(string targetDir)
         {
             string target = Path.GetFullPath(targetDir);
@@ -125,17 +136,6 @@ namespace ViceWaveStudio.Core
             if (!string.IsNullOrEmpty(p1)) roots.Add(p1);
             string p2 = !string.IsNullOrEmpty(p1) ? Path.GetDirectoryName(p1) : null;
             if (!string.IsNullOrEmpty(p2)) roots.Add(p2);
-
-            bool HasExe(string dir, string pattern)
-            {
-                try
-                {
-                    if (!Directory.Exists(dir)) return false;
-                    var rx = new Regex(pattern, RegexOptions.IgnoreCase);
-                    return Directory.GetFiles(dir, "*.exe").Any(f => rx.IsMatch(Path.GetFileName(f)));
-                }
-                catch { return false; }
-            }
 
             string label = "Runner";
             foreach (string root in roots)
@@ -163,8 +163,8 @@ namespace ViceWaveStudio.Core
 
                 if (HasExe(root, @"^foxhound.*\.exe$")) { label = "Foxhound"; break; }
                 if (HasExe(root, @"^ocean[ _-]?drive.*\.exe$")) { label = "Ocean Drive"; break; }
-                if (HasExe(root, @"^darner.*\.exe$")) { label = "Darner"; break; }
-                if (HasExe(root, @"^victory.*\.exe$")) { label = "VIctory"; break; }
+                if (HasExe(root, @"^darner.*\.exe$") || string.Equals(Path.GetFileName(root), "darner", StringComparison.OrdinalIgnoreCase)) { label = "Darner"; break; }
+                if (HasExe(root, @"^victory.*\.exe$") || string.Equals(Path.GetFileName(root), "victory", StringComparison.OrdinalIgnoreCase)) { label = "VIctory"; break; }
             }
 
             return isVise ? label + " (VISE)" : label;
@@ -222,9 +222,14 @@ namespace ViceWaveStudio.Core
             string leaf = Path.GetFileName(build.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))?.ToLowerInvariant() ?? "";
             bool direct = leaf == "mods" || leaf == "plugins";
 
-            var rawLocations = direct
-                ? new[] { build }
-                : new[]
+            var rawLocations = new List<string>();
+            if (direct)
+            {
+                rawLocations.Add(build);
+            }
+            else
+            {
+                rawLocations.AddRange(new[]
                 {
                     Path.Combine(build, "mods"),
                     Path.Combine(build, "plugins"),
@@ -234,7 +239,17 @@ namespace ViceWaveStudio.Core
                     Path.Combine(build, "engine", "plugins"),
                     Path.Combine(build, "vise-kelvaroq", "plugins"),
                     Path.Combine(build, "vise-kelvaroq", "mods")
-                };
+                });
+                // Darner and VIctory often live inside the game folder while loading mods from %LOCALAPPDATA%\darner\mods or victory\mods.
+                string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (!string.IsNullOrEmpty(localApp))
+                {
+                    if (HasExe(build, @"^darner.*\.exe$"))
+                        rawLocations.Add(Path.Combine(localApp, "darner", "mods"));
+                    if (HasExe(build, @"^victory.*\.exe$"))
+                        rawLocations.Add(Path.Combine(localApp, "victory", "mods"));
+                }
+            }
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string raw in rawLocations)

@@ -211,8 +211,8 @@ export function detectBuildName(mods) {
         }
         if (hasExe(root, /^foxhound.*\.exe$/)) { label = 'Foxhound'; break; }
         if (hasExe(root, /^ocean[ _-]?drive.*\.exe$/)) { label = 'Ocean Drive'; break; }
-        if (hasExe(root, /^darner.*\.exe$/)) { label = 'Darner'; break; }
-        if (hasExe(root, /^victory.*\.exe$/)) { label = 'VIctory'; break; }
+        if (hasExe(root, /^darner.*\.exe$/) || path.basename(root).toLowerCase() === 'darner') { label = 'Darner'; break; }
+        if (hasExe(root, /^victory.*\.exe$/) || path.basename(root).toLowerCase() === 'victory') { label = 'VIctory'; break; }
     }
     return isVise ? label + ' (VISE)' : label;
 }
@@ -232,6 +232,12 @@ export function discover(gameInput, buildInput) {
         path.join(build, 'vise-kelvaroq', 'plugins'),
         path.join(build, 'vise-kelvaroq', 'mods'),
     ];
+    // Darner and VIctory often live inside the game folder while loading mods from %LOCALAPPDATA%\darner\mods or victory\mods.
+    if (!direct && process.env.LOCALAPPDATA) {
+        const hasExe = re => { try { return fs.readdirSync(build).some(n => re.test(n.toLowerCase())); } catch { return false; } };
+        if (hasExe(/^darner.*\.exe$/)) rawLocations.push(path.join(process.env.LOCALAPPDATA, 'darner', 'mods'));
+        if (hasExe(/^victory.*\.exe$/)) rawLocations.push(path.join(process.env.LOCALAPPDATA, 'victory', 'mods'));
+    }
     const seen = new Set();
     const locations = rawLocations.filter(dir => {
         const key = path.resolve(dir).toLowerCase();
