@@ -1,0 +1,438 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace ViceWaveStudio.Core
+{
+    public static class RadioIconPatcher
+    {
+        private const ulong StationHash = 0x1F5A153C36033D58UL;
+        private const ulong OffsetMask = 0x3FFFFFFUL;
+        private const int TextureBytes = 32768; // 256x256 BC1
+
+        public static string ArchivePath(string gameFolder) =>
+            Path.Combine(gameFolder, "data", "ttdb", "ui", "ttdb_ui.ttpf");
+
+        public static string OriginalBackupPath(string gameFolder) =>
+            ArchivePath(gameFolder) + ".spotify-radio-v08-vicewave.previous";
+
+        private static long Physical(ulong descriptor) => (long)(descriptor & OffsetMask) * 256L;
+        private static long Virtual(ulong descriptor) => (long)((descriptor >> 30) & 0x3FFFFFUL) * 4096L;
+
+        private sealed class LogoSlot
+        {
+            public byte[] Table;
+            public int Index;
+            public long Start;
+            public long End;
+            public long Size;
+            public byte[] Texture;
+        }
+
+        private static byte[] ReadExact(FileStream fs, long position, int count)
+        {
+            fs.Seek(position, SeekOrigin.Begin);
+            byte[] buf = new byte[count];
+            int total = 0;
+            while (total < count)
+            {
+                int n = fs.Read(buf, total, count - total);
+                if (n <= 0) throw new IOException("Unexpected end of the radio texture archive.");
+                total += n;
+            }
+            return buf;
+        }
+
+        private static byte[] ZlibInflate(byte[] zlibBytes)
+        {
+            if (zlibBytes.Length < 6) throw new InvalidDataException("Compressed texture chunk is too small.");
+            // Skip 2-byte RFC 1950 zlib header, ignore trailing 4-byte Adler-32.
+            using (var input = new MemoryStream(zlibBytes, 2, zlibBytes.Length - 2))
+            using (var deflate = new DeflateStream(input, CompressionMode.Decompress))
+            using (var output = new MemoryStream(TextureBytes))
+            {
+                byte[] buf = new byte[8192];
+                int read;
+                while ((read = deflate.Read(buf, 0, buf.Length)) > 0)
+                {
+                    output.Write(buf, 0, read);
+                    if (output.Length > TextureBytes) throw new InvalidDataException("Inflated texture exceeded 32768 bytes.");
+                }
+                return output.ToArray();
+            }
+        }
+
+        private static byte[] ZlibDeflate(byte[] raw)
+        {
+            // Adler-32 checksum per RFC 1950
+            uint a = 1, b = 0;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                a = (a + raw[i]) % 65521u;
+                b = (b + a) % 65521u;
+            }
+            uint adler = (b << 16) | a;
+
+            using (var ms = new MemoryStream())
+            {
+                // RFC 1950 zlib header: CMF=0x78 (deflate, 32K window), FLG=0xDA (best compression, FCHECK valid: 0x78DA % 31 == 0)
+                ms.WriteByte(0x78);
+                ms.WriteByte(0xDA);
+                using (var deflate = new DeflateStream(ms, CompressionLevel.Optimal, true))
+                {
+                    deflate.Write(raw, 0, raw.Length);
+                }
+                ms.WriteByte((byte)(adler >> 24));
+                ms.WriteByte((byte)(adler >> 16));
+                ms.WriteByte((byte)(adler >> 8));
+                ms.WriteByte((byte)adler);
+                return ms.ToArray();
+            }
+        }
+
+        private static LogoSlot FindLogo(FileStream fs)
+        {
+            byte[] header = ReadExact(fs, 0, 24);
+            string magic = Encoding.ASCII.GetString(header, 0, 4);
+            uint count = BitConverter.ToUInt32(header, 4) - 1;
+            if (magic != "RDS5" || count < 2 || count > 100000)
+                throw new InvalidDataException("Unsupported radio texture archive.");
+
+            byte[] table = ReadExact(fs, 24, (int)(count * 8));
+            ulong Entry(int idx) => BitConverter.ToUInt64(table, idx * 8);
+
+            long metadata = ((24L + table.Length + 255L) / 256L) * 256L;
+            byte[] dictionary = ReadExact(fs, metadata, 16);
+            string dictMagic = Encoding.ASCII.GetString(dictionary, 0, 4);
+            uint textures = BitConverter.ToUInt32(dictionary, 8);
+            if (dictMagic != "ETPF" || textures < 1 || textures > 100000)
+                throw new InvalidDataException("Unsupported radio texture dictionary.");
+
+            byte[] records = ReadExact(fs, metadata + 16, (int)(textures * 24));
+            long offset = -1;
+            for (int i = 0; i < textures; i++)
+            {
+                ulong hash = BitConverter.ToUInt64(records, (int)(textures * 16) + i * 8);
+                if (hash != StationHash) continue;
+                uint f0 = BitConverter.ToUInt32(records, i * 16);
+                uint f1 = BitConverter.ToUInt32(records, i * 16 + 4);
+                if (f0 != 0x103FC0FFu || f1 != 0x01200238u)
+                    throw new InvalidDataException("WKTT does not have the expected 256x256 BC1 layout.");
+                offset = (long)(BitConverter.ToUInt32(records, i * 16 + 8) & 0x1FFFFFu) * 4096L;
+                break;
+            }
+
+            long size = fs.Length;
+            if (Physical(Entry((int)count - 1)) != size)
+                throw new InvalidDataException("Unexpected archive length.");
+
+            for (int i = 0; i < count - 1; i++)
+            {
+                ulong current = Entry(i);
+                ulong next = Entry(i + 1);
+                if (Virtual(current) != offset || Virtual(next) != offset + TextureBytes) continue;
+
+                long start = Physical(current);
+                long end = Physical(next);
+                long length = end - start - (long)(current >> 52);
+                int codec = (int)((current >> 26) & 15UL);
+                if (codec != 8 || start < metadata + 16 + records.Length || end > size || length <= 0 || length > 65536)
+                    break;
+
+                byte[] inflated = ZlibInflate(ReadExact(fs, start, (int)length));
+                if (inflated.Length == TextureBytes)
+                {
+                    return new LogoSlot
+                    {
+                        Table = table,
+                        Index = i,
+                        Start = start,
+                        End = end,
+                        Size = size,
+                        Texture = inflated
+                    };
+                }
+                break;
+            }
+            throw new InvalidDataException("This game archive has no supported WKTT logo slot.");
+        }
+
+        public static byte[] ReadRadioIcon(string archiveFile)
+        {
+            using (var fs = new FileStream(archiveFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                return FindLogo(fs).Texture;
+        }
+
+        public static bool RadioIconMatches(string archiveFile, byte[] expectedBc1)
+        {
+            if (!File.Exists(archiveFile) || expectedBc1 == null || expectedBc1.Length != TextureBytes) return false;
+            try
+            {
+                byte[] current = ReadRadioIcon(archiveFile);
+                return current.SequenceEqual(expectedBc1);
+            }
+            catch { return false; }
+        }
+
+        private static void CopyRange(FileStream source, FileStream dest, long begin, long end)
+        {
+            source.Seek(begin, SeekOrigin.Begin);
+            byte[] buffer = new byte[4 * 1024 * 1024];
+            long remaining = end - begin;
+            while (remaining > 0)
+            {
+                int toRead = (int)Math.Min(buffer.Length, remaining);
+                int read = source.Read(buffer, 0, toRead);
+                if (read <= 0) throw new IOException("The radio texture archive changed during installation.");
+                dest.Write(buffer, 0, read);
+                remaining -= read;
+            }
+        }
+
+        public static string InstallRadioIcon(string gameFolder, byte[] replacementBc1)
+        {
+            string archive = ArchivePath(gameFolder);
+            string origBackup = OriginalBackupPath(gameFolder);
+            string backup = File.Exists(origBackup)
+                ? archive + ".vicewave-icon-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".previous"
+                : origBackup;
+            return ReplaceRadioIcon(archive, backup, replacementBc1);
+        }
+
+        public static bool RestoreRadioIcon(string gameFolder)
+        {
+            string archive = ArchivePath(gameFolder);
+            string backup = OriginalBackupPath(gameFolder);
+            if (!File.Exists(archive) || !File.Exists(backup)) return false;
+
+            string temp = archive + ".vicewave-uninstalling";
+            if (File.Exists(temp)) File.Delete(temp);
+            File.Move(archive, temp);
+            try
+            {
+                File.Move(backup, archive);
+            }
+            catch
+            {
+                if (!File.Exists(archive) && File.Exists(temp)) File.Move(temp, archive);
+                throw;
+            }
+            if (File.Exists(temp)) File.Delete(temp);
+            return true;
+        }
+
+        private static string ReplaceRadioIcon(string archive, string backup, byte[] replacement)
+        {
+            if (!File.Exists(archive)) throw new FileNotFoundException("Missing radio texture archive: " + archive);
+            if (replacement == null || replacement.Length != TextureBytes)
+                throw new ArgumentException("The icon must be a 256x256 BC1 texture.");
+
+            string staging = archive + ".spotify-radio.installing";
+            if (File.Exists(staging)) File.Delete(staging);
+
+            bool staged = false;
+            try
+            {
+                using (var source = new FileStream(archive, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    LogoSlot slot = FindLogo(source);
+                    if (slot.Texture.SequenceEqual(replacement)) return null;
+
+                    byte[] compressed = ZlibDeflate(replacement);
+                    int packedLen = ((compressed.Length + 255) / 256) * 256;
+                    byte[] packed = new byte[packedLen];
+                    Buffer.BlockCopy(compressed, 0, packed, 0, compressed.Length);
+
+                    long delta = packedLen - (slot.End - slot.Start);
+                    ulong desc = BitConverter.ToUInt64(slot.Table, slot.Index * 8);
+                    ulong newDesc = ((ulong)(packedLen - compressed.Length) << 52) | (desc & ((1UL << 52) - 1UL));
+                    Buffer.BlockCopy(BitConverter.GetBytes(newDesc), 0, slot.Table, slot.Index * 8, 8);
+
+                    int entries = slot.Table.Length / 8;
+                    for (int j = slot.Index + 1; j < entries; j++)
+                    {
+                        ulong val = BitConverter.ToUInt64(slot.Table, j * 8);
+                        long newPhys = Physical(val) + delta;
+                        ulong updated = (val & ~OffsetMask) | (ulong)(newPhys / 256L);
+                        Buffer.BlockCopy(BitConverter.GetBytes(updated), 0, slot.Table, j * 8, 8);
+                    }
+
+                    using (var dest = new FileStream(staging, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        staged = true;
+                        CopyRange(source, dest, 0, slot.Start);
+                        dest.Seek(24, SeekOrigin.Begin);
+                        dest.Write(slot.Table, 0, slot.Table.Length);
+                        dest.Seek(slot.Start, SeekOrigin.Begin);
+                        dest.Write(packed, 0, packed.Length);
+                        CopyRange(source, dest, slot.End, slot.Size);
+                        dest.Flush(true);
+                    }
+                }
+
+                if (!RadioIconMatches(staging, replacement))
+                    throw new InvalidDataException("The staged radio icon failed readback verification.");
+
+                File.Move(archive, backup);
+                try
+                {
+                    File.Move(staging, archive);
+                }
+                catch
+                {
+                    if (!File.Exists(archive) && File.Exists(backup)) File.Move(backup, archive);
+                    throw;
+                }
+                return backup;
+            }
+            finally
+            {
+                if (staged && File.Exists(staging))
+                {
+                    try { File.Delete(staging); } catch { }
+                }
+            }
+        }
+
+        private static ushort Rgb565(int r, int g, int b) => (ushort)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+
+        private static void Unpack565(ushort c, out double r, out double g, out double b)
+        {
+            r = Math.Round(((c >> 11) & 31) * 255.0 / 31.0);
+            g = Math.Round(((c >> 5) & 63) * 255.0 / 63.0);
+            b = Math.Round((c & 31) * 255.0 / 31.0);
+        }
+
+        public static byte[] EncodeRgbaToBc1(byte[] rgba)
+        {
+            const int side = 256;
+            if (rgba == null || rgba.Length != side * side * 4)
+                throw new ArgumentException("Expected 256x256 RGBA pixel data.");
+
+            byte[] bc1 = new byte[TextureBytes];
+            int offset = 0;
+            double[] pr = new double[4], pg = new double[4], pb = new double[4];
+
+            for (int y = 0; y < side; y += 4)
+            {
+                for (int x = 0; x < side; x += 4)
+                {
+                    int darkest = int.MaxValue, brightest = int.MinValue;
+                    ushort low = 0, high = 0;
+                    bool alpha = false;
+
+                    for (int row = 0; row < 4; row++)
+                    {
+                        for (int col = 0; col < 4; col++)
+                        {
+                            int i = ((y + row) * side + (x + col)) * 4;
+                            int r = rgba[i], g = rgba[i + 1], b = rgba[i + 2], a = rgba[i + 3];
+                            if (a < 128) { alpha = true; continue; }
+                            int light = 2 * r + 4 * g + b;
+                            if (light < darkest) { darkest = light; low = Rgb565(r, g, b); }
+                            if (light > brightest) { brightest = light; high = Rgb565(r, g, b); }
+                        }
+                    }
+
+                    ushort c0 = alpha ? Math.Min(low, high) : Math.Max(low, high);
+                    ushort c1 = alpha ? Math.Max(low, high) : Math.Min(low, high);
+                    Unpack565(c0, out pr[0], out pg[0], out pb[0]);
+                    Unpack565(c1, out pr[1], out pg[1], out pb[1]);
+                    int paletteCount;
+                    if (c0 > c1)
+                    {
+                        pr[2] = (2.0 * pr[0] + pr[1]) / 3.0; pg[2] = (2.0 * pg[0] + pg[1]) / 3.0; pb[2] = (2.0 * pb[0] + pb[1]) / 3.0;
+                        pr[3] = (pr[0] + 2.0 * pr[1]) / 3.0; pg[3] = (pg[0] + 2.0 * pg[1]) / 3.0; pb[3] = (pb[0] + 2.0 * pb[1]) / 3.0;
+                        paletteCount = 4;
+                    }
+                    else
+                    {
+                        pr[2] = 0.5 * (pr[0] + pr[1]); pg[2] = 0.5 * (pg[0] + pg[1]); pb[2] = 0.5 * (pb[0] + pb[1]);
+                        paletteCount = 3;
+                    }
+
+                    uint indices = 0;
+                    int pixIdx = 0;
+                    for (int row = 0; row < 4; row++)
+                    {
+                        for (int col = 0; col < 4; col++)
+                        {
+                            int i = ((y + row) * side + (x + col)) * 4;
+                            int r = rgba[i], g = rgba[i + 1], b = rgba[i + 2], a = rgba[i + 3];
+                            uint best = 3;
+                            if (a >= 128)
+                            {
+                                double bestDist = double.PositiveInfinity;
+                                for (int p = 0; p < paletteCount; p++)
+                                {
+                                    double dr = r - pr[p], dg = g - pg[p], db = b - pb[p];
+                                    double dist = dr * dr + dg * dg + db * db;
+                                    if (dist < bestDist) { bestDist = dist; best = (uint)p; }
+                                }
+                            }
+                            indices |= best << (2 * pixIdx);
+                            pixIdx++;
+                        }
+                    }
+
+                    bc1[offset] = (byte)(c0 & 0xFF);
+                    bc1[offset + 1] = (byte)(c0 >> 8);
+                    bc1[offset + 2] = (byte)(c1 & 0xFF);
+                    bc1[offset + 3] = (byte)(c1 >> 8);
+                    bc1[offset + 4] = (byte)(indices & 0xFF);
+                    bc1[offset + 5] = (byte)((indices >> 8) & 0xFF);
+                    bc1[offset + 6] = (byte)((indices >> 16) & 0xFF);
+                    bc1[offset + 7] = (byte)((indices >> 24) & 0xFF);
+                    offset += 8;
+                }
+            }
+            return bc1;
+        }
+
+        public static byte[] LoadIconAsBc1(string imagePath)
+        {
+            string ext = Path.GetExtension(imagePath)?.ToLowerInvariant();
+            if (ext == ".bc1")
+            {
+                byte[] raw = File.ReadAllBytes(imagePath);
+                if (raw.Length != TextureBytes) throw new InvalidDataException("BC1 files must be exactly 32768 bytes.");
+                return raw;
+            }
+
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.UriSource = new Uri(Path.GetFullPath(imagePath));
+            bmp.EndInit();
+            bmp.Freeze();
+
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                RenderOptions.SetBitmapScalingMode(dv, BitmapScalingMode.HighQuality);
+                dc.DrawImage(bmp, new Rect(0, 0, 256, 256));
+            }
+            var rtb = new RenderTargetBitmap(256, 256, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+
+            var converted = new FormatConvertedBitmap(rtb, PixelFormats.Bgra32, null, 0);
+            byte[] bgra = new byte[256 * 256 * 4];
+            converted.CopyPixels(bgra, 256 * 4, 0);
+
+            byte[] rgba = new byte[256 * 256 * 4];
+            for (int i = 0; i < bgra.Length; i += 4)
+            {
+                rgba[i] = bgra[i + 2];
+                rgba[i + 1] = bgra[i + 1];
+                rgba[i + 2] = bgra[i];
+                rgba[i + 3] = bgra[i + 3];
+            }
+            return EncodeRgbaToBc1(rgba);
+        }
+    }
+}

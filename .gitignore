@@ -10,3 +10,7 @@
 tests/*.exe
 
 installer/vicewave-paths.json
+
+installer-ui/bin/
+installer-ui/obj/
+

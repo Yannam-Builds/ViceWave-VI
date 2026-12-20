@@ -168,8 +168,20 @@ char g_status[96] = "-";
 char g_track[200] = "-";
 char g_radio[96]  = "-";
 
-void toast(const char* t) { if (g_api && g_api->notify) g_api->notify(g_api->context, t); }
-void logInfo(const char* t) { if (g_api && g_api->log) g_api->log(g_api->context, KEROSENE_LOG_INFO, t); }
+void toast(const char* t) {
+#ifdef VICEWAVE_STANDALONE
+    if (t && *t) showNotification(t);
+#else
+    if (g_api && g_api->notify) g_api->notify(g_api->context, t);
+#endif
+}
+void logInfo(const char* t) {
+#ifdef VICEWAVE_STANDALONE
+    if (t && *t) logLine(t);
+#else
+    if (g_api && g_api->log) g_api->log(g_api->context, KEROSENE_LOG_INFO, t);
+#endif
+}
 
 bool safeNow() {
     if (!PLAYER::PLAYER_PED_ID().valid()) return false;
@@ -742,7 +754,7 @@ void cycleRadioVolume() {
     g_level = (g_level + 1) % 3;
     showVolume(from, kLevels[g_level]);
     g_timer = 1.0;
-    if (g_levelItem) g_api->item_set_list(g_api->context, g_levelItem, g_level);
+    if (g_api && g_levelItem) g_api->item_set_list(g_api->context, g_levelItem, g_level);
     char line[64];
     snprintf(line, sizeof line, "vicewave: receiver volume %d%%", kLevels[g_level]);
     logInfo(line);
@@ -1007,7 +1019,7 @@ void rules() {
     if (st.status == media::NOT_RUNNING) snprintf(g_status, sizeof g_status, "%s", statusText(st.status));
     else snprintf(g_status, sizeof g_status, "%s (%s)", statusText(st.status), st.app);
     snprintf(g_track, sizeof g_track, "%s", st.track[0] ? st.track : "-");
-    if (g_volItem && st.volume >= 0 && st.volume != g_volShown) {  // follow the mixer (the app or someone else changed it)
+    if (g_api && g_volItem && st.volume >= 0 && st.volume != g_volShown) {  // follow the mixer (the app or someone else changed it)
         g_volShown = st.volume;
         g_api->item_set_int(g_api->context, g_volItem, st.volume);
     }
@@ -1017,7 +1029,15 @@ void rules() {
         const int tuned = AUDIO::GET_PLAYER_RADIO_STATION_INDEX();
         bool useCarrier = false;
         if (g_nativeAudio && !g_libraryData.empty()) {
-            try { useCarrier = game_radio::attach(g_libraryData + L"\\custom-index.lsix"); }
+            std::wstring indexPath = g_libraryData + L"\\custom-index.lsix";
+            if (GetFileAttributesW(indexPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                const auto folder = online_import::addonFolder();
+                if (!folder.empty()) {
+                    const std::wstring fallback = folder + L"Kerosene\\addons\\local.pranav.spotify-radio\\custom-index.lsix";
+                    if (GetFileAttributesW(fallback.c_str()) != INVALID_FILE_ATTRIBUTES) indexPath = fallback;
+                }
+            }
+            try { useCarrier = game_radio::attach(indexPath); }
             catch (...) {}
             if (!useCarrier && !g_carrierReported) {
                 g_carrierReported = true;
@@ -1611,7 +1631,7 @@ void KEROSENE_CALL onKeyboard(void*, int32_t enabled) { g_keyboard = enabled != 
 void selectSourceOffset(int direction) {
     const int next = (g_source + direction + kSourceCount) % kSourceCount;
     onSource(nullptr, next);
-    g_api->item_set_list(g_api->context, g_sourceItem, next);
+    if (g_api && g_sourceItem) g_api->item_set_list(g_api->context, g_sourceItem, next);
 }
 void KEROSENE_CALL cycleSource(void* direction) { selectSourceOffset(*static_cast<const int*>(direction)); }
 int kPreviousSource = -1, kNextSource = 1;
@@ -1658,7 +1678,7 @@ void stepVolume(int d) {
     showVolume(base, v);
     g_volShown = v;
     setPlayerVolume(v);
-    if (g_volItem) g_api->item_set_int(g_api->context, g_volItem, v);
+    if (g_api && g_volItem) g_api->item_set_int(g_api->context, g_volItem, v);
 }
 void KEROSENE_CALL onVolUp(void*)   { stepVolume(g_volumeStep); }
 void KEROSENE_CALL onVolDown(void*) { stepVolume(-g_volumeStep); }
@@ -1776,13 +1796,245 @@ void carryOverText(KeroItem item, const char* page, const char* label, void (KER
     apply(nullptr, value.c_str());
 }
 
+#ifdef VICEWAVE_STANDALONE
+std::atomic<bool> g_standaloneStop{false};
+std::atomic<bool> g_standaloneCleaned{false};
+HMODULE g_standaloneModule = nullptr;
+std::wstring g_iniPath;
+FILETIME g_iniTime{};
+double g_iniCheckAt = 0;
+
+std::string utf8Of(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return {};
+    std::string out(static_cast<size_t>(n - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+void writeDefaultStandaloneIni(const std::wstring& path) {
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return;
+    static const char kDefaultIni[] =
+        "; ViceWave Standalone (No Kerosene required)\r\n"
+        "; Edit this file or use ViceWave Setup & Studio. Changes reload live in-game within 2 seconds.\r\n"
+        "\r\n"
+        "[ViceWave]\r\n"
+        "Enabled=1\r\n"
+        "; PlayOn: 0=Radio OFF, 1=ON DEMAND, 2=Any Vehicle, 3=Button Only, 4=Vice Spotify\r\n"
+        "PlayOn=4\r\n"
+        "; Player: 0=Any Music, 1=Spotify, 2=Spotifast, 3=Local Files, 4=TIDAL\r\n"
+        "Player=0\r\n"
+        "PauseOnExit=1\r\n"
+        "GameMixer=1\r\n"
+        "AutoRoute=1\r\n"
+        "; RadioVolume: 0=High, 1=Medium, 2=Low\r\n"
+        "RadioVolume=0\r\n"
+        "\r\n"
+        "[PlayerCard]\r\n"
+        "; ShowCard: 0=Off, 1=On Track Change, 2=Always, 3=Always (Pill After 2s)\r\n"
+        "ShowCard=3\r\n"
+        "; CardStyle: 0=Classic, 1=Animated\r\n"
+        "CardStyle=1\r\n"
+        "AlbumArtAccent=1\r\n"
+        "PillPosition=7\r\n"
+        "CardX=100\r\n"
+        "CardY=0\r\n"
+        "CardSize=100\r\n"
+        "Visualizer=0\r\n"
+        "\r\n"
+        "[Lyrics]\r\n"
+        "SyncedLyrics=0\r\n"
+        "FindLyricsOnline=0\r\n"
+        "LyricsX=50\r\n"
+        "LyricsY=82\r\n"
+        "LyricsSize=21\r\n"
+        "\r\n"
+        "[RadioWheel]\r\n"
+        "WheelControls=0\r\n"
+        "ControlsPanel=0\r\n"
+        "TrackAndArtist=1\r\n"
+        "SeekStrip=1\r\n"
+        "SeekStripY=34\r\n"
+        "TriggerSeeking=1\r\n"
+        "SeekStep=10\r\n"
+        "\r\n"
+        "[Shortcuts]\r\n"
+        "StickShortcuts=1\r\n"
+        "KeyboardShortcuts=1\r\n"
+        "VolumeStep=5\r\n"
+        "PauseWhenUnfocused=0\r\n"
+        "\r\n"
+        "[MusicLibrary]\r\n"
+        "MusicFolder=\r\n"
+        "Shuffle=1\r\n"
+        "Crossfade=3\r\n"
+        "DynamicMood=1\r\n"
+        "RememberPosition=0\r\n"
+        "RadioClock=1\r\n"
+        "LevelTracks=1\r\n"
+        "LoudnessTarget=-14\r\n"
+        "RepeatCount=1\r\n"
+        "\r\n"
+        "[OnFoot]\r\n"
+        "RadioPropRange=35\r\n";
+    fwrite(kDefaultIni, 1, sizeof(kDefaultIni) - 1, f);
+    fclose(f);
+}
+
+void loadStandaloneConfig(bool initial) {
+    if (g_iniPath.empty()) return;
+    if (GetFileAttributesW(g_iniPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        if (!initial) return;
+        writeDefaultStandaloneIni(g_iniPath);
+    }
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (!GetFileAttributesExW(g_iniPath.c_str(), GetFileExInfoStandard, &info)) return;
+    if (!initial && info.ftLastWriteTime.dwLowDateTime == g_iniTime.dwLowDateTime &&
+        info.ftLastWriteTime.dwHighDateTime == g_iniTime.dwHighDateTime)
+        return;
+    g_iniTime = info.ftLastWriteTime;
+
+    auto gi = [&](const wchar_t* sec, const wchar_t* key, int def) {
+        return static_cast<int>(GetPrivateProfileIntW(sec, key, def, g_iniPath.c_str()));
+    };
+    onMode(nullptr, gi(L"ViceWave", L"PlayOn", 4));
+    onSource(nullptr, gi(L"ViceWave", L"Player", 0));
+    onPauseExit(nullptr, gi(L"ViceWave", L"PauseOnExit", 1));
+    onNativeAudio(nullptr, gi(L"ViceWave", L"GameMixer", 1));
+    onAutoRoute(nullptr, gi(L"ViceWave", L"AutoRoute", 1));
+    onRadioLevel(nullptr, gi(L"ViceWave", L"RadioVolume", 0));
+
+    onCard(nullptr, gi(L"PlayerCard", L"ShowCard", 3));
+    onStyle(nullptr, gi(L"PlayerCard", L"CardStyle", 1));
+    onDynamicTheme(nullptr, gi(L"PlayerCard", L"AlbumArtAccent", 1));
+    onShrink(nullptr, gi(L"PlayerCard", L"PillPosition", 7));
+    onCardX(nullptr, gi(L"PlayerCard", L"CardX", 100));
+    onCardY(nullptr, gi(L"PlayerCard", L"CardY", 0));
+    onSize(nullptr, gi(L"PlayerCard", L"CardSize", 100));
+    onViz(nullptr, gi(L"PlayerCard", L"Visualizer", 0));
+
+    onLyrics(nullptr, gi(L"Lyrics", L"SyncedLyrics", 0));
+    onOnlineLyrics(nullptr, gi(L"Lyrics", L"FindLyricsOnline", 0));
+    onLyricsX(nullptr, gi(L"Lyrics", L"LyricsX", 50));
+    onLyricsY(nullptr, gi(L"Lyrics", L"LyricsY", 82));
+    onLyricsSize(nullptr, gi(L"Lyrics", L"LyricsSize", 21));
+
+    onControlPreset(nullptr, gi(L"RadioWheel", L"WheelControls", 0));
+    onWheelPanel(nullptr, gi(L"RadioWheel", L"ControlsPanel", 0));
+    onWheelTrack(nullptr, gi(L"RadioWheel", L"TrackAndArtist", 1));
+    onSeekStrip(nullptr, gi(L"RadioWheel", L"SeekStrip", 1));
+    onSeekStripY(nullptr, gi(L"RadioWheel", L"SeekStripY", 34));
+    onWheelSeek(nullptr, gi(L"RadioWheel", L"TriggerSeeking", 1));
+    onSeekStep(nullptr, gi(L"RadioWheel", L"SeekStep", 10));
+
+    onStickShortcuts(nullptr, gi(L"Shortcuts", L"StickShortcuts", 1));
+    onKeyboard(nullptr, gi(L"Shortcuts", L"KeyboardShortcuts", 1));
+    onVolumeStep(nullptr, gi(L"Shortcuts", L"VolumeStep", 5));
+    onFocusPause(nullptr, gi(L"Shortcuts", L"PauseWhenUnfocused", 0));
+
+    wchar_t musicBuf[MAX_PATH * 2]{};
+    GetPrivateProfileStringW(L"MusicLibrary", L"MusicFolder", L"", musicBuf, static_cast<DWORD>(std::size(musicBuf)), g_iniPath.c_str());
+    onMusicFolder(nullptr, utf8Of(musicBuf).c_str());
+    onShuffle(nullptr, gi(L"MusicLibrary", L"Shuffle", 1));
+    onCrossfade(nullptr, gi(L"MusicLibrary", L"Crossfade", 3));
+    onDynamicMood(nullptr, gi(L"MusicLibrary", L"DynamicMood", 1));
+    onRemember(nullptr, gi(L"MusicLibrary", L"RememberPosition", 0));
+    onClock(nullptr, gi(L"MusicLibrary", L"RadioClock", 1));
+    onLevel(nullptr, gi(L"MusicLibrary", L"LevelTracks", 1));
+    onLevelTarget(nullptr, gi(L"MusicLibrary", L"LoudnessTarget", -14));
+    onRepeatCount(nullptr, gi(L"MusicLibrary", L"RepeatCount", 1));
+    onRange(nullptr, gi(L"OnFoot", L"RadioPropRange", 35));
+
+    onEnabled(nullptr, gi(L"ViceWave", L"Enabled", 1));
+    if (initial) g_previewUntil = 0;
+    else {
+        logInfo("vicewave: standalone settings reloaded from ViceWave.ini");
+        toast("ViceWave: settings reloaded");
+    }
+}
+
+void standaloneShutdown() {
+    if (g_standaloneCleaned.exchange(true)) return;
+    g_standaloneStop = true;
+    g_enabled = false;
+    native_listening::observe(false);
+    game_radio::set(false, false, 0);
+    online_import::cancel();
+    lyrics::stop();
+    vicefx::stop();
+    g_station.restore();
+    spatial::stop();
+    player::stop();
+    media::stop();
+}
+
+void standaloneMain() {
+    g_debugLog = readDebugSwitch();
+    loadStationName();
+    resetRide();
+    g_timer = 0;
+    g_prevButtons = 0;
+    g_rbHeld = false;
+    g_volItem = 0;
+    g_volShown = -1;
+    if (HMODULE vh = GetModuleHandleW(L"ViceHook.dll")) g_getPad = (GetPadFn)GetProcAddress(vh, "getPadState");
+    if (!g_getPad) logInfo("vicewave: this ViceHook has no getPadState, pad buttons are off");
+
+    const auto folder = online_import::addonFolder();
+    if (!folder.empty()) {
+        g_libraryData = folder + L"ViceWaveData";
+        CreateDirectoryW(g_libraryData.c_str(), nullptr);
+        g_iniPath = folder + L"ViceWave.ini";
+    }
+    media::start();
+    spatial::start();
+    loadStandaloneConfig(true);
+    logInfo("vicewave: standalone 1.7.0 ready (no Kerosene required)");
+    toast("ViceWave Standalone ready");
+
+    LARGE_INTEGER freq{}, last{};
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&last);
+    g_iniCheckAt = 0;
+    while (!g_standaloneStop.load(std::memory_order_relaxed)) {
+        scriptWait(0);
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        double dt = freq.QuadPart ? double(now.QuadPart - last.QuadPart) / double(freq.QuadPart) : (1.0 / 60.0);
+        last = now;
+        if (dt < 0.0) dt = 0.0;
+        if (dt > 0.1) dt = 0.1;
+        onTick(nullptr, dt);
+        if (g_clock - g_iniCheckAt > 2.0) {
+            g_iniCheckAt = g_clock;
+            loadStandaloneConfig(false);
+        }
+    }
+}
+#endif
+
+#ifdef VICEWAVE_STANDALONE
+BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(mod);
+        g_standaloneModule = mod;
+        scriptRegister(mod, standaloneMain);
+    } else if (reason == DLL_PROCESS_DETACH) {
+        standaloneShutdown();
+        scriptUnregister(mod);
+    }
+    return TRUE;
+}
+#else
 extern "C" {
 KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* out) {
     out->abi_major = KEROSENE_ADDON_ABI_MAJOR;
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "local.pranav.spotify-radio");
     snprintf(out->name, sizeof out->name, "ViceWave");
-    snprintf(out->version, sizeof out->version, "1.6.0");
+    snprintf(out->version, sizeof out->version, "1.7.0");
     return KEROSENE_OK;
 }
 
@@ -1941,3 +2193,4 @@ KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
     media::stop();
 }
 }
+#endif

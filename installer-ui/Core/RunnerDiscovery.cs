@@ -1,0 +1,390 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace ViceWaveStudio.Core
+{
+    public enum ViceWaveEdition
+    {
+        Kerosene = 0,
+        Standalone = 1
+    }
+
+    public sealed class RunnerCandidate
+    {
+        public string BuildRoot { get; set; }
+        public string TargetDir { get; set; }
+        public string ViceHookPath { get; set; }
+        public string BuildName { get; set; }
+        public bool IsVise { get; set; }
+        public bool HasKerosene { get; set; }
+        public string KeroseneVersion { get; set; }
+        public bool HasViceWaveKerosene { get; set; }
+        public bool HasViceWaveStandalone { get; set; }
+        public List<string> OldAdapters { get; set; } = new List<string>();
+    }
+
+    public static class RunnerDiscovery
+    {
+        public const string GameExe = "game_scarlett_master.exe";
+        public static readonly string[] Competitors =
+        {
+            "SpotifyRadioAmbient.asi",
+            "SpotifyRadioVise.asi",
+            "zSpotifyRadioTrial.dll",
+            "SpotifyRadioTrial.dll"
+        };
+        public static readonly string[] Companions =
+        {
+            "SpotifyRadioMetadata.exe",
+            "SpotifySpatialAudio.exe",
+            "SpotifyRadio.ini"
+        };
+
+        public static bool IsValidPe64(string file, bool expectDll)
+        {
+            try
+            {
+                if (!File.Exists(file)) return false;
+                using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var br = new BinaryReader(fs))
+                {
+                    if (fs.Length < 128) return false;
+                    if (br.ReadUInt16() != 0x5A4D) return false;
+                    fs.Seek(60, SeekOrigin.Begin);
+                    uint peOffset = br.ReadUInt32();
+                    if (peOffset + 26 > fs.Length) return false;
+                    fs.Seek(peOffset, SeekOrigin.Begin);
+                    if (br.ReadUInt32() != 0x4550) return false;
+                    if (br.ReadUInt16() != 0x8664) return false;
+                    fs.Seek(peOffset + 22, SeekOrigin.Begin);
+                    ushort chars = br.ReadUInt16();
+                    return ((chars & 0x2000) != 0) == expectDll;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static string ValidateGameFolder(string input)
+        {
+            if (string.IsNullOrWhiteSpace(input)) return null;
+            string cleaned = input.Trim().Trim('"');
+            if (!Directory.Exists(cleaned) && !File.Exists(cleaned)) return null;
+            string root = File.Exists(cleaned) ? Path.GetDirectoryName(cleaned) : cleaned;
+            root = Path.GetFullPath(root);
+            foreach (string candidate in new[] { root, Path.Combine(root, "bin") })
+            {
+                string exe = Path.Combine(candidate, GameExe);
+                if (IsValidPe64(exe, false)) return candidate;
+            }
+            return null;
+        }
+
+        public static string NormalizeBuildRoot(string input)
+        {
+            if (string.IsNullOrWhiteSpace(input)) return null;
+            string cleaned = input.Trim().Trim('"');
+            if (!Directory.Exists(cleaned) && !File.Exists(cleaned)) return null;
+            string dir = Path.GetFullPath(File.Exists(cleaned) ? Path.GetDirectoryName(cleaned) : cleaned);
+            string leaf = Path.GetFileName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))?.ToLowerInvariant() ?? "";
+
+            if (leaf == "native" && string.Equals(Path.GetFileName(Path.GetDirectoryName(dir)), "bin", StringComparison.OrdinalIgnoreCase))
+                dir = Path.GetFullPath(Path.Combine(dir, "..", ".."));
+            else if (leaf == "bin" && Directory.Exists(Path.Combine(Path.GetDirectoryName(dir) ?? "", "vise-kelvaroq")))
+                dir = Path.GetDirectoryName(dir);
+            return dir;
+        }
+
+        public static string ViceHookFor(string targetDir)
+        {
+            string direct = Path.Combine(targetDir, "ViceHook.dll");
+            if (File.Exists(direct)) return direct;
+            string leaf = Path.GetFileName(targetDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))?.ToLowerInvariant();
+            if (leaf == "plugins")
+            {
+                string parent = Path.Combine(Path.GetDirectoryName(targetDir) ?? "", "ViceHook.dll");
+                if (File.Exists(parent)) return parent;
+            }
+            return null;
+        }
+
+        public static string DetectBuildName(string targetDir)
+        {
+            string target = Path.GetFullPath(targetDir);
+            bool isVise = string.Equals(Path.GetFileName(target), "plugins", StringComparison.OrdinalIgnoreCase) &&
+                          File.Exists(Path.Combine(Path.GetDirectoryName(target) ?? "", "ViceHook.dll"));
+
+            var roots = new List<string> { target };
+            string p1 = Path.GetDirectoryName(target);
+            if (!string.IsNullOrEmpty(p1)) roots.Add(p1);
+            string p2 = !string.IsNullOrEmpty(p1) ? Path.GetDirectoryName(p1) : null;
+            if (!string.IsNullOrEmpty(p2)) roots.Add(p2);
+
+            bool HasExe(string dir, string pattern)
+            {
+                try
+                {
+                    if (!Directory.Exists(dir)) return false;
+                    var rx = new Regex(pattern, RegexOptions.IgnoreCase);
+                    return Directory.GetFiles(dir, "*.exe").Any(f => rx.IsMatch(Path.GetFileName(f)));
+                }
+                catch { return false; }
+            }
+
+            string label = "Runner";
+            foreach (string root in roots)
+            {
+                if (Directory.Exists(Path.Combine(root, "vise-kelvaroq")) ||
+                    File.Exists(Path.Combine(root, "bin", "native", "kelvaroq-engine.exe")) ||
+                    string.Equals(Path.GetFileName(root), "vise-kelvaroq", StringComparison.OrdinalIgnoreCase))
+                { label = "Kelvaroq"; break; }
+
+                if (HasExe(root, @"^shadder.*\.exe$") || HasExe(Path.Combine(root, "engine"), @"^shadder.*\.exe$"))
+                { label = "SHADDER"; break; }
+
+                if (HasExe(root, @"^vodka.*\.exe$"))
+                { label = "VODKA"; break; }
+
+                if (HasExe(root, @"^larp.*\.exe$") || HasExe(Path.Combine(root, "bin"), @"^larp.*\.exe$"))
+                {
+                    bool moreBetter = roots.Any(r =>
+                        File.Exists(Path.Combine(r, "larp-launcher.exe")) ||
+                        File.Exists(Path.Combine(r, "bin", "larp-znver5.exe")) ||
+                        File.Exists(Path.Combine(r, "larp-znver5.exe")));
+                    label = moreBetter ? "LARP More Better" : "LARP";
+                    break;
+                }
+
+                if (HasExe(root, @"^foxhound.*\.exe$")) { label = "Foxhound"; break; }
+                if (HasExe(root, @"^ocean[ _-]?drive.*\.exe$")) { label = "Ocean Drive"; break; }
+                if (HasExe(root, @"^darner.*\.exe$")) { label = "Darner"; break; }
+                if (HasExe(root, @"^victory.*\.exe$")) { label = "VIctory"; break; }
+            }
+
+            return isVise ? label + " (VISE)" : label;
+        }
+
+        public static string ReadKeroseneVersion(string targetDir)
+        {
+            try
+            {
+                string verFile = Path.Combine(targetDir, "Kerosene", "version.txt");
+                if (File.Exists(verFile))
+                {
+                    var m = Regex.Match(File.ReadAllText(verFile), @"\d+\.\d+\.\d+(?:-[a-z]+)?");
+                    if (m.Success) return m.Value;
+                }
+                string asi = Path.Combine(targetDir, "Kerosene.asi");
+                if (File.Exists(asi))
+                {
+                    byte[] bytes = File.ReadAllBytes(asi);
+                    string text = System.Text.Encoding.GetEncoding("ISO-8859-1").GetString(bytes);
+                    var m = Regex.Match(text, @"\b0\.\d+\.\d+-alpha\b");
+                    if (m.Success) return m.Value;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static List<string> FindOldAdapters(string targetDir)
+        {
+            var found = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string parent = Path.GetDirectoryName(Path.GetFullPath(targetDir)) ?? targetDir;
+            foreach (string dir in new[] { targetDir, Path.Combine(parent, "mods"), Path.Combine(parent, "plugins") })
+            {
+                string full = Path.GetFullPath(dir);
+                if (!seen.Add(full) || !Directory.Exists(full)) continue;
+                var adapters = Competitors.Where(c => File.Exists(Path.Combine(full, c))).ToList();
+                if (adapters.Count == 0) continue;
+                foreach (string name in adapters.Concat(Companions))
+                {
+                    string p = Path.Combine(full, name);
+                    if (File.Exists(p)) found.Add(p);
+                }
+            }
+            return found;
+        }
+
+        public static List<RunnerCandidate> DiscoverTargets(string buildInput, ViceWaveEdition edition)
+        {
+            var results = new List<RunnerCandidate>();
+            string build = NormalizeBuildRoot(buildInput);
+            if (string.IsNullOrEmpty(build) || !Directory.Exists(build)) return results;
+
+            string leaf = Path.GetFileName(build.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))?.ToLowerInvariant() ?? "";
+            bool direct = leaf == "mods" || leaf == "plugins";
+
+            var rawLocations = direct
+                ? new[] { build }
+                : new[]
+                {
+                    Path.Combine(build, "mods"),
+                    Path.Combine(build, "plugins"),
+                    Path.Combine(build, "bin", "mods"),
+                    Path.Combine(build, "bin", "plugins"),
+                    Path.Combine(build, "engine", "mods"),
+                    Path.Combine(build, "engine", "plugins"),
+                    Path.Combine(build, "vise-kelvaroq", "plugins"),
+                    Path.Combine(build, "vise-kelvaroq", "mods")
+                };
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in rawLocations)
+            {
+                string dir = Path.GetFullPath(raw);
+                if (!seen.Add(dir) || !Directory.Exists(dir)) continue;
+
+                string vh = ViceHookFor(dir);
+                if (string.IsNullOrEmpty(vh) || !IsValidPe64(vh, true)) continue;
+
+                string keroPath = Path.Combine(dir, "Kerosene.asi");
+                bool hasKero = IsValidPe64(keroPath, true);
+                if (edition == ViceWaveEdition.Kerosene && !hasKero) continue;
+
+                bool isVise = string.Equals(Path.GetFileName(dir), "plugins", StringComparison.OrdinalIgnoreCase) &&
+                              !File.Exists(Path.Combine(dir, "ViceHook.dll"));
+
+                // For Standalone on a VODKA build that has BOTH mods\ (ViceHook) and plugins\ (VISE): prefer whichever already has plugins/Kerosene or show both.
+                results.Add(new RunnerCandidate
+                {
+                    BuildRoot = build,
+                    TargetDir = dir,
+                    ViceHookPath = vh,
+                    BuildName = DetectBuildName(dir),
+                    IsVise = isVise,
+                    HasKerosene = hasKero,
+                    KeroseneVersion = hasKero ? ReadKeroseneVersion(dir) : null,
+                    HasViceWaveKerosene = File.Exists(Path.Combine(dir, "SpotifyRadio.asi")),
+                    HasViceWaveStandalone = File.Exists(Path.Combine(dir, "ViceWaveStandalone.asi")),
+                    OldAdapters = FindOldAdapters(dir)
+                });
+            }
+
+            // Sort so targets with Kerosene or VISE plugins appear first cleanly.
+            return results
+                .OrderByDescending(r => r.HasViceWaveKerosene || r.HasViceWaveStandalone)
+                .ThenByDescending(r => r.HasKerosene)
+                .ToList();
+        }
+
+        public static List<string> RunningGameProcesses(string targetOrBuildDir)
+        {
+            var running = new List<string>();
+            if (string.IsNullOrWhiteSpace(targetOrBuildDir)) return running;
+
+            var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string baseDir = Path.GetFullPath(targetOrBuildDir);
+            string p1 = Path.GetDirectoryName(baseDir);
+            string p2 = !string.IsNullOrEmpty(p1) ? Path.GetDirectoryName(p1) : null;
+            foreach (string r in new[] { baseDir, p1, p2 }.Where(x => !string.IsNullOrEmpty(x) && Directory.Exists(x)))
+            {
+                dirs.Add(r);
+                dirs.Add(Path.Combine(r, "bin"));
+                dirs.Add(Path.Combine(r, "bin", "native"));
+                dirs.Add(Path.Combine(r, "engine"));
+            }
+
+            var watchedExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string d in dirs)
+            {
+                if (!Directory.Exists(d)) continue;
+                bool hasShadderEngine = File.Exists(Path.Combine(d, "engine", "shadder-v10-engine.exe"));
+                bool hasKelvEngine = File.Exists(Path.Combine(d, "bin", "native", "kelvaroq-engine.exe"));
+                try
+                {
+                    foreach (string exe in Directory.GetFiles(d, "*.exe"))
+                    {
+                        string name = Path.GetFileNameWithoutExtension(exe).ToLowerInvariant();
+                        if (Regex.IsMatch(name, @"launcher|watch|cli|nvprofile|desktop")) continue;
+                        if (hasShadderEngine && name == "shadder") continue;
+                        if (hasKelvEngine && name == "kelvaroq") continue;
+                        watchedExes.Add(name);
+                    }
+                }
+                catch { }
+            }
+
+            if (watchedExes.Count == 0) return running;
+            try
+            {
+                foreach (var proc in Process.GetProcesses())
+                {
+                    try
+                    {
+                        if (watchedExes.Contains(proc.ProcessName) && !running.Contains(proc.ProcessName + ".exe"))
+                            running.Add(proc.ProcessName + ".exe");
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return running;
+        }
+
+        public static List<string> ScanCommonGameFolders()
+        {
+            var found = new List<string>();
+            var roots = new List<string>();
+            foreach (var drive in DriveInfo.GetDrives().Where(d => d.IsReady && d.DriveType == DriveType.Fixed))
+            {
+                roots.Add(Path.Combine(drive.RootDirectory.FullName, "Games"));
+                roots.Add(Path.Combine(drive.RootDirectory.FullName, "GTA6"));
+            }
+            string userGames = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Games");
+            roots.Add(userGames);
+
+            foreach (string root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!Directory.Exists(root)) continue;
+                try
+                {
+                    foreach (string sub in Directory.GetDirectories(root))
+                    {
+                        string valid = ValidateGameFolder(sub);
+                        if (valid != null && !found.Contains(valid, StringComparer.OrdinalIgnoreCase))
+                            found.Add(valid);
+                    }
+                }
+                catch { }
+            }
+            return found;
+        }
+
+        public static List<RunnerCandidate> ScanCommonRunners(ViceWaveEdition edition)
+        {
+            var found = new List<RunnerCandidate>();
+            var seenTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var scanDirs = new List<string>();
+
+            foreach (var drive in DriveInfo.GetDrives().Where(d => d.IsReady && d.DriveType == DriveType.Fixed))
+            {
+                string games = Path.Combine(drive.RootDirectory.FullName, "Games");
+                if (Directory.Exists(games))
+                {
+                    try { scanDirs.AddRange(Directory.GetDirectories(games)); } catch { }
+                }
+            }
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            scanDirs.Add(Path.Combine(localApp, "victory"));
+            scanDirs.Add(Path.Combine(localApp, "darner"));
+
+            foreach (string dir in scanDirs.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                foreach (var c in DiscoverTargets(dir, edition))
+                {
+                    if (seenTargets.Add(c.TargetDir))
+                        found.Add(c);
+                }
+            }
+            return found;
+        }
+    }
+}

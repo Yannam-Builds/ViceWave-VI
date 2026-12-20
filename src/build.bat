@@ -34,8 +34,10 @@ set "VHLIBDIR=%CD%"
 rc /nologo /fo voice_resources.res voice_resources.rc || goto fail
 cl /nologo /std:c++17 /O2 /EHsc /MT /LD /utf-8 /D_CRT_SECURE_NO_WARNINGS /DWINRT_LEAN_AND_MEAN /I..\..\include /I"%VICEHOOK_SDK%\inc" spotify_radio_addon.cpp media.cpp spatial.cpp vicefx.cpp synced_lyrics.cpp player.cpp vorbis_impl.c voice_resources.res /Fe:SpotifyRadio.asi /link /NOLOGO /LIBPATH:"%VHLIBDIR%" ViceHook.lib user32.lib gdi32.lib windowsapp.lib ole32.lib windowscodecs.lib mmdevapi.lib xaudio2.lib
 if errorlevel 1 goto fail
-del spotify_radio_addon.obj media.obj spatial.obj vicefx.obj synced_lyrics.obj player.obj vorbis_impl.obj voice_resources.res SpotifyRadio.exp SpotifyRadio.lib ViceHook.lib 2>nul
-echo Built SpotifyRadio.asi
+cl /nologo /std:c++17 /O2 /EHsc /MT /LD /utf-8 /DVICEWAVE_STANDALONE /D_CRT_SECURE_NO_WARNINGS /DWINRT_LEAN_AND_MEAN /I..\..\include /I"%VICEHOOK_SDK%\inc" spotify_radio_addon.cpp media.cpp spatial.cpp vicefx.cpp synced_lyrics.cpp player.cpp vorbis_impl.c voice_resources.res /Fe:ViceWaveStandalone.asi /link /NOLOGO /LIBPATH:"%VHLIBDIR%" ViceHook.lib user32.lib gdi32.lib windowsapp.lib ole32.lib windowscodecs.lib mmdevapi.lib xaudio2.lib
+if errorlevel 1 goto fail
+del spotify_radio_addon.obj media.obj spatial.obj vicefx.obj synced_lyrics.obj player.obj vorbis_impl.obj voice_resources.res SpotifyRadio.exp SpotifyRadio.lib ViceWaveStandalone.exp ViceWaveStandalone.lib ViceHook.lib 2>nul
+echo Built SpotifyRadio.asi and ViceWaveStandalone.asi
 goto done
 :fail
 echo Build stopped.
