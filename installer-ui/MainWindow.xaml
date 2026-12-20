@@ -25,7 +25,7 @@
                     <Image Source="pack://application:,,,/Assets/ViceWaveLogo.png" Width="40" Height="40" RenderOptions.BitmapScalingMode="HighQuality"/>
                     <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                         <TextBlock Text="ViceWave" FontFamily="{StaticResource DisplayFont}" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                        <TextBlock Text="1.7.0-beta.1" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,1,0,0"/>
+                        <TextBlock Text="1.7.0" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,1,0,0"/>
                     </StackPanel>
                 </StackPanel>
 
