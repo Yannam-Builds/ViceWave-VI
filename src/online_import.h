@@ -37,20 +37,55 @@ inline std::wstring toolsFolder() {
     return install.empty() ? std::wstring{} : install + L"..\\ViceWaveTools\\";
 }
 
+inline std::wstring envVar(const wchar_t* name) {
+    const auto n = GetEnvironmentVariableW(name, nullptr, 0);
+    if (!n || n > 32768) return {};
+    std::wstring out(n, L'\0');
+    const auto got = GetEnvironmentVariableW(name, out.data(), n);
+    out.resize(got);
+    return out;
+}
+
+inline std::wstring checkFileInDir(const std::wstring& dir, const wchar_t* name) {
+    if (dir.empty()) return {};
+    std::wstring candidate = dir;
+    if (candidate.back() != L'\\' && candidate.back() != L'/') candidate += L'\\';
+    candidate += name;
+    wchar_t full[MAX_PATH]{};
+    if (GetFullPathNameW(candidate.c_str(), MAX_PATH, full, nullptr)) {
+        const DWORD attr = GetFileAttributesW(full);
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) return full;
+    }
+    return {};
+}
+
 inline std::wstring executable(const wchar_t* name) {
     if (const auto tools = toolsFolder(); !tools.empty()) {
-        wchar_t full[MAX_PATH]{};
-        const auto own = tools + name;
-        if (GetFullPathNameW(own.c_str(), MAX_PATH, full, nullptr) && GetFileAttributesW(full) != INVALID_FILE_ATTRIBUTES)
-            return full;
+        if (auto found = checkFileInDir(tools, name); !found.empty()) return found;
     }
-    const auto envSize = GetEnvironmentVariableW(L"PATH", nullptr, 0);
-    if (!envSize || envSize > 32768) return {};
-    std::wstring paths(envSize, L'\0');
-    if (!GetEnvironmentVariableW(L"PATH", paths.data(), envSize)) return {};
-    wchar_t result[32768];
-    const auto size = SearchPathW(paths.c_str(), name, nullptr, std::size(result), result, nullptr);
-    return size && size < std::size(result) ? std::wstring(result, size) : std::wstring{};
+    if (const auto paths = envVar(L"PATH"); !paths.empty()) {
+        wchar_t result[32768];
+        const auto size = SearchPathW(paths.c_str(), name, nullptr, std::size(result), result, nullptr);
+        if (size && size < std::size(result)) return std::wstring(result, size);
+    }
+    // Fall back to common Windows package-manager install locations in case PATH is stale.
+    const auto localApp = envVar(L"LOCALAPPDATA");
+    const auto profile = envVar(L"USERPROFILE");
+    const auto progFiles = envVar(L"ProgramFiles");
+    const auto progData = envVar(L"ProgramData");
+    const std::wstring fallbacks[] = {
+        localApp.empty() ? std::wstring{} : localApp + L"\\Microsoft\\WinGet\\Links",
+        profile.empty() ? std::wstring{} : profile + L"\\scoop\\shims",
+        progData.empty() ? std::wstring{} : progData + L"\\chocolatey\\bin",
+        L"C:\\ffmpeg\\bin",
+        progFiles.empty() ? std::wstring{} : progFiles + L"\\ffmpeg\\bin",
+        progFiles.empty() ? std::wstring{} : progFiles + L"\\yt-dlp",
+        localApp.empty() ? std::wstring{} : localApp + L"\\Programs\\yt-dlp",
+    };
+    for (const auto& dir : fallbacks) {
+        if (auto found = checkFileInDir(dir, name); !found.empty()) return found;
+    }
+    return {};
 }
 
 inline void argument(std::wstring& command, const std::wstring& value) {

@@ -667,7 +667,6 @@ namespace ViceWaveStudio
                     if (!ViceWaveInstaller.FindToolOnPath("yt-dlp.exe", target))
                         Process.Start(new ProcessStartInfo("winget", "install --id yt-dlp.yt-dlp --exact --source winget --no-upgrade") { UseShellExecute = true })?.WaitForExit();
                 });
-                RefreshToolStatus();
                 ToolsStatusText.Text = Strings.T("MsgWingetDone");
                 ToolsStatusText.Foreground = (Brush)FindResource("SuccessBrush");
             }
@@ -675,6 +674,10 @@ namespace ViceWaveStudio
             {
                 ToolsStatusText.Text = ex.Message;
                 ToolsStatusText.Foreground = (Brush)FindResource("ErrorBrush");
+            }
+            finally
+            {
+                RefreshToolStatus();
             }
         }
 

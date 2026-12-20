@@ -539,19 +539,82 @@ namespace ViceWaveStudio.Core
 
         public static bool FindToolOnPath(string exeName, string targetDir)
         {
+            var dirs = new List<string>();
             if (!string.IsNullOrEmpty(targetDir))
             {
-                string local = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(targetDir)) ?? targetDir, "ViceWaveTools", exeName);
-                if (File.Exists(local)) return true;
+                string buildRoot = Path.GetDirectoryName(Path.GetFullPath(targetDir)) ?? targetDir;
+                dirs.Add(Path.Combine(buildRoot, "ViceWaveTools"));
             }
-            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
-            string links = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WinGet", "Links");
-            foreach (string dir in pathEnv.Split(Path.PathSeparator).Concat(new[] { links }))
+
+            foreach (var scope in new[] { EnvironmentVariableTarget.Process, EnvironmentVariableTarget.User, EnvironmentVariableTarget.Machine })
             {
-                if (string.IsNullOrWhiteSpace(dir)) continue;
                 try
                 {
-                    if (File.Exists(Path.Combine(dir.Trim('"'), exeName))) return true;
+                    string p = Environment.GetEnvironmentVariable("PATH", scope) ?? "";
+                    dirs.AddRange(p.Split(Path.PathSeparator));
+                }
+                catch { }
+            }
+
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string progData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+
+            if (!string.IsNullOrEmpty(localApp))
+            {
+                dirs.Add(Path.Combine(localApp, "Microsoft", "WinGet", "Links"));
+                dirs.Add(Path.Combine(localApp, "Microsoft", "WindowsApps"));
+                dirs.Add(Path.Combine(localApp, "Programs", "yt-dlp"));
+            }
+            if (!string.IsNullOrEmpty(userProfile))
+                dirs.Add(Path.Combine(userProfile, "scoop", "shims"));
+            if (!string.IsNullOrEmpty(progData))
+                dirs.Add(Path.Combine(progData, "chocolatey", "bin"));
+            dirs.Add(@"C:\ffmpeg\bin");
+            if (!string.IsNullOrEmpty(progFiles))
+            {
+                dirs.Add(Path.Combine(progFiles, "ffmpeg", "bin"));
+                dirs.Add(Path.Combine(progFiles, "yt-dlp"));
+            }
+
+            if (!string.IsNullOrEmpty(localApp))
+            {
+                string wgPkgs = Path.Combine(localApp, "Microsoft", "WinGet", "Packages");
+                if (Directory.Exists(wgPkgs))
+                {
+                    try
+                    {
+                        foreach (string pkg in Directory.GetDirectories(wgPkgs))
+                        {
+                            string name = Path.GetFileName(pkg);
+                            if (name.IndexOf("ffmpeg", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                name.IndexOf("yt-dlp", StringComparison.OrdinalIgnoreCase) < 0)
+                                continue;
+                            dirs.Add(pkg);
+                            try
+                            {
+                                foreach (string sub in Directory.GetDirectories(pkg))
+                                {
+                                    dirs.Add(sub);
+                                    dirs.Add(Path.Combine(sub, "bin"));
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in dirs)
+            {
+                string dir = (raw ?? "").Trim().Trim('"');
+                if (string.IsNullOrWhiteSpace(dir) || !seen.Add(dir)) continue;
+                try
+                {
+                    if (File.Exists(Path.Combine(dir, exeName))) return true;
                 }
                 catch { }
             }

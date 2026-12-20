@@ -197,10 +197,11 @@ export const importPackages = [
 ];
 
 export function installImportTool(mods, tool) {
-    const winget = findImportTool(mods, 'winget.exe', false);
-    if (!winget) throw new Error('WinGet is unavailable. Install Microsoft App Installer, then rerun ViceWave setup.');
+    const winget = findImportTool(mods, 'winget.exe', false) || 'winget.exe';
     const result = spawnSync(winget, ['install', '--id', tool.id, '--exact', '--source', 'winget', '--no-upgrade'],
         { stdio: 'inherit' });
+    if (result.error?.code === 'ENOENT')
+        throw new Error('WinGet is unavailable. Install Microsoft App Installer, then rerun ViceWave setup.');
     refreshToolPath();
     if (result.error || !findImportTool(mods, tool.exe))
         throw new Error(tool.name + ' is still missing after WinGet. Check its output, then rerun setup.');
@@ -208,14 +209,76 @@ export function installImportTool(mods, tool) {
 
 // ---- Optional import tools -------------------------------------------------------------------------------
 
+function executableExists(exe) {
+    try {
+        return Boolean(fs.statSync(exe, { throwIfNoEntry: false })?.isFile());
+    } catch (error) {
+        // Windows Store app execution aliases in WindowsApps (like winget.exe) are
+        // reparse points that throw EACCES on statSync even though they are runnable.
+        // Missing files return undefined / ENOENT, so EACCES/EPERM proves the entry exists.
+        if (error && (error.code === 'EACCES' || error.code === 'EPERM')) {
+            try {
+                const names = fs.readdirSync(path.dirname(exe));
+                const base = path.basename(exe).toLowerCase();
+                return names.some(entry => entry.toLowerCase() === base);
+            } catch {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+function commonToolDirs() {
+    const local = process.env.LOCALAPPDATA || '';
+    const profile = process.env.USERPROFILE || '';
+    const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    const progData = process.env.ProgramData || 'C:\\ProgramData';
+    const dirs = [
+        local && path.join(local, 'Microsoft', 'WinGet', 'Links'),
+        local && path.join(local, 'Microsoft', 'WindowsApps'),
+        profile && path.join(profile, 'scoop', 'shims'),
+        path.join(progData, 'chocolatey', 'bin'),
+        'C:\\ffmpeg\\bin',
+        path.join(progFiles, 'ffmpeg', 'bin'),
+        path.join(progFiles, 'yt-dlp'),
+        local && path.join(local, 'Programs', 'yt-dlp'),
+    ].filter(Boolean);
+
+    const wgPkgs = local ? path.join(local, 'Microsoft', 'WinGet', 'Packages') : '';
+    if (wgPkgs) {
+        try {
+            for (const entry of fs.readdirSync(wgPkgs, { withFileTypes: true })) {
+                if (!entry.isDirectory()) continue;
+                if (!/ffmpeg|yt-dlp/i.test(entry.name)) continue;
+                const pkgDir = path.join(wgPkgs, entry.name);
+                dirs.push(pkgDir);
+                try {
+                    for (const sub of fs.readdirSync(pkgDir, { withFileTypes: true })) {
+                        if (!sub.isDirectory()) continue;
+                        dirs.push(path.join(pkgDir, sub.name));
+                        dirs.push(path.join(pkgDir, sub.name, 'bin'));
+                    }
+                } catch {}
+            }
+        } catch {}
+    }
+    return dirs;
+}
+
 export function findImportTool(mods, name, includeBuild = true) {
     const dirs = (process.env.PATH || '').split(path.delimiter);
-    if (includeBuild) dirs.unshift(toolsFolder(mods));
+    if (includeBuild && mods) dirs.unshift(toolsFolder(mods));
+    dirs.push(...commonToolDirs());
+    const seen = new Set();
     for (const dir of dirs) {
-        const folder = dir.replace(/^"|"$/g, '');
-        if (!path.isAbsolute(folder)) continue;
+        const folder = dir.replace(/^"|"$/g, '').trim();
+        if (!folder || !path.isAbsolute(folder)) continue;
+        const key = folder.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
         const exe = path.join(folder, name);
-        if (fs.statSync(exe, { throwIfNoEntry: false })?.isFile()) return exe;
+        if (executableExists(exe)) return exe;
     }
     return null;
 }
