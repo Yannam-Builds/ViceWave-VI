@@ -174,9 +174,52 @@ export function inspect(gameFolder, viceHook) {
     return { game, mods };
 }
 
+function normalizeBuildRoot(build) {
+    let dir = path.resolve(build);
+    const leaf = path.basename(dir).toLowerCase();
+    // If the user dragged bin\native\kelvaroq-engine.exe or bin\Kelvaroq.exe, step up to the build root.
+    if (leaf === 'native' && path.basename(path.dirname(dir)).toLowerCase() === 'bin') {
+        dir = path.resolve(dir, '..', '..');
+    } else if (leaf === 'bin' && fs.existsSync(path.join(path.dirname(dir), 'vise-kelvaroq'))) {
+        dir = path.dirname(dir);
+    }
+    return dir;
+}
+
+export function detectBuildName(mods) {
+    const target = path.resolve(mods);
+    const isVise = path.basename(target).toLowerCase() === 'plugins' &&
+        fs.existsSync(path.join(path.dirname(target), 'ViceHook.dll'));
+    const roots = [target, path.dirname(target), path.resolve(target, '..', '..')];
+    const hasExe = (dir, re) => {
+        try { return fs.readdirSync(dir).some(name => re.test(name.toLowerCase())); } catch { return false; }
+    };
+    const hasPath = (...parts) => fs.existsSync(path.join(...parts));
+    let label = 'Runner';
+    for (const root of roots) {
+        if (hasPath(root, 'vise-kelvaroq') || hasPath(root, 'bin', 'native', 'kelvaroq-engine.exe') ||
+            path.basename(root).toLowerCase() === 'vise-kelvaroq') { label = 'Kelvaroq'; break; }
+        if (hasExe(root, /^shadder.*\.exe$/) || hasExe(path.join(root, 'engine'), /^shadder.*\.exe$/)) {
+            label = 'SHADDER'; break;
+        }
+        if (hasExe(root, /^vodka.*\.exe$/)) { label = 'VODKA'; break; }
+        if (hasExe(root, /^larp.*\.exe$/) || hasExe(path.join(root, 'bin'), /^larp.*\.exe$/)) {
+            const moreBetter = roots.some(r =>
+                hasPath(r, 'larp-launcher.exe') || hasPath(r, 'bin', 'larp-znver5.exe') || hasPath(r, 'larp-znver5.exe'));
+            label = moreBetter ? 'LARP More Better' : 'LARP';
+            break;
+        }
+        if (hasExe(root, /^foxhound.*\.exe$/)) { label = 'Foxhound'; break; }
+        if (hasExe(root, /^ocean[ _-]?drive.*\.exe$/)) { label = 'Ocean Drive'; break; }
+        if (hasExe(root, /^darner.*\.exe$/)) { label = 'Darner'; break; }
+        if (hasExe(root, /^victory.*\.exe$/)) { label = 'VIctory'; break; }
+    }
+    return isVise ? label + ' (VISE)' : label;
+}
+
 export function discover(gameInput, buildInput) {
     const game = findGame(gameInput);
-    const build = folderOf(buildInput, name => name.endsWith('.exe'));
+    const build = normalizeBuildRoot(folderOf(buildInput, name => name.endsWith('.exe')));
     const leaf = path.basename(build).toLowerCase();
     const direct = leaf === 'mods' || leaf === 'plugins';
     const rawLocations = direct ? [build] : [
@@ -424,8 +467,9 @@ async function main() {
         }
         const target = { game: found.game, mods };
         ui.section('Review installation');
+        ui.row('Build', detectBuildName(mods));
         ui.row('Game', target.game);
-        ui.row('Mods', mods);
+        ui.row('Target', mods);
         ui.row('Found', 'ViceHook.dll + Kerosene.asi');
         ui.row('Installs', addon);
         ui.row('Station name', appearance.name);
@@ -476,10 +520,10 @@ async function main() {
         ui.row('Tune', appearance.name + ' (it takes WKTT\'s place on the wheel).');
         ui.section('Audio routing');
         ui.note('Player starts on Any Music: whatever plays on Windows (Spotify, YouTube, VLC...).');
+        ui.note('Auto-Route App Audio is on by default: ViceWave moves your music app to an unused output while playing and restores it on pause or exit.');
         ui.note('For your own files and YouTube imports, set Player to Local Files: the Music Folder is set.');
-        ui.note('To route a desktop music app through ViceWave, send it to a separate silent Windows output and keep the app unmuted.');
         ui.note('Kerosene > Addons > ViceWave > Now Playing shows what plays and whether it\'s playing.');
-        ui.note('Change the station name or logo: edit ViceWaveStation in the mods folder, then run "Update Station Artwork.bat".');
+        ui.note('Change the station name or logo: edit ViceWaveStation in the target folder, then run "Update Station Artwork.bat".');
     } finally {
         prompts.close();
     }

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.5"><img src="https://img.shields.io/badge/download-v1.5-f2f4f6?style=for-the-badge" alt="Download ViceWave v1.5"></a>
+  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.6"><img src="https://img.shields.io/badge/download-v1.6-f2f4f6?style=for-the-badge" alt="Download ViceWave v1.6"></a>
 </p>
 
 <p align="center">
@@ -39,12 +39,12 @@ Ten seconds of driving with Vice Spotify on. Click it for the full clip (1:24, 7
 
 ## Download and install
 
-Get `ViceWave-1.5.0-win64.zip` from [ViceWave v1.5](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.5). `SHA256SUMS.txt` covers it. Updating from 1.0 works the same way: run the new setup over it, your settings and station artwork stay.
+Get `ViceWave-1.6.0-win64.zip` from [ViceWave v1.6](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.6). `SHA256SUMS.txt` covers it. Updating from 1.0 or 1.5 works the same way: run the new setup over it, your settings and station artwork stay.
 
 1. Close the game, extract the ZIP, and run **Install ViceWave.bat**.
 2. Setup checks Node.js first. If it is missing, setup offers to install the LTS release through WinGet.
-3. Enter the game and build folders once. Setup installs missing Kerosene and ViceHook into that build from the official release, then checks FFmpeg and yt-dlp and installs any missing copies through WinGet.
-4. Confirm the ViceWave installation and choose a music folder. Setup installs `SpotifyRadio.asi` and patches the WKTT icon with a backup.
+3. Paste or drag your game folder and your build folder (**VODKA**, **LARP**, **LARP More Better**, **SHADDER**, **Kelvaroq**, **VIctory**, **Darner**, **Foxhound**, or **Ocean Drive**). Setup automatically detects your runner layout (ViceHook `mods\` or VISE `plugins\`), installs missing Kerosene `0.14.1-alpha` from the official release, and checks FFmpeg and yt-dlp through WinGet.
+4. Confirm the detected build and target folder, and choose a music folder. Setup backs up any conflicting old radio add-on, installs `SpotifyRadio.asi` and the Game Mixer packet index, and patches the WKTT icon with a backup.
 5. Reopen the launcher if Windows tools were installed. In game, open **Kerosene > Addons > ViceWave**, switch on **Enabled**, and tune to **Vice Spotify**.
 
 
@@ -52,25 +52,25 @@ ViceRPF isn't needed.
 
 ### Install by hand
 
-Setup is optional. ViceWave itself is the one file `SpotifyRadio.asi`; the admin prompt during setup comes from WinGet installing Node.js, FFmpeg or yt-dlp, not from ViceWave. To skip setup:
+Setup is optional. ViceWave itself is the one file `SpotifyRadio.asi`; the admin prompt during setup comes from WinGet installing Node.js, FFmpeg or yt-dlp, not from ViceWave. To skip setup (use your runner's `mods\` folder, or `plugins\` for VISE builds where `Kerosene.asi` lives):
 
-1. Move any older radio station `.asi` (Spotify Radio, Larp Radio) out of `mods`.
-2. Copy `files\SpotifyRadio.asi` into `mods`. Kerosene and ViceHook must already be installed.
-3. Copy `files\data\custom-index.lsix` into `mods\Kerosene\addons\local.pranav.spotify-radio\` for Game Mixer.
-4. Optional: copy the `files\ViceWaveStation` folder into `mods` for a custom station name and logo.
+1. Move any older radio station `.asi` (Spotify Radio, Larp Radio) out of the target folder.
+2. Copy `files\SpotifyRadio.asi` next to `Kerosene.asi`. Kerosene and ViceHook must already be installed.
+3. Copy `files\data\custom-index.lsix` into `<target>\Kerosene\addons\local.pranav.spotify-radio\` for Game Mixer.
+4. Optional: copy the `files\ViceWaveStation` folder next to `Kerosene.asi` for a custom station name and logo.
 5. In game, open **Kerosene > Addons > ViceWave**, switch on **Enabled**, set **Music Folder** on the Music Library page if you use Local Files, and tune to **Vice Spotify**.
 
 By hand you don't get the patched radio-wheel icon (setup changes one game UI file, with a backup), YouTube imports, or Plex and Subsonic sync.
 
-### Checksums and VirusTotal
+### Checksums
 
-| File | SHA-256 | VirusTotal |
-|---|---|---|
-| `ViceWave-1.5.0-win64.zip` (release download) | `9d38b925be44d45a403acaeb47a7478c745e7ac982245c2588b267a1cebcb61e` | [0/66 detections](https://www.virustotal.com/gui/file/9d38b925be44d45a403acaeb47a7478c745e7ac982245c2588b267a1cebcb61e) |
-| `files/SpotifyRadio.asi` (the add-on, inside the zip) | `5bb71cc95d73f3331e179444ff891fab8c8dcb05e9b872b7e976d06706ee6891` | scanned as part of the zip |
-| `files/data/custom-index.lsix` (Game Mixer's packet index) | `168c7aa6f509d99be57b4357eda9532d20d39670937266fb7b17df131b10963c` | scanned as part of the zip |
+| File | SHA-256 |
+|---|---|
+| `ViceWave-1.6.0-win64.zip` (release download) | `19413a9db773e4cfc9b4a8df7f54b1e493531f5cf46052964aac60a0d0a30bc7` |
+| `files/SpotifyRadio.asi` (the add-on, inside the zip) | `466c621f02745fcb1c02df082b39f9f9b0a813287cc7e8313481d9d5ed7b13d4` |
+| `files/data/custom-index.lsix` (Game Mixer's packet index) | `168c7aa6f509d99be57b4357eda9532d20d39670937266fb7b17df131b10963c` |
 
-Check your download in PowerShell with `Get-FileHash ViceWave-1.5.0-win64.zip`; the result must match the first line above and `SHA256SUMS.txt` on the release. The add-on is unsigned, so Windows SmartScreen may warn before setup runs.
+Check your download in PowerShell with `Get-FileHash ViceWave-1.6.0-win64.zip`; the result must match the first line above and `SHA256SUMS.txt` on the release. The add-on is unsigned, so Windows SmartScreen may warn before setup runs.
 
 ## Features
 
@@ -84,7 +84,10 @@ Check your download in PowerShell with `Get-FileHash ViceWave-1.5.0-win64.zip`; 
 - **Synced lyrics** from `.lrc` files or [LRCLIB](https://lrclib.net), placed and sized where you want them.
 - **YouTube imports** straight into your music folder from the in-game menu.
 - **Controller and keyboard shortcuts** in and out of the radio wheel.
-- **Setup in one go.** One `.bat` checks and installs what's missing, updates over older versions, and keeps your settings.
+- **Zero-config audio routing.** **Auto-Route App Audio** (on by default) automatically moves your playing desktop music app to an unused silent Windows output while Vice Spotify plays and restores it on pause or exit.
+- **Dynamic album-art theming.** The animated player card and radio wheel seek strip smoothly tint to match the current track's cover art.
+- **Gapless & crossfade + mood playlists.** Local Files plays tracks gaplessly with configurable equal-power crossfade (0–10 s), and optional `Chase`, `HighSpeed`, `Rain`, and `Night` subfolders react to gameplay.
+- **Setup in one go.** One `.bat` auto-detects VODKA, LARP, LARP More Better, SHADDER, Kelvaroq, VIctory, Darner, Foxhound, and Ocean Drive (both ViceHook `mods\` and VISE `plugins\`), installs what's missing, and keeps your settings.
 
 ## Uninstall and logs
 
@@ -143,6 +146,7 @@ The card shows cover art, title, artist, progress and play controls.
 
 - **Show Card**: Off, When Track Changes (5 sec), Always, or Always with the card shrinking to a pill 2 seconds after a change (it opens again for a new track, a pause or a volume change).
 - **Card Style**: Animated (slides, fades and morphs into the pill) or Classic.
+- **Dynamic Accent Theme**: tints the animated player card and radio wheel seek strip from the track's cover art (on by default).
 - **Pill Position**: where the pill sits on the big card, on a 3 × 3 grid.
 - **Card X**, **Card Y**, **Card Size** and **Preview Card** to place it.
 - **Visualizer** (experimental): bars behind the animated card that move with the music.
@@ -152,6 +156,8 @@ The card shows cover art, title, artist, progress and play controls.
 Set **Player** to **Local Files** and pick a folder under **Music Library > Music Folder** (setup asks for one too). The library scans subfolders and plays MP3, FLAC, WAV, OGG, M4A/AAC, WMA and MP4 audio. It needs no separate audio device.
 
 - **Shuffle**, **Repeat Current Track** with a **Repeat Count**, and **Remember Position** to resume the last track on the next launch.
+- **Crossfade**: gapless playback by default, or equal-power crossfade (0–10 s) between tracks.
+- **Mood Playlists**: drop tracks into `Chase`, `HighSpeed`, `Rain`, or `Night` subfolders and switch on **Mood Playlists** so ViceWave switches automatically during chases, high-speed driving, storms, or night cruising.
 - **Level Tracks** evens out loudness to the **Loudness Target** (in LUFS).
 - **Radio Clock**: songs keep moving while you're tuned away, like a real station (with Pause On Exit off).
 - Put `cover.jpg` or `folder.png` in an album folder to show it on the player card.
@@ -173,13 +179,11 @@ If YouTube asks for a sign-in (a bot check or an age-restricted video), run **Yo
 
 ## Audio routing
 
-For the music to come out of the car instead of your speakers, ViceWave captures the app and plays it through its own output with the radio's effects:
+For the music to come out of the car instead of your speakers, ViceWave captures the app and plays it through the game's audio or its own spatialized output.
 
-1. Open Windows **Volume mixer**.
-2. Send your music app (Spotify, Spotifast, Chrome, Edge, Firefox, VLC...) to an output you're not listening to (a second device, a virtual cable, a muted monitor) and keep the app unmuted.
-3. Leave the game on your normal speakers or headphones.
+With **Auto-Route App Audio** enabled (on by default on the first page), ViceWave automatically moves your active music app (Spotify, Spotifast, Chrome, Edge, Firefox, VLC, TIDAL...) to an unused Windows output device while Vice Spotify plays, then restores it to its original output on pause, exit, or unload. No manual Volume Mixer setup is required as long as Windows has a second output device (such as a second monitor audio device, virtual cable, or secondary sound device).
 
-ViceWave finds that output and captures the app from it. **Now Playing** on the menu's first page shows what plays. If you skip this step, playback control still works and the music plays normally through Windows. Local Files needs none of this.
+Prefer to route it yourself? Switch **Auto-Route App Audio** off, open Windows **Volume mixer**, send your music app to an output you're not listening to (keep the app unmuted), and leave the game on your normal speakers or headphones. **Now Playing** shows what plays. Local Files needs none of this.
 
 ## Custom station name and artwork
 
@@ -193,12 +197,12 @@ Everything lives in **Kerosene > Addons > ViceWave** and is saved by Kerosene. T
 
 | Page | What's on it |
 |---|---|
-| **ViceWave** (first page) | Now Playing, Play / Pause, Next, Previous, **Enabled** (off until you switch it on), **Play On**, **Player**, **Pause On Exit**, **Game Mixer**, **Radio Volume**, **Volume** |
-| **Player Card** | Show Card, Card Style, Pill Position, Card X, Card Y, Card Size, Preview Card |
+| **ViceWave** (first page) | Now Playing, Play / Pause, Next, Previous, **Enabled** (off until you switch it on), **Play On**, **Player**, **Pause On Exit**, **Game Mixer**, **Auto-Route App Audio**, **Radio Volume**, **Volume** |
+| **Player Card** | Show Card, Card Style, Dynamic Accent Theme, Pill Position, Card X, Card Y, Card Size, Preview Card |
 | **Lyrics** | Synced Lyrics, Find Lyrics Online, Lyrics X, Lyrics Y, Lyrics Size |
 | **Radio Wheel** | Wheel Controls (which prompts to show), Controls Panel, Track and Artist, Seek Strip, Seek Strip Y, Trigger Seeking, Seek Step |
 | **Shortcuts** | Stick Shortcuts, Keyboard Shortcuts, Volume Step, Pause When Unfocused |
-| **Music Library** | Music Folder, Library Status, Shuffle, Remember Position, Radio Clock, Level Tracks, Loudness Target, Repeat Count, Repeat Current Track, Move Current Track |
+| **Music Library** | Music Folder, Library Status, Shuffle, Crossfade, Mood Playlists, Remember Position, Radio Clock, Level Tracks, Loudness Target, Repeat Count, Repeat Current Track, Move Current Track |
 | **Import Music** | Track Link, Download to Music Folder, Cancel Download, Download Status, Import Playlist, Playlist Track Limit |
 | **On Foot** | Clef Headphones, Radio Prop, Radio Prop Range, Forget Radio Prop |
 | **Experimental** | Visualizer, Sync Plex, Sync Subsonic |
@@ -214,6 +218,16 @@ Items tagged **EXP** in the menu are untested or only partly tested. Switch them
 ## Game Mixer
 
 **Game Mixer** (first page, under **Car Radio**, on by default) plays your music through the car radio's own audio instead of Windows speakers: the car radio switches it on and off, and distance and the cabin sound like any station. Setup installs the full packet index (`custom-index.lsix`, packet fingerprints only, no audio). If the index is missing, ViceWave falls back cleanly to Windows audio output without playing the stock carrier audio. For desktop app audio the app still has to play on a separate silent output; Local Files needs nothing. Changing the Game Mixer toggle takes effect after a restart.
+
+## What's new in 1.6
+
+- **Multi-runner support + auto-detecting setup**: VODKA, LARP, LARP More Better (both ViceHook `bin\mods` and VISE `bin\plugins`), SHADDER (`engine\mods`), Kelvaroq (both VISE `vise-kelvaroq\plugins` and standalone `mods`), plus VIctory, Darner, Foxhound, and Ocean Drive. Paste or drag your build folder (or runner `.exe`) into `Install ViceWave.bat` and setup detects the exact layout, installs Kerosene `0.14.1-alpha` into the right spot, and patches cleanly.
+- **Dynamic WKTT detection + runner detour support**: dynamically locates WKTT across unlocked stations (fixing saves and VISE custom-radio setups where slot order shifts) and accepts runner inline detours on the game's lock functions (`LARP_LOCK_SHARD` / `SysDependency futex` on LARP More Better, SHADDER, and `vodka-rdna`).
+- **Zero-config Windows per-app auto-routing**: **Auto-Route App Audio** (on by default) automatically moves your playing music app to a silent Windows output while Vice Spotify plays and restores it on pause or exit.
+- **Dynamic album-art accent theming**: the animated player card and radio wheel seek strip smoothly tint to match the current track's album cover.
+- **Local Files gapless & equal-power crossfade**: zero-gap transitions and configurable 0–10 s crossfade under **Music Library > Crossfade**.
+- **Gameplay-reactive mood playlists**: optional `Chase`, `HighSpeed`, `Rain`, and `Night` subfolders under **Music Library > Mood Playlists**.
+- **VISE log support**: **Make ViceWave Log.bat** now reads both `ViceHook.log` and VISE's `vise.log`.
 
 ## What's new in 1.5
 
@@ -242,10 +256,10 @@ Items tagged **EXP** in the menu are untested or only partly tested. Switch them
 ## Requirements
 
 - Windows 10 or 11, x64. WinGet installs missing Windows tools, or you can install the prerequisites separately.
-- A runner with ViceHook and [Kerosene](https://github.com/ACDevkit/Kerosene) 0.14.0-alpha (setup can install it).
-- Any app that shows in Windows' media controls: Spotify, Spotifast, a browser tab, VLC. It plays in the game once it sits on a separate output.
+- A runner with ViceHook and [Kerosene](https://github.com/ACDevkit/Kerosene) 0.14.1-alpha (setup can install it).
+- Any app that shows in Windows' media controls: Spotify, Spotifast, a browser tab, VLC.
 
-Tested on VODKA with VISE 0.9.0 and Kerosene 0.14.0-alpha. Other Kerosene builds should work but haven't been tried. ViceWave checks the game code it reads before using it, and turns a feature off rather than guessing when something doesn't match. If something misbehaves, run **Make ViceWave Log.bat** and attach the file it saves to an issue.
+Tested on VODKA, LARP More Better (VISE), SHADDER, and Kelvaroq (VISE) with Kerosene and ViceHook/VISE. Other Kerosene builds (LARP, VIctory, Darner, Foxhound, Ocean Drive) are auto-detected too. ViceWave checks the game code it reads before using it, and turns a feature off rather than guessing when something doesn't match. If something misbehaves, run **Make ViceWave Log.bat** and attach the file it saves to an issue.
 
 ## Build
 

@@ -1,16 +1,21 @@
-ViceWave 1.5
+ViceWave 1.6
 ============
 
-Install (or update from 1.0 or 1.0.2)
--------------------------------------
+Install (or update from 1.0 or 1.5)
+-----------------------------------
 1. Close the game and extract the ZIP.
 2. Run "Install ViceWave.bat". Setup checks Node.js first because it runs
    the installer. If it is missing, setup offers to install it with WinGet.
-3. Enter the game and build folders once. Setup installs missing Kerosene
-   and ViceHook into that build from the official release, then checks
-   FFmpeg and yt-dlp and installs missing copies through WinGet.
-4. Review the selected folders and confirm the ViceWave install. Setup
-   patches the WKTT icon and lets you choose a music folder.
+3. Paste or drag your game folder and your build folder (VODKA, LARP,
+   LARP More Better, SHADDER, Kelvaroq, VIctory, Darner, Foxhound, Ocean
+   Drive, or their .exe / mods / plugins folder). Setup automatically
+   detects your runner layout (ViceHook mods\ or VISE plugins\), installs
+   missing Kerosene 0.14.1-alpha from the official release, and checks
+   FFmpeg and yt-dlp through WinGet.
+4. Review the detected build and target folder, then confirm. Setup backs
+   up any conflicting old radio add-on, patches the WKTT wheel icon with a
+   backup, installs SpotifyRadio.asi and the Game Mixer packet index, and
+   sets your music folder.
 5. Reopen the launcher if any Windows tools were installed. Open Kerosene >
    Addons > ViceWave, switch on Enabled, and tune to the WKTT slot.
 
@@ -18,8 +23,8 @@ WinGet comes with Microsoft App Installer. Already installed dependencies
 are reused. If WinGet is unavailable, install the prerequisites from their
 official sites and run the same setup again.
 
-Updating from ViceWave 1.0 needs nothing special: run setup over it. Your
-ViceWave settings carry over and the 1.0 add-on is kept as
+Updating from ViceWave 1.0 or 1.5 needs nothing special: run setup over it.
+Your ViceWave settings carry over and the previous add-on is kept as
 SpotifyRadio.asi.previous (it never loads).
 
 Make the station yours
@@ -48,11 +53,19 @@ Out of the wheel: hold the right stick in, then X previous, B next, A volume.
 
 Audio
 -----
-Player starts on Any Music: whatever plays on Windows (Spotify, YouTube in a
-browser, VLC...). For your own files choose Local Files.
+Player starts on Any Music: whatever plays on Windows (Spotify, Spotifast,
+YouTube in a browser, VLC...). Auto-Route App Audio is on by default:
+ViceWave automatically routes your music app to an unused silent Windows
+output while Vice Spotify plays and restores it on pause or exit. No manual
+Volume Mixer setup is needed when you have a second output device.
 
-To capture a desktop player, send the app to a separate silent Windows
-output, keep it unmuted, and leave the game on your usual output.
+For your own files choose Local Files. Local Files supports gapless
+playback, equal-power crossfade (0-10 s under Music Library > Crossfade),
+and optional Gameplay Mood Playlists (drop tracks into Chase, HighSpeed,
+Rain, or Night subfolders and switch on Music Library > Mood Playlists).
+
+Player Card > Dynamic Accent Theme (on by default) tints the animated card
+and radio wheel seek strip to match the current track's album art.
 
 Menu
 ----
@@ -90,7 +103,8 @@ Uninstall
 ---------
 "Uninstall ViceWave.bat" removes the add-on, restores the stock WKTT icon and
 moves ViceWaveTools to a backup folder. The station folder stays.
-"Make ViceWave Log.bat" saves a diagnostic report to your Desktop.
+"Make ViceWave Log.bat" saves a diagnostic report to your Desktop (reads
+ViceHook.log and VISE's vise.log automatically).
 
 Licenses: LICENSE (ViceWave, GPL-3.0), THIRD-PARTY-NOTICES.txt and the
 licenses folder for everything else in this ZIP.

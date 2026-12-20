@@ -85,8 +85,14 @@ function hasViseBridge(dir) {
 export function keroseneTarget(input) {
     const candidate = path.resolve(input);
     let build = fs.statSync(candidate).isFile() ? path.dirname(candidate) : candidate;
-    const leaf = path.basename(build).toLowerCase();
+    let leaf = path.basename(build).toLowerCase();
     if (leaf === 'mods' || leaf === 'plugins') build = path.dirname(build);
+    leaf = path.basename(build).toLowerCase();
+    if (leaf === 'native' && path.basename(path.dirname(build)).toLowerCase() === 'bin') {
+        build = path.resolve(build, '..', '..');
+    } else if (leaf === 'bin' && fs.existsSync(path.join(path.dirname(build), 'vise-kelvaroq'))) {
+        build = path.dirname(build);
+    }
 
     // VISE runners (LarpMoreBetter, Kelvaroq, VODKA with VISE) keep ViceHook.dll beside plugins\ and load Kerosene.asi from plugins\.
     for (const dir of [build, path.join(build, 'bin'), path.join(build, 'engine'), path.join(build, 'vise-kelvaroq')]) {

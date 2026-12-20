@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { discover, inspect, installAddon, findOldAddons, backupOldAddons, restoreOldAddons } from '../installer/installer-menu.mjs';
+import { detectBuildName, discover, inspect, installAddon, findOldAddons, backupOldAddons, restoreOldAddons } from '../installer/installer-menu.mjs';
 import { keroseneTarget } from '../installer/installer-extras.mjs';
 import { uninstallPlan, uninstall, buildReport, iconFiles } from '../installer/installer-tools.mjs';
 
@@ -116,6 +116,8 @@ test('discovers and handles LARP, LarpMoreBetter (VISE), SHADDER, and Kelvaroq (
     binary(path.join(shadderMods, 'ViceHook.dll'), true);
     binary(path.join(shadderMods, 'Kerosene.asi'), true);
     assert.deepEqual(discover(game, shadder).mods, [shadderMods]);
+    assert.deepEqual(discover(game, path.join(shadder, 'engine', 'shadder-v10-engine.exe')).mods, [shadderMods]);
+    assert.equal(detectBuildName(shadderMods), 'SHADDER');
     assert.equal(keroseneTarget(shadder).modsDir, shadderMods);
     assert.equal(keroseneTarget(path.join(shadder, 'engine')).modsDir, shadderMods);
 
@@ -126,6 +128,7 @@ test('discovers and handles LARP, LarpMoreBetter (VISE), SHADDER, and Kelvaroq (
     binary(path.join(larpMods, 'ViceHook.dll'), true);
     binary(path.join(larpMods, 'Kerosene.asi'), true);
     assert.deepEqual(discover(game, larp).mods, [larpMods]);
+    assert.equal(detectBuildName(larpMods), 'LARP');
     const larpTarget = keroseneTarget(larp);
     assert.equal(larpTarget.mode, 'larp-bat');
     assert.equal(larpTarget.variant, 'larp');
@@ -139,6 +142,8 @@ test('discovers and handles LARP, LarpMoreBetter (VISE), SHADDER, and Kelvaroq (
     fs.writeFileSync(path.join(lmb, 'bin', 'vise.ini'), 'plugins_dir=plugins\n');
     binary(path.join(lmbPlugins, 'Kerosene.asi'), true);
     assert.deepEqual(discover(game, lmb).mods, [lmbPlugins]);
+    assert.deepEqual(discover(game, path.join(lmb, 'bin', 'larp.exe')).mods, [lmbPlugins]);
+    assert.equal(detectBuildName(lmbPlugins), 'LARP More Better (VISE)');
     assert.equal(inspect(game, path.join(lmb, 'bin', 'ViceHook.dll')).mods, lmbPlugins);
     assert.equal(keroseneTarget(lmb).mode, 'vise-plugins');
     assert.equal(keroseneTarget(lmb).modsDir, lmbPlugins);
@@ -152,8 +157,11 @@ test('discovers and handles LARP, LarpMoreBetter (VISE), SHADDER, and Kelvaroq (
     fs.writeFileSync(path.join(kelv, 'vise-kelvaroq', 'vise.log'), '[INFO] loaded plain ASI Kerosene.asi\n[INFO] vicewave: WKTT replaced at slot 20\n');
     binary(path.join(kelvPlugins, 'Kerosene.asi'), true);
     assert.deepEqual(discover(game, kelv).mods, [kelvPlugins]);
+    assert.deepEqual(discover(game, path.join(kelv, 'bin', 'native', 'kelvaroq-engine.exe')).mods, [kelvPlugins]);
+    assert.equal(detectBuildName(kelvPlugins), 'Kelvaroq (VISE)');
     assert.equal(keroseneTarget(kelv).mode, 'vise-plugins');
     assert.equal(keroseneTarget(kelv).modsDir, kelvPlugins);
+    assert.equal(keroseneTarget(path.join(kelv, 'bin', 'native', 'kelvaroq-engine.exe')).modsDir, kelvPlugins);
 
     // Old adapter inside plugins\ must not be double-counted when target itself is plugins\.
     binary(path.join(kelvPlugins, 'SpotifyRadioAmbient.asi'), true);
