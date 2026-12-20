@@ -6,13 +6,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.6"><img src="https://img.shields.io/badge/download-v1.6-f2f4f6?style=for-the-badge" alt="Download ViceWave v1.6"></a>
+  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.7"><img src="https://img.shields.io/badge/download-v1.7-ff2e88?style=for-the-badge" alt="Download ViceWave v1.7"></a>
 </p>
 
 <p align="center">
+  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases"><img src="https://img.shields.io/github/downloads/Yannam-Builds/spotify-radio-kerosene/total?color=ff2e88&label=downloads" alt="Total Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-3C8D72" alt="GPL-3.0 license"></a>
   <a href="#download-and-install"><img src="https://img.shields.io/badge/Windows-x64-4d8edb" alt="Windows x64"></a>
-  <a href="#requirements"><img src="https://img.shields.io/badge/Kerosene-ViceHook-6c647a" alt="Kerosene on ViceHook"></a>
+  <a href="#download-and-install"><img src="https://img.shields.io/badge/Kerosene_or_Standalone-ViceHook_%2F_VISE-6c647a" alt="Kerosene or Standalone on ViceHook / VISE"></a>
 </p>
 
 <p align="center">
@@ -39,38 +40,53 @@ Ten seconds of driving with Vice Spotify on. Click it for the full clip (1:24, 7
 
 ## Download and install
 
-Get `ViceWave-1.6.0-win64.zip` from [ViceWave v1.6](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.6). `SHA256SUMS.txt` covers it. Updating from 1.0 or 1.5 works the same way: run the new setup over it, your settings and station artwork stay.
+Get **ViceWave v1.7.0** from the [v1.7 Release Page](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.7). Both installers include **Kerosene Edition** (`SpotifyRadio.asi`) and **Standalone Edition — No Kerosene** (`ViceWaveStandalone.asi`):
 
-1. Close the game, extract the ZIP, and run **Install ViceWave.bat**.
-2. Setup checks Node.js first. If it is missing, setup offers to install the LTS release through WinGet.
-3. Paste or drag your game folder and your build folder (**VODKA**, **LARP**, **LARP More Better**, **SHADDER**, **Kelvaroq**, **VIctory**, **Darner**, **Foxhound**, or **Ocean Drive**). Setup automatically detects your runner layout (ViceHook `mods\` or VISE `plugins\`), installs missing Kerosene `0.14.1-alpha` from the official release, and checks FFmpeg and yt-dlp through WinGet.
-4. Confirm the detected build and target folder, and choose a music folder. Setup backs up any conflicting old radio add-on, installs `SpotifyRadio.asi` and the Game Mixer packet index, and patches the WKTT icon with a backup.
-5. Reopen the launcher if Windows tools were installed. In game, open **Kerosene > Addons > ViceWave**, switch on **Enabled**, and tune to **Vice Spotify**.
+| Installer | Direct Download | VirusTotal | Best For |
+|---|---|---|---|
+| **GUI Windows Installer (`.msi`)** *(Recommended)* | [ViceWave-1.7.0-Setup.msi](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.7/ViceWave-1.7.0-Setup.msi) (19.2 MB) | [0 / 62](https://www.virustotal.com/gui/file/dde69a1ec773fd02de886ee77499bb38e2fc657a87e1f4c5581016cf40d8d48d) | Zero Node.js or runtime needed, bilingual **English / Español** GUI (`ViceWaveStudio`), one-click Kerosene or Standalone setup |
+| **Portable `.bat` Installer (`.zip`)** | [ViceWave-1.7.0-win64.zip](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.7/ViceWave-1.7.0-win64.zip) (20.3 MB) | [0 / 67](https://www.virustotal.com/gui/file/ba9cf227d56c709c43750db40316c6b4265def98e91847bcad1450541cf068a5) | Classic `Install ViceWave.bat` or manual drag-and-drop install |
 
+### Option 1: GUI `.msi` Installer (Recommended)
+
+1. Close the game and run **`ViceWave-1.7.0-Setup.msi`** *(if Windows SmartScreen shows "Unknown publisher" on the unsigned `.msi`, click **More info -> Run anyway**)*.
+2. **ViceWave Setup** launches automatically on Finish (switch between **English** and **Español** in the bottom-left).
+3. Choose **Kerosene Edition** (`SpotifyRadio.asi`) or **Standalone (No Kerosene)** (`ViceWaveStandalone.asi`).
+4. Select your game folder and emulator folder (or click **Scan** to auto-detect **VODKA**, **LARP**, **LARP More Better (VISE)**, **SHADDER**, **Kelvaroq (VISE)**, **ZonX**, **VIctory**, **Darner**, **Foxhound**, or **Ocean Drive**), then click **Install ViceWave**.
+5. Launch the game and tune to **Vice Spotify**:
+   - **Standalone Edition:** Press **`Ctrl + F7`** (keyboard) or **`RB + D-Pad Down`** (controller) to open the animated in-game live editor.
+   - **Kerosene Edition:** Open **Kerosene > Addons > ViceWave** and switch on **Enabled**.
+
+### Option 2: Classic `.bat` Installer (`.zip`)
+
+1. Close the game, extract **`ViceWave-1.7.0-win64.zip`**, and run **Install ViceWave.bat**.
+2. Paste or drag your game folder and emulator folder; setup auto-detects `mods\` or VISE `plugins\`, backs up old radio add-ons, installs ViceWave + Game Mixer packet index, and patches the WKTT radio icon with a backup.
 
 ViceRPF isn't needed.
 
 ### Install by hand
 
-Setup is optional. ViceWave itself is the one file `SpotifyRadio.asi`; the admin prompt during setup comes from WinGet installing Node.js, FFmpeg or yt-dlp, not from ViceWave. To skip setup (use your runner's `mods\` folder, or `plugins\` for VISE builds where `Kerosene.asi` lives):
+Setup is optional. To skip setup (use your runner's `mods\` folder, or `plugins\` for VISE builds):
 
 1. Move any older radio station `.asi` (Spotify Radio, Larp Radio) out of the target folder.
-2. Copy `files\SpotifyRadio.asi` next to `Kerosene.asi`. Kerosene and ViceHook must already be installed.
-3. Copy `files\data\custom-index.lsix` into `<target>\Kerosene\addons\local.pranav.spotify-radio\` for Game Mixer.
-4. Optional: copy the `files\ViceWaveStation` folder next to `Kerosene.asi` for a custom station name and logo.
-5. In game, open **Kerosene > Addons > ViceWave**, switch on **Enabled**, set **Music Folder** on the Music Library page if you use Local Files, and tune to **Vice Spotify**.
+2. Copy **either** `files\ViceWaveStandalone.asi` (no Kerosene required) **or** `files\SpotifyRadio.asi` (next to `Kerosene.asi`).
+3. Copy `files\data\custom-index.lsix` into `<target>\ViceWaveData\` (Standalone) or `<target>\Kerosene\addons\local.pranav.spotify-radio\` (Kerosene) for Game Mixer.
+4. Optional: copy the `files\ViceWaveStation` folder into `<target>\` for a custom station name and logo.
 
-By hand you don't get the patched radio-wheel icon (setup changes one game UI file, with a backup), YouTube imports, or Plex and Subsonic sync.
+By hand you don't get the patched radio-wheel icon (setup changes one game UI file, with a backup).
 
 ### Checksums
 
 | File | SHA-256 |
 |---|---|
-| `ViceWave-1.6.0-win64.zip` (release download) | `19413a9db773e4cfc9b4a8df7f54b1e493531f5cf46052964aac60a0d0a30bc7` |
-| `files/SpotifyRadio.asi` (the add-on, inside the zip) | `466c621f02745fcb1c02df082b39f9f9b0a813287cc7e8313481d9d5ed7b13d4` |
-| `files/data/custom-index.lsix` (Game Mixer's packet index) | `168c7aa6f509d99be57b4357eda9532d20d39670937266fb7b17df131b10963c` |
+| `ViceWave-1.7.0-Setup.msi` | `dde69a1ec773fd02de886ee77499bb38e2fc657a87e1f4c5581016cf40d8d48d` |
+| `ViceWave-1.7.0-win64.zip` | `ba9cf227d56c709c43750db40316c6b4265def98e91847bcad1450541cf068a5` |
+| `SpotifyRadio.asi` (Kerosene Edition) | `20beebecc60c233a008c5320f877d413a17d2901d2778ac7614a32ed40aeec04` |
+| `ViceWaveStandalone.asi` (Standalone Edition) | `c53ab2102e9857ecdc30e7277e83854bce8a43eb10f373d2d4aaee339c216495` |
+| `ViceWaveStudio.exe` | `9e9a0ad1fd8aade8c14d464490651b39508d1cb56ca1d7672b9eabeab16ae533` |
+| `custom-index.lsix` (Game Mixer packet index) | `168c7aa6f509d99be57b4357eda9532d20d39670937266fb7b17df131b10963c` |
 
-Check your download in PowerShell with `Get-FileHash ViceWave-1.6.0-win64.zip`; the result must match the first line above and `SHA256SUMS.txt` on the release. The add-on is unsigned, so Windows SmartScreen may warn before setup runs.
+Verify in PowerShell with `Get-FileHash <file>` and compare against `SHA256SUMS.txt` on the release.
 
 ## Features
 
