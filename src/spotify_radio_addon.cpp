@@ -51,6 +51,8 @@ const char* const kPills[9]     = {"Top Left", "Top Centre", "Top Right", "Middl
 struct Pad { unsigned short buttons; unsigned char lt, rt; short lx, ly, rx, ry; };
 typedef BOOL (*GetPadFn)(Pad*);
 GetPadFn g_getPad = nullptr;
+typedef void (*BlockGameInputFn)(uint32_t);
+BlockGameInputFn g_blockInput = nullptr;
 constexpr unsigned short kView = 0x0020, kRS = 0x0080, kA = 0x1000, kB = 0x2000, kX = 0x4000, kY = 0x8000;
 bool g_stickShortcuts = true;   // out of the wheel: hold the right stick, then X / B / A
 
@@ -67,7 +69,8 @@ player::Settings g_librarySettings;
 std::wstring g_libraryFolder, g_libraryData;
 bool g_showLyrics = false, g_onlineLyrics = false, g_keyboard = false, g_wheelSeek = true, g_wheelPanel = false;
 bool g_seekStrip = true;
-int g_seekStripY = 34, g_seekDirection = 0;
+float g_seekStripY = 34.f;
+int g_seekDirection = 0;
 KeroItem g_sourceItem = 0;
 int g_libraryVolume = 100;
 player::Status g_libraryStatus;
@@ -75,7 +78,8 @@ bool g_libraryFailed = false, g_libraryStarted = false;
 bool g_pauseExit = true, g_pauseUnfocused = false, g_resumeFocus = false;
 int g_seekStep = 10, g_volumeStep = 5, g_holdMs = 1200, g_controlPreset = 0;
 bool g_holdControls = false;
-int g_lyricsX = 50, g_lyricsY = 82, g_lyricsSize = 21;
+float g_lyricsX = 50.f, g_lyricsY = 82.f;
+int g_lyricsSize = 21;
 const char* const kControlPresets[] = {"Both", "Automatic", "Xbox", "PlayStation", "Keyboard"};
 bool g_lastPad = false;
 std::wstring g_removeTrack;
@@ -83,9 +87,9 @@ std::wstring g_removeTrack;
 // The card
 int  g_card   = 1;    // 0 off, 1 briefly after a change, 2 always (full card), 3 always (pill 2 s after a change)
 double g_pillAt = 0;  // Show Card 3: the full card until then, the pill after
-int g_cardX = 100;
-int g_cardY = 0;
-int  g_size   = 100;  // percent
+float g_cardX = 100.f;
+float g_cardY = 0.f;
+float g_size  = 100.f;  // percent
 
 double g_clock = 0;
 double g_showUntil = 0;
@@ -995,13 +999,14 @@ void KEROSENE_CALL onTick(void*, double dt) {
         }
     }
     trackWheelHold(GetTickCount64());
-    readWheel();
 #ifdef VICEWAVE_STANDALONE
     if (!standaloneEditorOpen()) {
+        readWheel();
         readStickShortcuts(GetTickCount64());
         if (g_enabled && g_keyboard) readKeyboard();
     }
 #else
+    readWheel();
     readStickShortcuts(GetTickCount64());
     if (g_enabled && g_keyboard) readKeyboard();
 #endif
@@ -1623,8 +1628,8 @@ void KEROSENE_CALL onControlPreset(void*, int32_t preset) { g_controlPreset = st
 void KEROSENE_CALL onHoldControls(void*, int32_t enabled) { g_holdControls = enabled != 0; }
 void KEROSENE_CALL onStickShortcuts(void*, int32_t enabled) { g_stickShortcuts = enabled != 0; }
 void KEROSENE_CALL onHoldTime(void*, int32_t ms) { g_holdMs = std::clamp(ms, 300, 4000); }
-void KEROSENE_CALL onLyricsX(void*, int32_t position) { g_lyricsX = std::clamp(position, 10, 90); }
-void KEROSENE_CALL onLyricsY(void*, int32_t position) { g_lyricsY = std::clamp(position, 10, 95); }
+void KEROSENE_CALL onLyricsX(void*, int32_t position) { g_lyricsX = static_cast<float>(std::clamp(position, 10, 90)); }
+void KEROSENE_CALL onLyricsY(void*, int32_t position) { g_lyricsY = static_cast<float>(std::clamp(position, 10, 95)); }
 void KEROSENE_CALL onLyricsSize(void*, int32_t size) { g_lyricsSize = std::clamp(size, 12, 38); }
 void KEROSENE_CALL onSeekStep(void*, int32_t seconds) { g_seekStep = std::clamp(seconds, 1, 60); }
 void KEROSENE_CALL onVolumeStep(void*, int32_t step) { g_volumeStep = std::clamp(step, 1, 25); }
@@ -1660,7 +1665,7 @@ void KEROSENE_CALL txtMood(void*, char* out, uint32_t cap) {
     snprintf(out, cap, "%s", name);
 }
 void KEROSENE_CALL onSeekStrip(void*, int32_t enabled) { g_seekStrip = enabled != 0; }
-void KEROSENE_CALL onSeekStripY(void*, int32_t height) { g_seekStripY = std::clamp(height, 18, 50); }
+void KEROSENE_CALL onSeekStripY(void*, int32_t height) { g_seekStripY = static_cast<float>(std::clamp(height, 18, 50)); }
 void KEROSENE_CALL onWheelPanel(void*, int32_t enabled) { g_wheelPanel = enabled != 0; }
 void KEROSENE_CALL onWheelTrack(void*, int32_t enabled) { native_listening::showTrack = enabled != 0; }
 void KEROSENE_CALL onWheelSeek(void*, int32_t enabled) { g_wheelSeek = enabled != 0; }
@@ -1695,9 +1700,9 @@ void KEROSENE_CALL txtLibrary(void*, char* out, uint32_t cap) {
 }
 void KEROSENE_CALL onPauseExit(void*, int32_t v) { g_pauseExit = v != 0; }
 void KEROSENE_CALL onCard(void*, int32_t v)      { g_card = std::clamp(v, 0, 3); }
-void KEROSENE_CALL onCardX(void*, int32_t v) { g_cardX = std::clamp(v, 0, 100); preview(); }
-void KEROSENE_CALL onCardY(void*, int32_t v) { g_cardY = std::clamp(v, 0, 100); preview(); }
-void KEROSENE_CALL onSize(void*, int32_t v)      { g_size = v < 50 ? 50 : (v > 200 ? 200 : v); preview(); }
+void KEROSENE_CALL onCardX(void*, int32_t v) { g_cardX = static_cast<float>(std::clamp(v, 0, 100)); preview(); }
+void KEROSENE_CALL onCardY(void*, int32_t v) { g_cardY = static_cast<float>(std::clamp(v, 0, 100)); preview(); }
+void KEROSENE_CALL onSize(void*, int32_t v)      { g_size = static_cast<float>(std::clamp(v, 50, 200)); preview(); }
 void KEROSENE_CALL onPreview(void*)              { preview(); }
 void KEROSENE_CALL onStyle(void*, int32_t v)     { g_style = v == 0 ? 0 : 1; preview(); }
 void KEROSENE_CALL onViz(void*, int32_t v)       { g_viz = v != 0; }
@@ -1938,6 +1943,14 @@ void loadStandaloneConfig(bool initial) {
     auto gi = [&](const wchar_t* sec, const wchar_t* key, int def) {
         return static_cast<int>(GetPrivateProfileIntW(sec, key, def, g_iniPath.c_str()));
     };
+    auto gf = [&](const wchar_t* sec, const wchar_t* key, float def) {
+        wchar_t buf[64]{};
+        GetPrivateProfileStringW(sec, key, L"", buf, static_cast<DWORD>(std::size(buf)), g_iniPath.c_str());
+        if (!buf[0]) return def;
+        wchar_t* end = nullptr;
+        const double v = wcstod(buf, &end);
+        return (end && end != buf) ? static_cast<float>(v) : def;
+    };
     onMode(nullptr, gi(L"ViceWave", L"PlayOn", 4));
     onSource(nullptr, gi(L"ViceWave", L"Player", 0));
     onPauseExit(nullptr, gi(L"ViceWave", L"PauseOnExit", 1));
@@ -1949,22 +1962,22 @@ void loadStandaloneConfig(bool initial) {
     onStyle(nullptr, gi(L"PlayerCard", L"CardStyle", 1));
     onDynamicTheme(nullptr, gi(L"PlayerCard", L"AlbumArtAccent", 1));
     onShrink(nullptr, gi(L"PlayerCard", L"PillPosition", 7));
-    onCardX(nullptr, gi(L"PlayerCard", L"CardX", 100));
-    onCardY(nullptr, gi(L"PlayerCard", L"CardY", 0));
-    onSize(nullptr, gi(L"PlayerCard", L"CardSize", 100));
+    g_cardX = std::clamp(gf(L"PlayerCard", L"CardX", 100.f), 0.f, 100.f);
+    g_cardY = std::clamp(gf(L"PlayerCard", L"CardY", 0.f), 0.f, 100.f);
+    g_size = std::clamp(gf(L"PlayerCard", L"CardSize", 100.f), 50.f, 200.f);
     onViz(nullptr, gi(L"PlayerCard", L"Visualizer", 0));
 
     onLyrics(nullptr, gi(L"Lyrics", L"SyncedLyrics", 0));
     onOnlineLyrics(nullptr, gi(L"Lyrics", L"FindLyricsOnline", 0));
-    onLyricsX(nullptr, gi(L"Lyrics", L"LyricsX", 50));
-    onLyricsY(nullptr, gi(L"Lyrics", L"LyricsY", 82));
+    g_lyricsX = std::clamp(gf(L"Lyrics", L"LyricsX", 50.f), 10.f, 90.f);
+    g_lyricsY = std::clamp(gf(L"Lyrics", L"LyricsY", 82.f), 10.f, 95.f);
     onLyricsSize(nullptr, gi(L"Lyrics", L"LyricsSize", 21));
 
     onControlPreset(nullptr, gi(L"RadioWheel", L"WheelControls", 0));
     onWheelPanel(nullptr, gi(L"RadioWheel", L"ControlsPanel", 0));
     onWheelTrack(nullptr, gi(L"RadioWheel", L"TrackAndArtist", 1));
     onSeekStrip(nullptr, gi(L"RadioWheel", L"SeekStrip", 1));
-    onSeekStripY(nullptr, gi(L"RadioWheel", L"SeekStripY", 34));
+    g_seekStripY = std::clamp(gf(L"RadioWheel", L"SeekStripY", 34.f), 18.f, 50.f);
     onWheelSeek(nullptr, gi(L"RadioWheel", L"TriggerSeeking", 1));
     onSeekStep(nullptr, gi(L"RadioWheel", L"SeekStep", 10));
 
@@ -2022,16 +2035,16 @@ void saveStandaloneConfig() {
         "CardStyle=%d\r\n"
         "AlbumArtAccent=%d\r\n"
         "PillPosition=%d\r\n"
-        "CardX=%d\r\n"
-        "CardY=%d\r\n"
-        "CardSize=%d\r\n"
+        "CardX=%.1f\r\n"
+        "CardY=%.1f\r\n"
+        "CardSize=%.1f\r\n"
         "Visualizer=%d\r\n"
         "\r\n"
         "[Lyrics]\r\n"
         "SyncedLyrics=%d\r\n"
         "FindLyricsOnline=%d\r\n"
-        "LyricsX=%d\r\n"
-        "LyricsY=%d\r\n"
+        "LyricsX=%.1f\r\n"
+        "LyricsY=%.1f\r\n"
         "LyricsSize=%d\r\n"
         "\r\n"
         "[RadioWheel]\r\n"
@@ -2039,7 +2052,7 @@ void saveStandaloneConfig() {
         "ControlsPanel=%d\r\n"
         "TrackAndArtist=%d\r\n"
         "SeekStrip=%d\r\n"
-        "SeekStripY=%d\r\n"
+        "SeekStripY=%.1f\r\n"
         "TriggerSeeking=%d\r\n"
         "SeekStep=%d\r\n"
         "\r\n"
@@ -2083,6 +2096,8 @@ void saveStandaloneConfig() {
 struct StandaloneEditor {
     bool open = false;
     bool usingPad = false;
+    bool tabFocused = false;
+    bool blockLinger = false;
     int tab = 0;
     int selected[4] = {0, 0, 0, 0};
     int pulseDir = 0;
@@ -2135,9 +2150,13 @@ void editorMarkChanged(int dir) {
 void editorAdjust(int dir, bool fast) {
     const int tab = g_editor.tab;
     const int row = g_editor.selected[tab];
-    const int step2 = fast ? 3 : 1;
-    const int stepPct = fast ? 3 : 2;
+    const int stepInt = fast ? 2 : 1;
+    const float stepFine = fast ? 1.5f : 0.5f;
+    const float stepSeek = fast ? 1.0f : 0.5f;
     auto wrap = [](int v, int d, int n) { return (v + d + n) % n; };
+    auto snapHalf = [](float v, float lo, float hi) {
+        return std::clamp(std::round(v * 2.f) * 0.5f, lo, hi);
+    };
 
     if (tab == 0) {
         switch (row) {
@@ -2153,9 +2172,9 @@ void editorAdjust(int dir, bool fast) {
         switch (row) {
             case 0: onCard(nullptr, wrap(g_card, dir, 4)); preview(); break;
             case 1: onStyle(nullptr, g_style == 0 ? 1 : 0); break;
-            case 2: onCardX(nullptr, std::clamp(g_cardX + dir * stepPct, 0, 100)); break;
-            case 3: onCardY(nullptr, std::clamp(g_cardY + dir * stepPct, 0, 100)); break;
-            case 4: onSize(nullptr, std::clamp(g_size + dir * stepPct, 60, 150)); break;
+            case 2: g_cardX = snapHalf(g_cardX + dir * stepFine, 0.f, 100.f); preview(); break;
+            case 3: g_cardY = snapHalf(g_cardY + dir * stepFine, 0.f, 100.f); preview(); break;
+            case 4: g_size = snapHalf(g_size + dir * stepFine, 60.f, 150.f); preview(); break;
             case 5: onShrink(nullptr, wrap(g_shrink, dir, 9)); g_editor.pillPreviewUntil = g_clock + 2.2; break;
             case 6: onDynamicTheme(nullptr, g_dynamicTheme ? 0 : 1); break;
             case 7: onViz(nullptr, g_viz ? 0 : 1); preview(); break;
@@ -2164,12 +2183,12 @@ void editorAdjust(int dir, bool fast) {
         switch (row) {
             case 0: onLyrics(nullptr, g_showLyrics ? 0 : 1); break;
             case 1: onOnlineLyrics(nullptr, g_onlineLyrics ? 0 : 1); break;
-            case 2: onLyricsX(nullptr, std::clamp(g_lyricsX + dir * stepPct, 10, 90)); break;
-            case 3: onLyricsY(nullptr, std::clamp(g_lyricsY + dir * stepPct, 10, 95)); break;
-            case 4: onLyricsSize(nullptr, std::clamp(g_lyricsSize + dir * step2, 12, 38)); break;
+            case 2: g_lyricsX = snapHalf(g_lyricsX + dir * stepFine, 10.f, 90.f); break;
+            case 3: g_lyricsY = snapHalf(g_lyricsY + dir * stepFine, 10.f, 95.f); break;
+            case 4: onLyricsSize(nullptr, std::clamp(g_lyricsSize + dir * stepInt, 12, 38)); break;
             case 5: onControlPreset(nullptr, wrap(g_controlPreset, dir, 5)); break;
             case 6: onSeekStrip(nullptr, g_seekStrip ? 0 : 1); break;
-            case 7: onSeekStripY(nullptr, std::clamp(g_seekStripY + dir, 18, 50)); g_editor.seekPreviewUntil = g_clock + 2.5; break;
+            case 7: g_seekStripY = snapHalf(g_seekStripY + dir * stepSeek, 18.f, 50.f); g_editor.seekPreviewUntil = g_clock + 2.5; break;
         }
     } else if (tab == 3) {
         switch (row) {
@@ -2208,29 +2227,59 @@ void standaloneEditorTick() {
     const bool hasPad = focused && g_getPad && g_getPad(&pad);
     constexpr unsigned short kUp = 0x0001, kDown = 0x0002, kLeft = 0x0004, kRight = 0x0008, kLB = 0x0100, kRB = 0x0200;
 
-    // Toggle: Ctrl+F7 (keyboard) or LB+View (controller when wheel is closed)
+    // Toggle: Ctrl+F7 (keyboard) or LB+D-Pad Right / LB+View (controller when wheel is closed)
     const bool ctrlF7 = keyDown(VK_CONTROL) && keyDown(VK_F7);
-    const bool padCombo = hasPad && !viceWheelOpen(GetTickCount64()) && (pad.buttons & kLB) && (pad.buttons & kView);
+    const bool padCombo = hasPad && !viceWheelOpen(GetTickCount64()) && (pad.buttons & kLB) &&
+                          ((pad.buttons & kRight) || (pad.buttons & kView));
     if ((ctrlF7 && !g_editor.prevToggle) || (padCombo && !g_editor.prevPadToggle)) {
         g_editor.open = !g_editor.open;
         g_editor.usingPad = padCombo && !ctrlF7;
-        if (!g_editor.open && g_editor.dirtySave) {
-            g_editor.dirtySave = false;
-            saveStandaloneConfig();
+        g_editor.tabFocused = false;
+        if (!g_editor.open) {
+            g_editor.blockLinger = true;
+            if (g_editor.dirtySave) {
+                g_editor.dirtySave = false;
+                saveStandaloneConfig();
+            }
+        } else if (g_editor.tab == 1) {
+            preview();
         }
-        if (g_editor.open && g_editor.tab == 1) preview();
     }
     g_editor.prevToggle = ctrlF7;
     g_editor.prevPadToggle = padCombo;
 
-    if (!g_editor.open) return;
+    auto anyMenuControlHeld = [&]() {
+        if (keyDown(VK_F7) || keyDown(VK_ESCAPE) || keyDown(VK_BACK) || keyDown(VK_RETURN) || keyDown(VK_SPACE) ||
+            keyDown(VK_UP) || keyDown(VK_DOWN) || keyDown(VK_LEFT) || keyDown(VK_RIGHT) ||
+            keyDown(VK_NUMPAD8) || keyDown(VK_NUMPAD2) || keyDown(VK_NUMPAD4) || keyDown(VK_NUMPAD6) ||
+            keyDown(VK_NUMPAD5) || keyDown(VK_NUMPAD0) || keyDown('Q') || keyDown('E') || keyDown(VK_TAB))
+            return true;
+        if (hasPad && (pad.buttons & (kUp | kDown | kLeft | kRight | kA | kB | kLB | kRB | kView)))
+            return true;
+        return false;
+    };
 
-    // Close: Esc / Backspace / Pad B
-    const bool closeKey = keyDown(VK_ESCAPE) || keyDown(VK_BACK);
+    if (!g_editor.open) {
+        if (g_editor.blockLinger) {
+            if (anyMenuControlHeld()) {
+                if (g_blockInput) g_blockInput(1u | 2u);  // VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV
+            } else {
+                g_editor.blockLinger = false;
+            }
+        }
+        return;
+    }
+
+    // Block game keyboard + pad nav every frame while open (just like Kerosene)
+    if (g_blockInput) g_blockInput(1u | 2u);
+
+    // Close: Esc / Backspace / Numpad 0 / Pad B
+    const bool closeKey = keyDown(VK_ESCAPE) || keyDown(VK_BACK) || keyDown(VK_NUMPAD0);
     const bool closePad = hasPad && (pad.buttons & kB);
     const bool closeNow = closeKey || closePad;
     if (closeNow && !g_editor.prevClose) {
         g_editor.open = false;
+        g_editor.blockLinger = true;
         if (g_editor.dirtySave) {
             g_editor.dirtySave = false;
             saveStandaloneConfig();
@@ -2240,10 +2289,10 @@ void standaloneEditorTick() {
     }
     g_editor.prevClose = closeNow;
 
-    // Tab switching: Q / E / Tab (keyboard) or LB / RB (controller)
+    // Tab switching: Q / E / Tab (keyboard) or LB / RB (controller, ignored while holding toggle combo)
     const bool tabLKey = keyDown('Q');
     const bool tabRKey = keyDown('E') || keyDown(VK_TAB);
-    const bool tabLPad = hasPad && (pad.buttons & kLB) && !(pad.buttons & kView);
+    const bool tabLPad = hasPad && (pad.buttons & kLB) && !(pad.buttons & (kView | kRight));
     const bool tabRPad = hasPad && (pad.buttons & kRB);
     const bool tabL = tabLKey || tabLPad;
     const bool tabR = tabRKey || tabRPad;
@@ -2259,55 +2308,87 @@ void standaloneEditorTick() {
     g_editor.prevTabL = tabL;
     g_editor.prevTabR = tabR;
 
-    // Up / Down navigation with smooth hold-repeat
-    const bool upK = keyDown(VK_UP), dnK = keyDown(VK_DOWN);
+    // Up / Down navigation (D-Pad, Arrows, Numpad 8/2); Up from Row 0 focuses Tab Bar for pure D-Pad tab switching!
+    const bool upK = keyDown(VK_UP) || keyDown(VK_NUMPAD8);
+    const bool dnK = keyDown(VK_DOWN) || keyDown(VK_NUMPAD2);
     const bool upP = hasPad && (pad.buttons & kUp), dnP = hasPad && (pad.buttons & kDown);
     const int ud = (upK || upP) ? -1 : (dnK || dnP) ? 1 : 0;
+    auto stepVertical = [&](int dir) {
+        const int n = editorTabCount(g_editor.tab);
+        if (g_editor.tabFocused) {
+            g_editor.tabFocused = false;
+            g_editor.selected[g_editor.tab] = dir > 0 ? 0 : (n - 1);
+        } else if (dir < 0 && g_editor.selected[g_editor.tab] == 0) {
+            g_editor.tabFocused = true;
+        } else if (dir > 0 && g_editor.selected[g_editor.tab] == n - 1) {
+            g_editor.tabFocused = true;
+        } else {
+            g_editor.selected[g_editor.tab] = (g_editor.selected[g_editor.tab] + dir + n) % n;
+        }
+    };
     if (ud != 0) {
         g_editor.usingPad = (upP || dnP) && !(upK || dnK);
         if (ud != g_editor.holdUD) {
             g_editor.holdUD = ud;
-            const int n = editorTabCount(g_editor.tab);
-            g_editor.selected[g_editor.tab] = (g_editor.selected[g_editor.tab] + ud + n) % n;
+            stepVertical(ud);
             g_editor.nextUD = g_clock + 0.30;
         } else if (g_clock >= g_editor.nextUD) {
-            const int n = editorTabCount(g_editor.tab);
-            g_editor.selected[g_editor.tab] = (g_editor.selected[g_editor.tab] + ud + n) % n;
+            stepVertical(ud);
             g_editor.nextUD = g_clock + 0.095;
         }
     } else {
         g_editor.holdUD = 0;
     }
 
-    // Left / Right adjust with smooth accelerated slider repeat
-    const bool ltK = keyDown(VK_LEFT), rtK = keyDown(VK_RIGHT);
-    const bool ltP = hasPad && (pad.buttons & kLeft), rtP = hasPad && (pad.buttons & kRight);
+    // Left / Right adjust (D-Pad, Arrows, Numpad 4/6) — switches tabs when Tab Bar is focused, else adjusts row
+    const bool ltK = keyDown(VK_LEFT) || keyDown(VK_NUMPAD4);
+    const bool rtK = keyDown(VK_RIGHT) || keyDown(VK_NUMPAD6);
+    const bool ltP = hasPad && (pad.buttons & kLeft);
+    const bool rtP = hasPad && (pad.buttons & kRight) && !(pad.buttons & kLB);
     const int lr = (ltK || ltP) ? -1 : (rtK || rtP) ? 1 : 0;
     if (lr != 0) {
         g_editor.usingPad = (ltP || rtP) && !(ltK || rtK);
-        const bool isSlider = editorRowIsSlider(g_editor.tab, g_editor.selected[g_editor.tab]);
-        if (lr != g_editor.holdLR) {
-            g_editor.holdLR = lr;
-            g_editor.lrTicks = 0;
-            editorAdjust(lr, false);
-            g_editor.nextLR = g_clock + (isSlider ? 0.24 : 0.32);
-        } else if (g_clock >= g_editor.nextLR) {
-            ++g_editor.lrTicks;
-            editorAdjust(lr, isSlider && g_editor.lrTicks > 8);
-            g_editor.nextLR = g_clock + (isSlider ? 0.045 : 0.15);
+        if (g_editor.tabFocused) {
+            if (lr != g_editor.holdLR) {
+                g_editor.holdLR = lr;
+                g_editor.tab = (g_editor.tab + lr + 4) % 4;
+                if (g_editor.tab == 1) preview();
+                g_editor.nextLR = g_clock + 0.28;
+            } else if (g_clock >= g_editor.nextLR) {
+                g_editor.tab = (g_editor.tab + lr + 4) % 4;
+                if (g_editor.tab == 1) preview();
+                g_editor.nextLR = g_clock + 0.16;
+            }
+        } else {
+            const bool isSlider = editorRowIsSlider(g_editor.tab, g_editor.selected[g_editor.tab]);
+            if (lr != g_editor.holdLR) {
+                g_editor.holdLR = lr;
+                g_editor.lrTicks = 0;
+                editorAdjust(lr, false);
+                g_editor.nextLR = g_clock + (isSlider ? 0.24 : 0.32);
+            } else if (g_clock >= g_editor.nextLR) {
+                ++g_editor.lrTicks;
+                editorAdjust(lr, isSlider && g_editor.lrTicks > 8);
+                g_editor.nextLR = g_clock + (isSlider ? 0.045 : 0.15);
+            }
         }
     } else {
         g_editor.holdLR = 0;
         g_editor.lrTicks = 0;
     }
 
-    // Enter / Space / Pad A to toggle or step forward
-    const bool cfK = keyDown(VK_RETURN) || keyDown(VK_SPACE);
+    // Enter / Space / Numpad 5 / Pad A to toggle or step forward (or enter Row 0 from Tab Bar)
+    const bool cfK = keyDown(VK_RETURN) || keyDown(VK_SPACE) || keyDown(VK_NUMPAD5);
     const bool cfP = hasPad && (pad.buttons & kA);
     const bool cf = cfK || cfP;
     if (cf && !g_editor.prevConfirm) {
         g_editor.usingPad = cfP && !cfK;
-        editorAdjust(1, false);
+        if (g_editor.tabFocused) {
+            g_editor.tabFocused = false;
+            g_editor.selected[g_editor.tab] = 0;
+        } else {
+            editorAdjust(1, false);
+        }
     }
     g_editor.prevConfirm = cf;
 }
@@ -2318,13 +2399,13 @@ vicefx::EditorState standaloneEditorState() {
     s.open = g_editor.open;
     if (!s.open) return s;
     s.tab = g_editor.tab;
-    s.selected = g_editor.selected[g_editor.tab];
+    s.selected = g_editor.tabFocused ? -1 : g_editor.selected[g_editor.tab];
     s.pulseDir = g_editor.pulseDir;
     s.pulseSeq = g_editor.pulseSeq;
     s.tabs = {L"Player", L"Card", L"Lyrics", L"Library"};
     s.subtitle = g_clock < g_editor.savedUntil ? L"Saved" : L"Live Editor";
     s.hint = g_editor.usingPad
-        ? L"LB/RB Tab  \u00b7  D-Pad Adjust  \u00b7  B Close"
+        ? L"D-Pad Navigate  \u00b7  A Toggle  \u00b7  B Close"
         : L"Ctrl+F7 Close  \u00b7  Q/E Tab  \u00b7  Arrows Adjust";
 
     auto addToggle = [&](const wchar_t* label, bool on) {
@@ -2342,13 +2423,23 @@ vicefx::EditorState standaloneEditorState() {
         it.value = val;
         s.items.push_back(std::move(it));
     };
-    auto addSlider = [&](const wchar_t* label, int val, int lo, int hi, const wchar_t* unitStr) {
+    auto addSliderInt = [&](const wchar_t* label, int val, int lo, int hi, const wchar_t* unitStr) {
         vicefx::EditorItem it;
         it.label = label;
         it.kind = vicefx::EditorKind::Slider;
         it.fraction = hi > lo ? float(val - lo) / float(hi - lo) : 0.f;
         wchar_t buf[32]{};
         swprintf_s(buf, L"%d%s", val, unitStr);
+        it.value = buf;
+        s.items.push_back(std::move(it));
+    };
+    auto addSliderPct = [&](const wchar_t* label, float val, float lo, float hi) {
+        vicefx::EditorItem it;
+        it.label = label;
+        it.kind = vicefx::EditorKind::Slider;
+        it.fraction = hi > lo ? (val - lo) / (hi - lo) : 0.f;
+        wchar_t buf[32]{};
+        swprintf_s(buf, L"%.1f%%", val);
         it.value = buf;
         s.items.push_back(std::move(it));
     };
@@ -2373,28 +2464,28 @@ vicefx::EditorState standaloneEditorState() {
     } else if (s.tab == 1) {
         addChoice(L"Show Card", kCardModeW[std::clamp(g_card, 0, 3)]);
         addChoice(L"Card Style", kCardStyleW[g_style == 0 ? 0 : 1]);
-        addSlider(L"Card X", g_cardX, 0, 100, L"%");
-        addSlider(L"Card Y", g_cardY, 0, 100, L"%");
-        addSlider(L"Card Size", g_size, 60, 150, L"%");
+        addSliderPct(L"Card X", g_cardX, 0.f, 100.f);
+        addSliderPct(L"Card Y", g_cardY, 0.f, 100.f);
+        addSliderPct(L"Card Size", g_size, 60.f, 150.f);
         addChoice(L"Pill Corner", kPillW[std::clamp(g_shrink, 0, 8)]);
         addToggle(L"Album Accent", g_dynamicTheme);
         addToggle(L"Visualizer", g_viz);
     } else if (s.tab == 2) {
         addToggle(L"Synced Lyrics", g_showLyrics);
         addToggle(L"Online Lyrics", g_onlineLyrics);
-        addSlider(L"Lyrics X", g_lyricsX, 10, 90, L"%");
-        addSlider(L"Lyrics Y", g_lyricsY, 10, 95, L"%");
-        addSlider(L"Lyrics Size", g_lyricsSize, 12, 38, L"px");
+        addSliderPct(L"Lyrics X", g_lyricsX, 10.f, 90.f);
+        addSliderPct(L"Lyrics Y", g_lyricsY, 10.f, 95.f);
+        addSliderInt(L"Lyrics Size", g_lyricsSize, 12, 38, L"px");
         addChoice(L"Wheel Prompts", kPresetW[std::clamp(g_controlPreset, 0, 4)]);
         addToggle(L"Seek Strip", g_seekStrip);
-        addSlider(L"Seek Strip Y", g_seekStripY, 18, 50, L"%");
+        addSliderPct(L"Seek Strip Y", g_seekStripY, 18.f, 50.f);
     } else {
         addToggle(L"Shuffle", g_librarySettings.shuffle);
-        addSlider(L"Crossfade", g_librarySettings.crossfade, 0, 8, L"s");
+        addSliderInt(L"Crossfade", g_librarySettings.crossfade, 0, 8, L"s");
         addToggle(L"Dynamic Mood", g_librarySettings.dynamicMood);
         addToggle(L"Radio Clock", g_librarySettings.radioClock);
         addToggle(L"Level Tracks", g_librarySettings.level);
-        addSlider(L"Loudness", static_cast<int>(std::lround(g_librarySettings.levelTarget)), -20, -8, L" dB");
+        addSliderInt(L"Loudness", static_cast<int>(std::lround(g_librarySettings.levelTarget)), -20, -8, L" dB");
         addToggle(L"Stick Shortcuts", g_stickShortcuts);
         addToggle(L"Keyboard Keys", g_keyboard);
     }
@@ -2430,8 +2521,12 @@ void standaloneMain() {
     g_rbHeld = false;
     g_volItem = 0;
     g_volShown = -1;
-    if (HMODULE vh = GetModuleHandleW(L"ViceHook.dll")) g_getPad = (GetPadFn)GetProcAddress(vh, "getPadState");
+    if (HMODULE vh = GetModuleHandleW(L"ViceHook.dll")) {
+        g_getPad = (GetPadFn)GetProcAddress(vh, "getPadState");
+        g_blockInput = (BlockGameInputFn)GetProcAddress(vh, "blockGameInput");
+    }
     if (!g_getPad) logInfo("vicewave: this ViceHook has no getPadState, pad buttons are off");
+    if (!g_blockInput) logInfo("vicewave: this ViceHook has no blockGameInput, menu input blocking is off");
 
     const auto folder = online_import::addonFolder();
     if (!folder.empty()) {
@@ -2442,8 +2537,8 @@ void standaloneMain() {
     media::start();
     spatial::start();
     loadStandaloneConfig(true);
-    logInfo("vicewave: standalone 1.7.0 ready (no Kerosene required, Ctrl+F7 live editor)");
-    toast("ViceWave Standalone ready (Ctrl+F7 editor)");
+    logInfo("vicewave: standalone 1.7.0 ready (Ctrl+F7 or LB+Right live editor)");
+    toast("ViceWave Standalone ready (Ctrl+F7 / LB+Right)");
 
     LARGE_INTEGER freq{}, last{};
     QueryPerformanceFrequency(&freq);
@@ -2504,8 +2599,12 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     g_rbHeld = false;
     g_volItem = 0;
     g_volShown = -1;
-    if (HMODULE vh = GetModuleHandleW(L"ViceHook.dll")) g_getPad = (GetPadFn)GetProcAddress(vh, "getPadState");
+    if (HMODULE vh = GetModuleHandleW(L"ViceHook.dll")) {
+        g_getPad = (GetPadFn)GetProcAddress(vh, "getPadState");
+        g_blockInput = (BlockGameInputFn)GetProcAddress(vh, "blockGameInput");
+    }
     if (!g_getPad) logInfo("vicewave: this ViceHook has no getPadState, pad buttons are off");
+    if (!g_blockInput) logInfo("vicewave: this ViceHook has no blockGameInput, menu input blocking is off");
 
     char data[4096]{};
     if (api->get_data_dir && api->get_data_dir(c, data, sizeof data) == KEROSENE_OK) g_libraryData = wide(data);

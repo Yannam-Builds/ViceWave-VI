@@ -755,8 +755,10 @@ class Renderer {
                     editorTabSlide.target = 0.f;
                 }
             }
-            if (snap) editorRowY.reset(float(st.editor.selected));
-            else editorRowY.target = float(st.editor.selected);
+            if (st.editor.selected >= 0) {
+                if (snap) editorRowY.reset(float(st.editor.selected));
+                else editorRowY.target = float(st.editor.selected);
+            }
             const size_t n = (std::min)(st.editor.items.size(), editorItemAnim.size());
             for (size_t i = 0; i < n; ++i) {
                 const auto& it = st.editor.items[i];
@@ -1097,10 +1099,19 @@ class Renderer {
                 smallFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             }
 
-            // Tab bar with gliding accent pill
+            // Tab bar with gliding accent pill (and full capsule highlight when tab bar is focused via D-Pad Up)
             const float tabTop = py + 52.f, tabH = 30.f;
             const int tabCount = (std::max)(1, static_cast<int>(st.editor.tabs.size()));
             const float tabSpan = (pw - 32.f) / float(tabCount);
+            const bool tabFocused = st.editor.selected < 0;
+            if (tabFocused) {
+                const auto tabCap = RectF(px + editorTabX.x + 2.f, tabTop + 1.f,
+                    px + editorTabX.x + editorTabW.x - 2.f, tabTop + tabH - 2.f);
+                fill(tabCap, 8.f, ColorF(accentBase.r, accentBase.g, accentBase.b, .20f));
+                ink->SetColor(ColorF(accentBase.r, accentBase.g, accentBase.b, .48f));
+                dc->DrawRoundedRectangle(rounded(RectF(tabCap.left + .5f, tabCap.top + .5f,
+                    tabCap.right - .5f, tabCap.bottom - .5f), 7.5f), ink.Get(), 1.f);
+            }
             pillFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             for (int t = 0; t < tabCount && t < static_cast<int>(st.editor.tabs.size()); ++t) {
                 const float tx = px + 16.f + tabSpan * float(t);
@@ -1127,8 +1138,8 @@ class Renderer {
             dc->PushAxisAlignedClip(RectF(px + 8.f, listTop - 2.f, px + pw - 8.f, footerY - 4.f),
                 D2D1_ANTIALIAS_MODE_ALIASED);
 
-            // Gliding selection highlight capsule
-            if (!st.editor.items.empty()) {
+            // Gliding selection highlight capsule (hidden while tab bar is focused)
+            if (!st.editor.items.empty() && !tabFocused) {
                 const float selY = listTop + editorRowY.x * rowH;
                 const auto selRect = RectF(px + 12.f, selY + 2.f, px + pw - 12.f, selY + rowH - 2.f);
                 fill(selRect, 10.f, ColorF(accentBase.r, accentBase.g, accentBase.b, .14f));
@@ -1174,8 +1185,8 @@ class Renderer {
                     fill(RectF(knobX, knobY, knobX + knobD, knobY + knobD), knobD * .5f, color(0xffffff, .97f));
                 } else if (it.kind == EditorKind::Slider) {
                     // Sleek inline slider track + glowing thumb + right-aligned tabular readout
-                    const float valW = 46.f;
-                    const float trW = 92.f;
+                    const float valW = 54.f;
+                    const float trW = 86.f;
                     const float trR = rx - valW - 8.f;
                     const float trL = trR - trW;
                     const float trY = ry + rowH * .5f;
