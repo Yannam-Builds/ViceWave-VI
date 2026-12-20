@@ -39,6 +39,7 @@ float gameRate();                                       // current drift-compens
 void setAutoRoute(bool enabled);                        // automatically move desktop music apps off default speakers
 void restoreAutoRoute();                                // restore any auto-routed app immediately (e.g. when disabled)
 void restoreAutoRouteImmediate();                       // synchronous emergency restore (safe on WM_CLOSE / process exit)
+void setExitPauseCallback(void (*fn)());                // optional hook run right before exit restore to pause playing music
 std::string autoRouteInfo();                            // last auto-route status message for the log/menu
 std::vector<AudioApp> runningApps();                    // open Windows audio programs detected via WASAPI
 

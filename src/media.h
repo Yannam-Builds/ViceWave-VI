@@ -31,6 +31,7 @@ void setSource(int s);      // Select a Windows media session source
 void setAppFilter(const std::wstring& exe);  // Lock SMTC metadata/controls to one specific exe (empty = follow source)
 void play();                // these only queue a request; the worker does the waiting
 void pause();
+void pauseIfPlayingSync();  // synchronously pauses the active media session (bounded ~200 ms, for clean game exit)
 void next();
 void prev();
 void seekBy(int seconds);

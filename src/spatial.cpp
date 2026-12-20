@@ -59,6 +59,15 @@ std::atomic<HWND> g_watchedGameHwnd{nullptr};
 HHOOK g_wndHook = nullptr;
 HHOOK g_msgHook = nullptr;
 std::atomic<bool> g_exitHooksInstalled{false};
+std::atomic<void (*)()> g_exitPauseFn{nullptr};
+std::atomic<bool> g_exitPauseRan{false};
+
+void runExitPauseAndRestore() {
+    if (!g_exitPauseRan.exchange(true, std::memory_order_acq_rel)) {
+        if (auto fn = g_exitPauseFn.load(std::memory_order_acquire)) fn();
+    }
+    audio_route::restoreAllGlobal();
+}
 
 HMODULE selfModule() {
     HMODULE mod = nullptr;
@@ -71,13 +80,13 @@ BOOL WINAPI onConsoleCtrl(DWORD ctrlType) {
     if (ctrlType == CTRL_CLOSE_EVENT || ctrlType == CTRL_C_EVENT ||
         ctrlType == CTRL_BREAK_EVENT || ctrlType == CTRL_LOGOFF_EVENT ||
         ctrlType == CTRL_SHUTDOWN_EVENT) {
-        audio_route::restoreAllGlobal();
+        runExitPauseAndRestore();
     }
     return FALSE;  // let the process continue its normal exit
 }
 
 void onAtExitRestore() {
-    audio_route::restoreAllGlobal();
+    runExitPauseAndRestore();
 }
 
 bool isClosingMessage(UINT msg, WPARAM wParam) {
@@ -90,7 +99,7 @@ LRESULT CALLBACK onGameWndCall(int code, WPARAM wParam, LPARAM lParam) {
         const auto* cwp = reinterpret_cast<const CWPSTRUCT*>(lParam);
         const HWND target = g_watchedGameHwnd.load(std::memory_order_relaxed);
         if (cwp->hwnd == target && isClosingMessage(cwp->message, cwp->wParam))
-            audio_route::restoreAllGlobal();
+            runExitPauseAndRestore();
     }
     return CallNextHookEx(nullptr, code, wParam, lParam);
 }
@@ -100,7 +109,7 @@ LRESULT CALLBACK onGameGetMsg(int code, WPARAM wParam, LPARAM lParam) {
         const auto* msg = reinterpret_cast<const MSG*>(lParam);
         const HWND target = g_watchedGameHwnd.load(std::memory_order_relaxed);
         if (msg->message == WM_QUIT || (msg->hwnd == target && isClosingMessage(msg->message, msg->wParam)))
-            audio_route::restoreAllGlobal();
+            runExitPauseAndRestore();
     }
     return CallNextHookEx(nullptr, code, wParam, lParam);
 }
@@ -645,9 +654,12 @@ void run() {
             std::wstring previousApp = L"spotify.exe";
             while (!stopping) {
                 const HWND watched = g_watchedGameHwnd.load(std::memory_order_relaxed);
-                if (watched && !IsWindow(watched) && autoRouter.hasRouted()) {
-                    autoRouter.restoreAll();
-                    setRouteInfo("restored app to its original Windows output (window closed)");
+                if (watched && !IsWindow(watched)) {
+                    runExitPauseAndRestore();
+                    if (autoRouter.hasRouted()) {
+                        autoRouter.restoreAll();
+                        setRouteInfo("restored app to its original Windows output (window closed)");
+                    }
                 }
                 if (GetTickCount64() >= nextAppScan) {
                     scanAudioApps(*devices.Get());
@@ -717,6 +729,7 @@ void run() {
                 silentSince = 0;
                 if (GetTickCount64() >= recheck) {
                     const auto found = findRoute(*devices.Get(), app, sink, route);
+                    ensureExitHooks();
                     if (!found.valid()) {
                         bool autoMoved = false;
                         if (autoRouteFlag.load(std::memory_order_relaxed)) {
@@ -773,6 +786,7 @@ void run() {
 void start() {
     if (worker.joinable()) return;
     stopping = false;
+    g_exitPauseRan.store(false, std::memory_order_relaxed);
     try { worker = std::thread(run); }
     catch (...) { playback = Status::Unavailable; }
 }
@@ -932,7 +946,11 @@ void restoreAutoRoute() {
 }
 
 void restoreAutoRouteImmediate() {
-    audio_route::restoreAllGlobal();
+    runExitPauseAndRestore();
+}
+
+void setExitPauseCallback(void (*fn)()) {
+    g_exitPauseFn.store(fn, std::memory_order_release);
 }
 
 std::string autoRouteInfo() {

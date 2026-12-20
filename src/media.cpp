@@ -212,7 +212,10 @@ std::string toUtf8(winrt::hstring const& h) {
     return out;
 }
 
+std::atomic<bool> g_playingNow{false};
+
 void publish(const State& s) {
+    g_playingNow.store(s.status == PLAYING, std::memory_order_relaxed);
     std::lock_guard<std::mutex> g(g_lock);
     g_state = s;
 }
@@ -713,6 +716,16 @@ void setAppFilter(const std::wstring& exe) {
 }
 void play()  { g_cmd |= 1; }
 void pause() { g_cmd |= 2; }
+void pauseIfPlayingSync() {
+    if (!g_playingNow.exchange(false, std::memory_order_relaxed)) return;
+    g_cmd |= 2;
+    // Wait briefly (max ~180 ms) for the live media worker thread to deliver TryPauseAsync().
+    const auto deadline = GetTickCount64() + 180;
+    while ((g_cmd.load(std::memory_order_relaxed) & 2) != 0 && GetTickCount64() < deadline)
+        Sleep(10);
+    // Brief settle so the player stops producing samples before Auto-Route unmutes/restores speakers.
+    Sleep(50);
+}
 void next()  { g_cmd |= 4; }
 void prev()  { g_cmd |= 8; }
 void seekBy(int seconds) { g_seekSeconds.fetch_add(seconds); }

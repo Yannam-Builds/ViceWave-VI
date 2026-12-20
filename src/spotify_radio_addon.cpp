@@ -2684,6 +2684,9 @@ void standaloneMain() {
         g_iniPath = folder + L"ViceWave.ini";
     }
     media::start();
+    spatial::setExitPauseCallback([]() {
+        if (g_enabled && g_wanted && !localSource()) media::pauseIfPlayingSync();
+    });
     spatial::start();
     loadStandaloneConfig(true);
     logInfo("vicewave: standalone 1.7.0 ready (Ctrl+F7 or RB+Down live editor)");
@@ -2767,6 +2770,9 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     char data[4096]{};
     if (api->get_data_dir && api->get_data_dir(c, data, sizeof data) == KEROSENE_OK) g_libraryData = wide(data);
     media::start();
+    spatial::setExitPauseCallback([]() {
+        if (g_enabled && g_wanted && !localSource()) media::pauseIfPlayingSync();
+    });
     spatial::start();
     api->register_tick(c, onTick, nullptr);
     api->subscribe(c, KEROSENE_EVENT_EFFECTS_OFF, onEffectsOff, nullptr);
