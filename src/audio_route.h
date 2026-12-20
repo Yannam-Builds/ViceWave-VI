@@ -98,7 +98,8 @@ inline bool restoreAllGlobal() {
         snapshot.swap(detail::globalMoved());
         mutedSnap.swap(detail::globalMuted());
     }
-    const HRESULT roHr = RoInitialize(RO_INIT_MULTITHREADED);
+    HRESULT roHr = RoInitialize(RO_INIT_MULTITHREADED);
+    if (roHr == RPC_E_CHANGED_MODE) roHr = RoInitialize(RO_INIT_SINGLETHREADED);
     const bool roInit = SUCCEEDED(roHr);
     const bool comInit = !roInit && SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     detail::restoreMutedFresh(mutedSnap);
@@ -255,6 +256,14 @@ public:
     }
 
     bool pickIdleSink(IMMDeviceEnumerator& devices, const std::wstring& defaultId, const std::wstring& preferredId, Endpoint& out) {
+        std::wstring commId;
+        {
+            Microsoft::WRL::ComPtr<IMMDevice> commDev;
+            if (SUCCEEDED(devices.GetDefaultAudioEndpoint(eRender, eCommunications, &commDev)) && commDev) {
+                LPWSTR cid = nullptr;
+                if (SUCCEEDED(commDev->GetId(&cid)) && cid) { commId = cid; CoTaskMemFree(cid); }
+            }
+        }
         Microsoft::WRL::ComPtr<IMMDeviceCollection> col;
         if (FAILED(devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col))) return false;
         UINT count = 0;
@@ -269,6 +278,7 @@ public:
             CoTaskMemFree(rawId);
             if (id == defaultId) continue;
             if (!preferredId.empty() && id != preferredId) continue;
+            if (preferredId.empty() && !commId.empty() && id == commId) continue;
             const std::wstring name = friendlyName(*dev.Get());
             const int sc = !preferredId.empty() ? 200 : scoreSink(name);
             if (sc > best.score) best = {id, name, sc};
@@ -326,12 +336,17 @@ public:
                 reinterpret_cast<void**>(epVol.GetAddressOf()))))
             return;
         BOOL prev = FALSE;
-        epVol->GetMute(&prev);
-        if (SUCCEEDED(epVol->SetMute(TRUE, nullptr))) {
-            MutedSink ms{sinkId, prev};
-            muted[sinkId] = ms;
+        if (FAILED(epVol->GetMute(&prev))) return;
+        MutedSink ms{sinkId, prev};
+        {
             std::lock_guard<std::mutex> guard(detail::globalLock());
             detail::globalMuted()[sinkId] = ms;
+        }
+        if (SUCCEEDED(epVol->SetMute(TRUE, nullptr))) {
+            muted[sinkId] = ms;
+        } else {
+            std::lock_guard<std::mutex> guard(detail::globalLock());
+            detail::globalMuted().erase(sinkId);
         }
     }
 

@@ -140,6 +140,7 @@ bool   g_played = false;     // the play request for this ride has been sent
 bool   g_warned = false;     // "start a player" shown for this ride
 bool   g_inCar  = false;
 bool g_nativeReady = false;      // radio wheel observer and receiver power read are attached
+bool g_nativeAttempted = false;  // one-shot guard so failed attach doesn't flood logs at 4 Hz
 bool g_lastPowered = true;
 uint64_t g_footSince = 0;        // when we last stood up out of a car (ms)
 uint64_t g_speakerTune = 0;      // the radio prop tune that placed the speaker
@@ -261,8 +262,9 @@ void setPlayerVolume(int value) {
 }
 
 void copyUtf8(char* out, size_t capacity, const std::string& value) {
+    if (!capacity) return;
     size_t bytes = std::min(capacity - 1, value.size());
-    while (bytes < value.size() && (static_cast<unsigned char>(value[bytes]) & 0xC0) == 0x80) --bytes;
+    while (bytes > 0 && bytes < value.size() && (static_cast<unsigned char>(value[bytes]) & 0xC0) == 0x80) --bytes;
     memcpy(out, value.data(), bytes);
     out[bytes] = 0;
 }
@@ -679,7 +681,7 @@ struct WheelHold {
 
 bool labelsActive(unsigned long long now) {
     const auto at = native_listening::uiAt.load();
-    return g_enabled && g_nativeReady && at > g_hold.quietUntil && now - at < 850;
+    return g_enabled && g_nativeReady && at > g_hold.quietUntil && (now <= at || now - at < 850);
 }
 
 void trackWheelHold(unsigned long long now) {
@@ -1180,7 +1182,8 @@ void rules() {
             }
         }
     }
-    if (g_enabled && g_stationReady && !g_nativeReady) {
+    if (g_enabled && g_stationReady && !g_nativeReady && !g_nativeAttempted) {
+        g_nativeAttempted = true;
         g_nativeReady = native_listening::attach();
         native_listening::observe(g_nativeReady);
         logInfo(!g_nativeReady ? "vicewave: radio wheel observer unavailable; power off in the wheel won't pause" :
@@ -1587,6 +1590,7 @@ void KEROSENE_CALL onSource(void*, int32_t v) {
     g_source = v;
     g_routeApp.clear();
     media::setAppFilter(L"");
+    spatial::restoreAutoRoute();
     g_volShown = -1;
     if (!localSource()) media::setSource(v);
 }
@@ -1689,7 +1693,12 @@ void applyRouteApp(const std::wstring& exe) {
     if (localSource() || (g_enabled && mediaHere() && sourceState().status == media::PLAYING)) pauseSource();
     resetRide();
     g_routeApp = exe;
-    if (!g_routeApp.empty() && g_source == kLocalSource) g_source = 0;
+    if (!g_routeApp.empty() && g_source == kLocalSource) {
+        g_source = 0;
+#ifndef VICEWAVE_STANDALONE
+        if (g_api && g_sourceItem) g_api->item_set_list(g_api->context, g_sourceItem, 0);
+#endif
+    }
     media::setSource(g_routeApp.empty() ? g_source : 0);
     media::setAppFilter(g_routeApp);
     spatial::restoreAutoRoute();
@@ -2085,32 +2094,83 @@ void loadStandaloneConfig(bool initial) {
         return;
     g_iniTime = info.ftLastWriteTime;
 
+    // Read ViceWave.ini as UTF-8 (supports accented paths like Música without CP_ACP mojibake).
+    std::map<std::string, std::string> iniMap;
+    {
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, g_iniPath.c_str(), L"rb") == 0 && f) {
+            std::string raw;
+            char buf[2048];
+            size_t n = 0;
+            while ((n = fread(buf, 1, sizeof buf, f)) > 0) raw.append(buf, n);
+            fclose(f);
+            if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
+                static_cast<unsigned char>(raw[1]) == 0xBB && static_cast<unsigned char>(raw[2]) == 0xBF)
+                raw.erase(0, 3);
+            std::string sec;
+            auto toLow = [](std::string s) {
+                for (char& c : s) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+                return s;
+            };
+            auto trimS = [](std::string s) {
+                size_t a = 0; while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+                size_t b = s.size(); while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+                return s.substr(a, b - a);
+            };
+            size_t pos = 0;
+            while (pos < raw.size()) {
+                size_t nl = raw.find('\n', pos);
+                if (nl == std::string::npos) nl = raw.size();
+                std::string line = trimS(raw.substr(pos, nl - pos));
+                pos = nl + 1;
+                if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+                if (line.front() == '[' && line.back() == ']') { sec = toLow(trimS(line.substr(1, line.size() - 2))); continue; }
+                const size_t eq = line.find('=');
+                if (eq == std::string::npos || eq == 0) continue;
+                iniMap[sec + "/" + toLow(trimS(line.substr(0, eq)))] = trimS(line.substr(eq + 1));
+            }
+        }
+    }
+    auto gs = [&](const char* sec, const char* key) -> std::string {
+        std::string k = std::string(sec) + "/" + key;
+        for (char& c : k) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+        auto it = iniMap.find(k);
+        return it != iniMap.end() ? it->second : std::string{};
+    };
     auto gi = [&](const wchar_t* sec, const wchar_t* key, int def) {
-        return static_cast<int>(GetPrivateProfileIntW(sec, key, def, g_iniPath.c_str()));
+        const std::string v = gs(utf8Of(sec).c_str(), utf8Of(key).c_str());
+        if (v.empty()) return def;
+        char* end = nullptr;
+        const long n = strtol(v.c_str(), &end, 10);
+        return (end && end != v.c_str()) ? static_cast<int>(n) : def;
     };
     auto gf = [&](const wchar_t* sec, const wchar_t* key, float def) {
-        wchar_t buf[64]{};
-        GetPrivateProfileStringW(sec, key, L"", buf, static_cast<DWORD>(std::size(buf)), g_iniPath.c_str());
-        if (!buf[0]) return def;
-        wchar_t* end = nullptr;
-        const double v = wcstod(buf, &end);
-        return (end && end != buf) ? static_cast<float>(v) : def;
+        const std::string v = gs(utf8Of(sec).c_str(), utf8Of(key).c_str());
+        if (v.empty()) return def;
+        char* end = nullptr;
+        const double d = strtod(v.c_str(), &end);
+        return (end && end != v.c_str()) ? static_cast<float>(d) : def;
     };
-    onMode(nullptr, gi(L"ViceWave", L"PlayOn", 4));
-    onSource(nullptr, gi(L"ViceWave", L"Player", 0));
+    const int newMode = gi(L"ViceWave", L"PlayOn", 4);
+    if (initial || newMode != g_mode) onMode(nullptr, newMode);
+    const int newSource = gi(L"ViceWave", L"Player", 0);
+    const std::wstring newRouteApp = wide(gs("ViceWave", "RouteApp").c_str());
+    if (!newRouteApp.empty()) {
+        if (initial || _wcsicmp(newRouteApp.c_str(), g_routeApp.c_str()) != 0) applyRouteApp(newRouteApp);
+    } else if (initial || newSource != g_source || !g_routeApp.empty()) {
+        onSource(nullptr, newSource);
+    }
     onPauseExit(nullptr, gi(L"ViceWave", L"PauseOnExit", 1));
     onNativeAudio(nullptr, gi(L"ViceWave", L"GameMixer", 1));
     onAutoRoute(nullptr, gi(L"ViceWave", L"AutoRoute", 1));
-    wchar_t routeAppBuf[128]{};
-    GetPrivateProfileStringW(L"ViceWave", L"RouteApp", L"", routeAppBuf, static_cast<DWORD>(std::size(routeAppBuf)), g_iniPath.c_str());
-    g_routeApp = routeAppBuf;
-    media::setAppFilter(g_routeApp);
     onRadioLevel(nullptr, gi(L"ViceWave", L"RadioVolume", 0));
 
+    const double savedPreview = g_previewUntil;
     onCard(nullptr, gi(L"PlayerCard", L"ShowCard", 3));
     onStyle(nullptr, gi(L"PlayerCard", L"CardStyle", 1));
     onDynamicTheme(nullptr, gi(L"PlayerCard", L"AlbumArtAccent", 1));
     onShrink(nullptr, gi(L"PlayerCard", L"PillPosition", 7));
+    g_previewUntil = savedPreview;
     g_cardX = std::clamp(gf(L"PlayerCard", L"CardX", 100.f), 0.f, 100.f);
     g_cardY = std::clamp(gf(L"PlayerCard", L"CardY", 0.f), 0.f, 100.f);
     g_size = std::clamp(gf(L"PlayerCard", L"CardSize", 100.f), 50.f, 200.f);
@@ -2136,20 +2196,19 @@ void loadStandaloneConfig(bool initial) {
     onVolumeStep(nullptr, gi(L"Shortcuts", L"VolumeStep", 5));
     onFocusPause(nullptr, gi(L"Shortcuts", L"PauseWhenUnfocused", 0));
 
-    wchar_t musicBuf[MAX_PATH * 2]{};
-    GetPrivateProfileStringW(L"MusicLibrary", L"MusicFolder", L"", musicBuf, static_cast<DWORD>(std::size(musicBuf)), g_iniPath.c_str());
-    onMusicFolder(nullptr, utf8Of(musicBuf).c_str());
+    onMusicFolder(nullptr, gs("MusicLibrary", "MusicFolder").c_str());
     onShuffle(nullptr, gi(L"MusicLibrary", L"Shuffle", 1));
     onCrossfade(nullptr, gi(L"MusicLibrary", L"Crossfade", 3));
     onDynamicMood(nullptr, gi(L"MusicLibrary", L"DynamicMood", 1));
     onRemember(nullptr, gi(L"MusicLibrary", L"RememberPosition", 0));
     onClock(nullptr, gi(L"MusicLibrary", L"RadioClock", 1));
     onLevel(nullptr, gi(L"MusicLibrary", L"LevelTracks", 1));
-    onLevelTarget(nullptr, gi(L"MusicLibrary", L"LoudnessTarget", -14));
-    onRepeatCount(nullptr, gi(L"MusicLibrary", L"RepeatCount", 1));
+    onLevelTarget(nullptr, std::clamp(gi(L"MusicLibrary", L"LoudnessTarget", -14), -24, -8));
+    onRepeatCount(nullptr, std::clamp(gi(L"MusicLibrary", L"RepeatCount", 1), 0, 10));
     onRange(nullptr, gi(L"OnFoot", L"RadioPropRange", 35));
 
-    onEnabled(nullptr, gi(L"ViceWave", L"Enabled", 1));
+    const bool newEnabled = gi(L"ViceWave", L"Enabled", 1) != 0;
+    if (initial || newEnabled != g_enabled) onEnabled(nullptr, newEnabled ? 1 : 0);
     if (initial) g_previewUntil = 0;
     else {
         logInfo("vicewave: standalone settings reloaded from ViceWave.ini");
@@ -2389,17 +2448,21 @@ void standaloneEditorTick() {
     const bool ctrlF7 = keyDown(VK_CONTROL) && keyDown(VK_F7);
     const bool padCombo = hasPad && (pad.buttons & kRB) && (pad.buttons & kDown);
     if ((ctrlF7 && !g_editor.prevToggle) || (padCombo && !g_editor.prevPadToggle)) {
-        g_editor.open = !g_editor.open;
-        g_editor.usingPad = padCombo && !ctrlF7;
-        g_editor.tabFocused = false;
-        g_editor.blockLinger = true;
-        if (!g_editor.open) {
-            if (g_editor.dirtySave) {
-                g_editor.dirtySave = false;
-                saveStandaloneConfig();
+        if (!g_editor.open && g_fxFailed) {
+            toast("ViceWave: Live Editor unavailable (Direct2D failed); edit ViceWave.ini");
+        } else {
+            g_editor.open = !g_editor.open;
+            g_editor.usingPad = padCombo && !ctrlF7;
+            g_editor.tabFocused = false;
+            g_editor.blockLinger = true;
+            if (!g_editor.open) {
+                if (g_editor.dirtySave) {
+                    g_editor.dirtySave = false;
+                    saveStandaloneConfig();
+                }
+            } else if (g_editor.tab == 1) {
+                preview();
             }
-        } else if (g_editor.tab == 1) {
-            preview();
         }
     }
     g_editor.prevToggle = ctrlF7;
@@ -2663,6 +2726,8 @@ void standaloneShutdown() {
     }
     g_standaloneStop = true;
     g_enabled = false;
+    spatial::setExitPauseCallback(nullptr);
+    update_check::stop();
     native_listening::observe(false);
     game_radio::set(false, false, 0);
     online_import::cancel();
@@ -2736,14 +2801,13 @@ BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID reserved) {
         scriptRegister(mod, standaloneMain);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (reserved != nullptr) {
-            // Process terminating: worker threads are already killed; do not join them under loader lock.
+            // Process terminating: do not join threads, acquire mutexes, or call COM/WinRT under Loader Lock.
             if (g_editor.dirtySave) {
                 g_editor.dirtySave = false;
                 saveStandaloneConfig();
             }
-            spatial::restoreAutoRouteImmediate();
         } else {
-            standaloneShutdown();
+            g_standaloneStop = true;
             scriptUnregister(mod);
         }
     }
@@ -2915,6 +2979,9 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
 
 KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
     g_enabled = false;
+    g_nativeAttempted = false;
+    spatial::setExitPauseCallback(nullptr);
+    update_check::stop();
     native_listening::observe(false);
     game_radio::set(false, false, 0);
     online_import::cancel();

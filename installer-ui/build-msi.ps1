@@ -1,6 +1,6 @@
 ﻿param(
-    [string]$Version = '1.7.0',
-    [string]$OutDir = 'Z:\Codex\workspaces\Kerosene-Addon\dist\vicewave-1.7.0'
+    [string]$Version = '1.7.1',
+    [string]$OutDir = 'Z:\Codex\workspaces\Kerosene-Addon\dist\vicewave-1.7.1'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,6 +29,7 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force -Path $payload, (Join-Path $payload 'assets'), (Join-Path $payload 'data'), (Join-Path $payload 'ViceWaveStation'), (Join-Path $payload 'licenses') | Out-Null
 
 Copy-Item -Force (Join-Path $uiRoot 'bin\Release\net48\ViceWaveStudio.exe') $stage
+Copy-Item -Force (Join-Path $uiRoot 'bin\Release\net48\ViceWaveStudio.exe.config') $stage
 Copy-Item -Force (Join-Path $repo 'LICENSE') $stage
 Copy-Item -Force (Join-Path $repo 'src\SpotifyRadio.asi') $payload
 Copy-Item -Force (Join-Path $repo 'src\ViceWaveStandalone.asi') $payload
@@ -66,7 +67,7 @@ Write-Host "=== 4. Compiling genuine Windows Installer (.msi) with WiX 5 ==="
 $msiPath = Join-Path $OutDir "ViceWave-$Version-Setup.msi"
 if (Test-Path $msiPath) { Remove-Item -Force $msiPath }
 Push-Location (Join-Path $uiRoot 'wix')
-wix build ViceWave.wxs -ext WixToolset.UI.wixext -arch x64 -d "StageDir=$stage" -o $msiPath
+wix build ViceWave.wxs -ext WixToolset.UI.wixext -arch x64 -d "StageDir=$stage" -d "Version=$Version" -o $msiPath
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw "WiX MSI build failed" }
 Pop-Location
 

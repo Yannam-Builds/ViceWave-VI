@@ -37,6 +37,7 @@ namespace {
 std::thread*      g_thread = nullptr;
 std::atomic<bool> g_stop{false};
 std::atomic<int>  g_cmd{0};      // bit mask: 1 play, 2 pause, 4 next, 8 prev
+std::atomic<uint32_t> g_pauseDoneSeq{0};
 std::atomic<int>  g_source{ANY};
 std::mutex        g_lock;
 State             g_state;
@@ -612,11 +613,17 @@ void run() {
             } else {
                 const std::wstring idRaw(s.SourceAppUserModelId());
                 const std::wstring id = lower(idRaw);
+                auto awaitBool = [](auto const& op) {
+                    if (op.wait_for(std::chrono::milliseconds(500)) == winrt::Windows::Foundation::AsyncStatus::Completed)
+                        return op.GetResults();
+                    op.Cancel();
+                    return false;
+                };
                 const int cmd = g_cmd.exchange(0);
-                if (cmd & 1) s.TryPlayAsync().get();
-                if (cmd & 2) s.TryPauseAsync().get();
-                if (cmd & 4) s.TrySkipNextAsync().get();
-                if (cmd & 8) s.TrySkipPreviousAsync().get();
+                if (cmd & 1) awaitBool(s.TryPlayAsync());
+                if (cmd & 2) { awaitBool(s.TryPauseAsync()); g_pauseDoneSeq.fetch_add(1, std::memory_order_release); }
+                if (cmd & 4) awaitBool(s.TrySkipNextAsync());
+                if (cmd & 8) awaitBool(s.TrySkipPreviousAsync());
                 int st = STOPPED;
                 const auto playbackInfo = s.GetPlaybackInfo();
                 switch (playbackInfo.PlaybackStatus()) {
@@ -717,14 +724,16 @@ void setAppFilter(const std::wstring& exe) {
 void play()  { g_cmd |= 1; }
 void pause() { g_cmd |= 2; }
 void pauseIfPlayingSync() {
+    if (!g_thread || g_stop.load(std::memory_order_relaxed)) return;
     if (!g_playingNow.exchange(false, std::memory_order_relaxed)) return;
+    const uint32_t before = g_pauseDoneSeq.load(std::memory_order_acquire);
     g_cmd |= 2;
-    // Wait briefly (max ~180 ms) for the live media worker thread to deliver TryPauseAsync().
-    const auto deadline = GetTickCount64() + 180;
-    while ((g_cmd.load(std::memory_order_relaxed) & 2) != 0 && GetTickCount64() < deadline)
+    // Wait briefly (max ~220 ms) for the live media worker thread to finish TryPauseAsync().
+    const auto deadline = GetTickCount64() + 220;
+    while (g_pauseDoneSeq.load(std::memory_order_acquire) == before &&
+           !g_stop.load(std::memory_order_relaxed) && GetTickCount64() < deadline)
         Sleep(10);
-    // Brief settle so the player stops producing samples before Auto-Route unmutes/restores speakers.
-    Sleep(50);
+    Sleep(40);
 }
 void next()  { g_cmd |= 4; }
 void prev()  { g_cmd |= 8; }

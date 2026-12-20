@@ -35,8 +35,10 @@ std::mutex lock;
 std::condition_variable changed;
 Track current;
 std::vector<Line> lines;
-std::thread thread;
+std::thread* thread = nullptr;
 bool queued = false, finish = false;
+std::atomic<bool> stopping{false};
+std::atomic<HINTERNET> activeHttp{nullptr};
 
 std::wstring encoded(const std::string& text) {
     constexpr wchar_t hex[] = L"0123456789ABCDEF";
@@ -60,18 +62,28 @@ void setStatus(std::string text) { const std::lock_guard<std::mutex> guard(statu
 
 // One GET to lrclib.net; the body on 200, empty otherwise.
 std::string fetch(const std::wstring& query) {
-    const HttpHandle session{WinHttpOpen(L"ViceWave/2.0 (ViceWave Kerosene add-on)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
-    if (!session.value) return {};
-    WinHttpSetTimeouts(session.value, 2500, 2500, 2500, 2500);
-    const HttpHandle host{WinHttpConnect(session.value, L"lrclib.net", INTERNET_DEFAULT_HTTPS_PORT, 0)};
+    if (stopping.load(std::memory_order_acquire)) return {};
+    HINTERNET rawSession = WinHttpOpen(L"ViceWave/2.0 (ViceWave Kerosene add-on)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!rawSession) return {};
+    activeHttp.store(rawSession, std::memory_order_release);
+    struct SessionGuard {
+        HINTERNET s;
+        ~SessionGuard() {
+            if (activeHttp.exchange(nullptr, std::memory_order_acq_rel) == s)
+                WinHttpCloseHandle(s);
+        }
+    } sessionGuard{rawSession};
+    WinHttpSetTimeouts(rawSession, 2500, 2500, 2500, 2500);
+    const HttpHandle host{WinHttpConnect(rawSession, L"lrclib.net", INTERNET_DEFAULT_HTTPS_PORT, 0)};
     if (!host.value) return {};
     const HttpHandle request{WinHttpOpenRequest(host.value, L"GET", query.c_str(), nullptr,
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)};
     if (!request.value) return {};
     DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     WinHttpSetOption(request.value, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof redirects);
-    if (!WinHttpSendRequest(request.value, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+    if (stopping.load(std::memory_order_acquire) ||
+        !WinHttpSendRequest(request.value, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(request.value, nullptr)) return {};
     DWORD code = 0, size = sizeof(code);
     if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &size, nullptr) ||
@@ -80,6 +92,7 @@ std::string fetch(const std::wstring& query) {
     std::string response;
     const auto deadline = GetTickCount64() + 6000;
     for (;;) {
+        if (stopping.load(std::memory_order_acquire)) return {};
         DWORD count = 0;
         if (!WinHttpReadData(request.value, chunk, sizeof chunk, &count) || GetTickCount64() > deadline) return {};
         if (!count) break;
@@ -113,15 +126,23 @@ LangScore analyzeLyrics(const std::string& text, const std::string& meta) {
         const unsigned char c = static_cast<unsigned char>(text[i]);
         if (c == '[') { inBracket = true; continue; }
         if (c == ']') { inBracket = false; body += ' '; continue; }
+        if (c == '\n' || c == '\r') { inBracket = false; body += ' '; continue; }
         if (inBracket) continue;
-        // Detect UTF-8 Spanish punctuation/letters: ¿ (C2 BF), ¡ (C2 A1), ñ (C3 B1 / C3 91), á é í ó ú
+        // Detect UTF-8 Spanish punctuation/letters and fold accented vowels to ASCII so Spanish words match intact.
         if (c == 0xC2 && i + 1 < text.size()) {
             const unsigned char c2 = static_cast<unsigned char>(text[i + 1]);
-            if (c2 == 0xBF || c2 == 0xA1) s.esHits += 4;
+            if (c2 == 0xBF || c2 == 0xA1) { s.esHits += 4; ++i; body += ' '; continue; }
         } else if (c == 0xC3 && i + 1 < text.size()) {
             const unsigned char c2 = static_cast<unsigned char>(text[i + 1]);
-            if (c2 == 0xB1 || c2 == 0x91) s.esHits += 4;
-            else if (c2 == 0xA1 || c2 == 0xA9 || c2 == 0xAD || c2 == 0xB3 || c2 == 0xBA) s.esHits += 1;
+            if (c2 == 0xB1 || c2 == 0x91) { s.esHits += 4; ++i; body += 'n'; continue; }
+            if (c2 == 0xA1 || c2 == 0x81) { s.esHits += 1; ++i; body += 'a'; continue; }
+            if (c2 == 0xA9 || c2 == 0x89) { s.esHits += 1; ++i; body += 'e'; continue; }
+            if (c2 == 0xAD || c2 == 0x8D) { s.esHits += 1; ++i; body += 'i'; continue; }
+            if (c2 == 0xB3 || c2 == 0x93) { s.esHits += 1; ++i; body += 'o'; continue; }
+            if (c2 == 0xBA || c2 == 0x9A) { s.esHits += 1; ++i; body += 'u'; continue; }
+        } else if (c == 0xE2 && i + 2 < text.size() && static_cast<unsigned char>(text[i + 1]) == 0x80 &&
+                   static_cast<unsigned char>(text[i + 2]) == 0x99) {
+            i += 2; body += '\''; continue;
         }
         if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '\'')
             body += (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : char(c);
@@ -175,10 +196,10 @@ int scoreCandidate(const std::string& lrc, const std::string& meta, int lang, bo
 
 bool isUnwantedTranslation(const std::string& lrc, const std::string& meta, int lang, bool titleIsEs) {
     if (lang == 3) return false;
-    const int effective = (lang == 0) ? (titleIsEs ? 2 : 1) : lang;
     const LangScore ls = analyzeLyrics(lrc, meta);
-    if (effective == 1) return ls.taggedTranslation || (ls.esHits >= 6 && ls.esHits > ls.enHits * 2);
-    if (effective == 2) return ls.enHits >= 6 && ls.enHits > ls.esHits * 2;
+    if (lang == 0) return ls.taggedTranslation;  // Original: only reject explicit fan translations, never native Spanish songs
+    if (lang == 1) return ls.taggedTranslation || (ls.esHits >= 6 && ls.esHits > ls.enHits * 2);
+    if (lang == 2) return ls.enHits >= 6 && ls.enHits > ls.esHits * 2;
     return false;
 }
 
@@ -409,9 +430,10 @@ void request(const std::wstring& dataDir, const std::string& title, const std::s
     Track track{dataDir + L"\\lyrics", title, artist, album, duration, preferredLang.load(std::memory_order_relaxed)};
     const std::lock_guard<std::mutex> guard(lock);
     if (track == current) return;
-    if (!thread.joinable()) {
+    if (!thread) {
         finish = false;
-        try { thread = std::thread(run); } catch (...) { return; }
+        stopping.store(false, std::memory_order_release);
+        try { thread = new std::thread(run); } catch (...) { return; }
     }
     current = std::move(track);
     lines.clear();
@@ -440,12 +462,19 @@ void clear() {
 }
 
 void stop() {
+    stopping.store(true, std::memory_order_release);
+    if (HINTERNET s = activeHttp.exchange(nullptr, std::memory_order_acq_rel))
+        WinHttpCloseHandle(s);
     {
         const std::lock_guard<std::mutex> guard(lock);
         finish = true;
         changed.notify_one();
     }
-    if (thread.joinable()) thread.join();
+    if (thread) {
+        if (thread->joinable()) thread->join();
+        delete thread;
+        thread = nullptr;
+    }
     clear();
 }
 

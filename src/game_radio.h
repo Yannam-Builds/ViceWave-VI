@@ -386,9 +386,10 @@ inline HRESULT WINAPI decoded(void* connection, Result* address) {
         if (app) available = spatial::readGame(sourceF, count);
         else {
             player::preferGameOutput(true);
-            for (int attempt = 0; attempt < 200 && !available; ++attempt) {
+            available = player::tryRead(sourceS, count);
+            if (!available) {
+                YieldProcessor();
                 available = player::tryRead(sourceS, count);
-                if (!available) YieldProcessor();
             }
         }
         if (available < count) shortFrames += count - available;
@@ -399,11 +400,14 @@ inline HRESULT WINAPI decoded(void* connection, Result* address) {
         const float vol = gain.load(std::memory_order_relaxed) / 100.f;
         constexpr float kCeiling = 0.96f;
         constexpr float kLimRelease = 0.000104f;   // ~200 ms time constant at 48 kHz
+        auto safeSample = [](float x) noexcept {
+            return std::isfinite(x) ? std::clamp(x, -4.f, 4.f) : 0.f;
+        };
         for (uint32_t i = 0; i < result.frames; ++i) {
             const bool have = i < available;
             if (have) {
-                const float inL = app ? sourceF[2 * i] : sourceS[2 * i] / 32768.f;
-                const float inR = app ? sourceF[2 * i + 1] : sourceS[2 * i + 1] / 32768.f;
+                const float inL = safeSample(app ? sourceF[2 * i] : sourceS[2 * i] / 32768.f);
+                const float inR = safeSample(app ? sourceF[2 * i + 1] : sourceS[2 * i + 1] / 32768.f);
                 const float ml = inL * makeup, mr = inR * makeup;
                 const float mag = (std::max)(std::fabs(ml), std::fabs(mr));
                 const float need = mag > kCeiling ? kCeiling / mag : 1.f;
@@ -427,6 +431,23 @@ inline HRESULT WINAPI decoded(void* connection, Result* address) {
             }
             peak = (std::max)(peak, (std::max)(std::fabs(l), std::fabs(r)));
         }
+    } else if (primary && fade > 0.f) {
+        const float vol = gain.load(std::memory_order_relaxed) / 100.f;
+        for (uint32_t i = 0; i < result.frames && fade > 0.f; ++i) {
+            fade = (std::max)(0.f, fade - 1.f / 240);
+            const float l = lastLeft * vol * fade;
+            const float r = lastRight * vol * fade;
+            if (ch == 2) {
+                pcm[2 * i] = l;
+                pcm[2 * i + 1] = r;
+            } else if (ch == 1) {
+                pcm[i] = 0.5f * (l + r);
+            } else {
+                pcm[size_t(i) * ch] = l;
+                pcm[size_t(i) * ch + 1] = r;
+            }
+        }
+        if (fade <= 0.f) { lastLeft = 0.f; lastRight = 0.f; }
     }
     ReleaseSRWLockExclusive(&musicLock);
     if (copyTo(result.output, pcm.data(), result.outputBytes)) {

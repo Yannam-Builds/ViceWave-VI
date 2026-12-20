@@ -3,7 +3,7 @@
 
   <Package Name="ViceWave"
            Manufacturer="ViceWave"
-           Version="1.7.1"
+           Version="$(var.Version)"
            UpgradeCode="9F3E7B42-8C4A-4A5D-9E61-4F7D2A8B1700"
            Scope="perUser"
            Compressed="yes">
@@ -13,6 +13,7 @@
 
     <Icon Id="ViceWaveIcon" SourceFile="..\Assets\ViceWave.ico" />
     <Property Id="ARPPRODUCTICON" Value="ViceWaveIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/Yannam-Builds/spotify-radio-kerosene" />
     <Property Id="ARPHELPLINK" Value="https://github.com/Yannam-Builds/spotify-radio-kerosene/issues" />
 
@@ -57,45 +58,58 @@
 
     <ComponentGroup Id="AppComponents" Directory="INSTALLFOLDER">
       <Component Id="MainApp" Guid="A72D31C9-51F2-47D4-B824-9A11E2D8C401">
-        <File Id="ViceWaveStudioExe" Source="$(var.StageDir)\ViceWaveStudio.exe" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\ViceWave\Components" Name="MainApp" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="ViceWaveStudioExe" Source="$(var.StageDir)\ViceWaveStudio.exe" />
+        <File Source="$(var.StageDir)\ViceWaveStudio.exe.config" />
         <File Source="$(var.StageDir)\LICENSE" />
         <File Source="$(var.StageDir)\THIRD-PARTY-NOTICES.txt" />
+        <RemoveFile Id="RemovePathsIni" Name="paths.ini" On="uninstall" />
+        <RemoveFolder Id="CleanInstallFolder" On="uninstall" />
       </Component>
     </ComponentGroup>
 
     <ComponentGroup Id="PayloadComponents" Directory="PayloadFolder">
       <Component Id="CoreAddons" Guid="B83E42D0-62A3-48E5-C935-0B22F3E9D502">
-        <File Source="$(var.StageDir)\payload\SpotifyRadio.asi" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\ViceWave\Components" Name="CoreAddons" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.StageDir)\payload\SpotifyRadio.asi" />
         <File Source="$(var.StageDir)\payload\ViceWaveStandalone.asi" />
         <File Source="$(var.StageDir)\payload\server-library.mjs" />
+        <RemoveFolder Id="CleanPayloadFolder" On="uninstall" />
       </Component>
     </ComponentGroup>
 
     <ComponentGroup Id="AssetsComponents" Directory="AssetsFolder">
       <Component Id="IconAssets" Guid="C94F53E1-73B4-49F6-D046-1C3304FA0603">
-        <File Source="$(var.StageDir)\payload\assets\SpotifyRadioLogo.bc1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\ViceWave\Components" Name="IconAssets" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.StageDir)\payload\assets\SpotifyRadioLogo.bc1" />
         <File Source="$(var.StageDir)\payload\assets\SpotifyRadioLogo.png" />
-        <File Source="$(var.StageDir)\payload\assets\ViceWave.rgba" />
+        <RemoveFolder Id="CleanAssetsFolder" On="uninstall" />
       </Component>
     </ComponentGroup>
 
     <ComponentGroup Id="DataComponents" Directory="DataFolder">
       <Component Id="MixerIndex" Guid="D05064F2-84C5-4A07-E157-2D44150B1704">
-        <File Source="$(var.StageDir)\payload\data\custom-index.lsix" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\ViceWave\Components" Name="MixerIndex" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.StageDir)\payload\data\custom-index.lsix" />
+        <RemoveFolder Id="CleanDataFolder" On="uninstall" />
       </Component>
     </ComponentGroup>
 
     <ComponentGroup Id="StationComponents" Directory="StationFolder">
       <Component Id="StationDefaults" Guid="E1617503-95D6-4B18-F268-3E55261C2805">
-        <File Source="$(var.StageDir)\payload\ViceWaveStation\station.ini" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\ViceWave\Components" Name="StationDefaults" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.StageDir)\payload\ViceWaveStation\station.ini" />
         <File Source="$(var.StageDir)\payload\ViceWaveStation\logo.png" />
+        <RemoveFolder Id="CleanStationFolder" On="uninstall" />
       </Component>
     </ComponentGroup>
 
     <ComponentGroup Id="LicensesComponents" Directory="LicensesFolder">
       <Component Id="ThirdPartyLicenses" Guid="F2728614-A6E7-4C29-0379-4F66372D3906">
-        <File Source="$(var.StageDir)\payload\licenses\Kenney-input-prompts-CC0.txt" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\ViceWave\Components" Name="ThirdPartyLicenses" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.StageDir)\payload\licenses\Kenney-input-prompts-CC0.txt" />
         <File Source="$(var.StageDir)\payload\licenses\stb_vorbis-LICENSE.txt" />
+        <RemoveFolder Id="CleanLicensesFolder" On="uninstall" />
       </Component>
     </ComponentGroup>
 

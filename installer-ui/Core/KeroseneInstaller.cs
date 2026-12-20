@@ -84,14 +84,18 @@ namespace ViceWaveStudio.Core
             {
                 return new KeroseneInstallPlan { BuildRoot = Path.GetDirectoryName(build), Variant = "larp", Mode = "larp-bat", TargetDir = Path.Combine(build, "mods") };
             }
-
-            if (AnyExe(build, @"^darner.*\.exe$"))
+            if (AnyExe(build, @"^larp.*\.exe$"))
             {
-                return new KeroseneInstallPlan { BuildRoot = build, Variant = "victory-darner", Mode = "vd-bat", VdTarget = "darner", TargetDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "darner", "mods") };
+                return new KeroseneInstallPlan { BuildRoot = build, Variant = "larp", Mode = "direct-mods", TargetDir = Path.Combine(build, "mods") };
             }
-            if (AnyExe(build, @"^(victory|foxhound|ocean[ _-]?drive).*\.exe$"))
+
+            if (AnyExe(build, @"^darner.*\.exe$") || string.Equals(leaf, "darner", StringComparison.OrdinalIgnoreCase))
             {
-                return new KeroseneInstallPlan { BuildRoot = build, Variant = "victory-darner", Mode = "vd-bat", VdTarget = "victory", TargetDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "victory", "mods") };
+                return new KeroseneInstallPlan { BuildRoot = build, Variant = "victory-darner", Mode = "direct-mods", VdTarget = "darner", TargetDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "darner", "mods") };
+            }
+            if (AnyExe(build, @"^(victory|foxhound|ocean[ _-]?drive).*\.exe$") || string.Equals(leaf, "victory", StringComparison.OrdinalIgnoreCase))
+            {
+                return new KeroseneInstallPlan { BuildRoot = build, Variant = "victory-darner", Mode = "direct-mods", VdTarget = "victory", TargetDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "victory", "mods") };
             }
 
             return new KeroseneInstallPlan { BuildRoot = build, Variant = "victory-darner", Mode = "direct-mods", TargetDir = Path.Combine(build, "mods") };
@@ -108,7 +112,8 @@ namespace ViceWaveStudio.Core
 
         public static async Task InstallAsync(KeroseneInstallPlan plan, Action<string> onProgress)
         {
-            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            if (ServicePointManager.SecurityProtocol != SecurityProtocolType.SystemDefault)
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             string zipName = $"Kerosene-{RecommendedVersion}-{plan.Variant}.zip";
             string url = $"https://github.com/ACDevkit/Kerosene/releases/download/v{RecommendedVersion}/{zipName}";
             string expectedHash = plan.Variant == "larp" ? ShaLarp : ShaVictoryDarner;
@@ -123,8 +128,8 @@ namespace ViceWaveStudio.Core
                 onProgress?.Invoke($"Downloading Kerosene {RecommendedVersion} ({plan.Variant})...");
                 using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(2) })
                 {
-                    http.DefaultRequestHeaders.UserAgent.ParseAdd("ViceWaveSetup/1.7.0");
-                    byte[] data = await http.GetByteArrayAsync(url);
+                    http.DefaultRequestHeaders.UserAgent.ParseAdd($"ViceWaveSetup/{UpdateService.CurrentVersion}");
+                    byte[] data = await http.GetByteArrayAsync(url).ConfigureAwait(false);
                     File.WriteAllBytes(zipPath, data);
                 }
 
@@ -149,7 +154,7 @@ namespace ViceWaveStudio.Core
                     onProgress?.Invoke("Copying Kerosene files to " + plan.TargetDir + "...");
                     Directory.CreateDirectory(plan.TargetDir);
                     File.Copy(Path.Combine(payloadMods, "Kerosene.asi"), Path.Combine(plan.TargetDir, "Kerosene.asi"), true);
-                    if (plan.Mode == "direct-mods")
+                    if (plan.Mode == "direct-mods" && File.Exists(Path.Combine(payloadMods, "ViceHook.dll")))
                         File.Copy(Path.Combine(payloadMods, "ViceHook.dll"), Path.Combine(plan.TargetDir, "ViceHook.dll"), true);
                     string srcKero = Path.Combine(payloadMods, "Kerosene");
                     if (Directory.Exists(srcKero))
@@ -157,23 +162,15 @@ namespace ViceWaveStudio.Core
                     return;
                 }
 
-                onProgress?.Invoke("Running Kerosene installer...");
-                string arg = plan.Mode == "vd-bat" ? (plan.VdTarget ?? "victory") : plan.BuildRoot;
-                var psi = new ProcessStartInfo
-                {
-                    FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
-                    Arguments = "/d /v:on /c install.bat \"!VW_BUILD!\" /y /nopause",
-                    WorkingDirectory = payloadDir,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                psi.EnvironmentVariables["VW_BUILD"] = arg;
-                using (var p = Process.Start(psi))
-                {
-                    p.WaitForExit();
-                    if (p.ExitCode != 0)
-                        throw new InvalidOperationException("Kerosene installer returned exit code " + p.ExitCode + ".");
-                }
+                // LARP build: copy Kerosene + ViceHook directly in C# when possible, avoiding cmd.exe /c install.bat.
+                onProgress?.Invoke("Copying Kerosene files to " + plan.TargetDir + "...");
+                Directory.CreateDirectory(plan.TargetDir);
+                File.Copy(Path.Combine(payloadMods, "Kerosene.asi"), Path.Combine(plan.TargetDir, "Kerosene.asi"), true);
+                if (File.Exists(Path.Combine(payloadMods, "ViceHook.dll")))
+                    File.Copy(Path.Combine(payloadMods, "ViceHook.dll"), Path.Combine(plan.TargetDir, "ViceHook.dll"), true);
+                string larpKero = Path.Combine(payloadMods, "Kerosene");
+                if (Directory.Exists(larpKero))
+                    CopyDirectory(larpKero, Path.Combine(plan.TargetDir, "Kerosene"));
             }
             finally
             {

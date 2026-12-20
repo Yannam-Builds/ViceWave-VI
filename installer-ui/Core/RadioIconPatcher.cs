@@ -198,10 +198,16 @@ namespace ViceWaveStudio.Core
         {
             string archive = ArchivePath(gameFolder);
             string origBackup = OriginalBackupPath(gameFolder);
-            string backup = File.Exists(origBackup)
+            bool hasOrig = File.Exists(origBackup);
+            string backup = hasOrig
                 ? archive + ".vicewave-icon-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".previous"
                 : origBackup;
-            return ReplaceRadioIcon(archive, backup, replacementBc1);
+            string result = ReplaceRadioIcon(archive, backup, replacementBc1);
+            if (hasOrig && !string.IsNullOrEmpty(result) && File.Exists(backup))
+            {
+                try { File.Delete(backup); } catch { }
+            }
+            return result;
         }
 
         public static bool RestoreRadioIcon(string gameFolder)
@@ -210,19 +216,15 @@ namespace ViceWaveStudio.Core
             string backup = OriginalBackupPath(gameFolder);
             if (!File.Exists(archive) || !File.Exists(backup)) return false;
 
-            string temp = archive + ".vicewave-uninstalling";
-            if (File.Exists(temp)) File.Delete(temp);
-            File.Move(archive, temp);
-            try
+            // Patch only the original WKTT texture back into the live archive so other UI mods stay intact.
+            byte[] originalBc1;
+            using (var src = new FileStream(backup, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                File.Move(backup, archive);
+                originalBc1 = FindLogo(src).Texture;
             }
-            catch
-            {
-                if (!File.Exists(archive) && File.Exists(temp)) File.Move(temp, archive);
-                throw;
-            }
-            if (File.Exists(temp)) File.Delete(temp);
+            string transient = archive + ".vicewave-restore-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".previous";
+            ReplaceRadioIcon(archive, transient, originalBc1);
+            if (File.Exists(transient)) { try { File.Delete(transient); } catch { } }
             return true;
         }
 
@@ -258,6 +260,8 @@ namespace ViceWaveStudio.Core
                     {
                         ulong val = BitConverter.ToUInt64(slot.Table, j * 8);
                         long newPhys = Physical(val) + delta;
+                        if (newPhys < 0 || (newPhys % 256L) != 0 || (ulong)(newPhys / 256L) > OffsetMask)
+                            throw new InvalidDataException("Radio texture archive offset out of 26-bit bounds.");
                         ulong updated = (val & ~OffsetMask) | (ulong)(newPhys / 256L);
                         Buffer.BlockCopy(BitConverter.GetBytes(updated), 0, slot.Table, j * 8, 8);
                     }
@@ -404,33 +408,54 @@ namespace ViceWaveStudio.Core
                 return raw;
             }
 
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.UriSource = new Uri(Path.GetFullPath(imagePath));
-            bmp.EndInit();
-            bmp.Freeze();
+            var fi = new FileInfo(imagePath);
+            if (!fi.Exists || fi.Length <= 0 || fi.Length > 16 * 1024 * 1024)
+                throw new InvalidDataException("Custom icon image must be between 1 byte and 16 MB.");
 
-            var dv = new DrawingVisual();
-            using (var dc = dv.RenderOpen())
-            {
-                RenderOptions.SetBitmapScalingMode(dv, BitmapScalingMode.HighQuality);
-                dc.DrawImage(bmp, new Rect(0, 0, 256, 256));
-            }
-            var rtb = new RenderTargetBitmap(256, 256, 96, 96, PixelFormats.Pbgra32);
-            rtb.Render(dv);
-
-            var converted = new FormatConvertedBitmap(rtb, PixelFormats.Bgra32, null, 0);
-            byte[] bgra = new byte[256 * 256 * 4];
-            converted.CopyPixels(bgra, 256 * 4, 0);
-
+            // Thread-safe System.Drawing decode + center-crop resize (works on MTA Task.Run threads without STA crash).
             byte[] rgba = new byte[256 * 256 * 4];
-            for (int i = 0; i < bgra.Length; i += 4)
+            using (var rawImg = System.Drawing.Image.FromFile(imagePath))
             {
-                rgba[i] = bgra[i + 2];
-                rgba[i + 1] = bgra[i + 1];
-                rgba[i + 2] = bgra[i];
-                rgba[i + 3] = bgra[i + 3];
+                if (rawImg.Width <= 0 || rawImg.Height <= 0 || rawImg.Width > 8192 || rawImg.Height > 8192)
+                    throw new InvalidDataException("Custom icon dimensions must be within 8192x8192.");
+
+                int side = Math.Min(rawImg.Width, rawImg.Height);
+                int srcX = (rawImg.Width - side) / 2;
+                int srcY = (rawImg.Height - side) / 2;
+
+                using (var dst = new System.Drawing.Bitmap(256, 256, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                {
+                    using (var g = System.Drawing.Graphics.FromImage(dst))
+                    {
+                        g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                        g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                        g.DrawImage(rawImg,
+                            new System.Drawing.Rectangle(0, 0, 256, 256),
+                            new System.Drawing.Rectangle(srcX, srcY, side, side),
+                            System.Drawing.GraphicsUnit.Pixel);
+                    }
+                    var rect = new System.Drawing.Rectangle(0, 0, 256, 256);
+                    var data = dst.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        byte[] bgra = new byte[256 * 256 * 4];
+                        System.Runtime.InteropServices.Marshal.Copy(data.Scan0, bgra, 0, bgra.Length);
+                        for (int i = 0; i < bgra.Length; i += 4)
+                        {
+                            rgba[i] = bgra[i + 2];
+                            rgba[i + 1] = bgra[i + 1];
+                            rgba[i + 2] = bgra[i];
+                            rgba[i + 3] = bgra[i + 3];
+                        }
+                    }
+                    finally
+                    {
+                        dst.UnlockBits(data);
+                    }
+                }
             }
             return EncodeRgbaToBc1(rgba);
         }

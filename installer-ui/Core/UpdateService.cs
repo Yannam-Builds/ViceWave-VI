@@ -22,11 +22,21 @@ namespace ViceWaveStudio.Core
     public static class UpdateService
     {
         public const string CurrentVersion = "1.7.1";
+        private const string RepoReleasesPrefix = "https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/";
         private const string LatestReleaseApi = "https://api.github.com/repos/Yannam-Builds/spotify-radio-kerosene/releases/latest";
 
         static UpdateService()
         {
-            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            if (ServicePointManager.SecurityProtocol != SecurityProtocolType.SystemDefault)
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+        }
+
+        public static bool IsTrustedGitHubReleaseUrl(string url)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return false;
+            return u.Scheme == Uri.UriSchemeHttps &&
+                   string.Equals(u.Host, "github.com", StringComparison.OrdinalIgnoreCase) &&
+                   u.AbsoluteUri.StartsWith(RepoReleasesPrefix, StringComparison.OrdinalIgnoreCase);
         }
 
         public static bool IsNewerVersion(string candidate, string current)
@@ -42,7 +52,7 @@ namespace ViceWaveStudio.Core
         {
             maj = min = pat = 0;
             if (string.IsNullOrWhiteSpace(raw)) return false;
-            var m = Regex.Match(raw.Trim(), @"^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?");
+            var m = Regex.Match(raw.Trim(), @"^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?$");
             if (!m.Success) return false;
             maj = int.Parse(m.Groups[1].Value);
             if (m.Groups[2].Success) min = int.Parse(m.Groups[2].Value);
@@ -64,24 +74,28 @@ namespace ViceWaveStudio.Core
                 if (string.IsNullOrWhiteSpace(tag) || !IsNewerVersion(tag, CurrentVersion))
                     return null;
 
-                string htmlUrl = ExtractJsonString(json, "html_url")
-                    ?? "https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/latest";
+                string htmlUrl = ExtractJsonString(json, "html_url");
+                if (!IsTrustedGitHubReleaseUrl(htmlUrl))
+                    htmlUrl = RepoReleasesPrefix + "latest";
 
                 string msiUrl = null;
+                string msiName = null;
                 string shaUrl = null;
                 foreach (Match match in Regex.Matches(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+)\""))
                 {
                     string url = match.Groups[1].Value;
-                    if (url.EndsWith(".msi", StringComparison.OrdinalIgnoreCase) && msiUrl == null)
+                    if (!IsTrustedGitHubReleaseUrl(url)) continue;
+                    var u = new Uri(url);
+                    string file = Path.GetFileName(u.AbsolutePath);
+                    if (Regex.IsMatch(file, @"^[A-Za-z0-9._-]+\.msi$", RegexOptions.IgnoreCase) && msiUrl == null)
+                    {
                         msiUrl = url;
-                    else if (url.EndsWith("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase) && shaUrl == null)
+                        msiName = file;
+                    }
+                    else if (string.Equals(file, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase) && shaUrl == null)
+                    {
                         shaUrl = url;
-                }
-
-                string msiName = null;
-                if (!string.IsNullOrEmpty(msiUrl))
-                {
-                    try { msiName = Path.GetFileName(new Uri(msiUrl).LocalPath); } catch { msiName = "ViceWave-Setup.msi"; }
+                    }
                 }
 
                 return new UpdateInfo
@@ -98,12 +112,18 @@ namespace ViceWaveStudio.Core
 
         public static async Task DownloadAndLaunchMsiAsync(UpdateInfo info, Action<string> onProgress)
         {
-            if (info == null || string.IsNullOrEmpty(info.MsiUrl))
-                throw new InvalidOperationException("No MSI installer asset found in the latest release.");
+            if (info == null || string.IsNullOrEmpty(info.MsiUrl) || !IsTrustedGitHubReleaseUrl(info.MsiUrl))
+                throw new InvalidOperationException("No trusted MSI installer asset found in the latest release.");
+            if (string.IsNullOrEmpty(info.Sha256Url) || !IsTrustedGitHubReleaseUrl(info.Sha256Url))
+                throw new InvalidOperationException(Strings.T("MsgUpdateHashMismatch"));
 
-            string dir = Path.Combine(Path.GetTempPath(), "ViceWaveUpdate");
+            string safeName = !string.IsNullOrWhiteSpace(info.MsiFileName) && Regex.IsMatch(info.MsiFileName, @"^[A-Za-z0-9._-]+\.msi$", RegexOptions.IgnoreCase)
+                ? info.MsiFileName
+                : "ViceWave-Setup.msi";
+
+            string dir = Path.Combine(Path.GetTempPath(), "ViceWaveUpdate-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             Directory.CreateDirectory(dir);
-            string msiPath = Path.Combine(dir, info.MsiFileName ?? "ViceWave-Setup.msi");
+            string msiPath = Path.Combine(dir, safeName);
 
             using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) })
             {
@@ -120,27 +140,27 @@ namespace ViceWaveStudio.Core
                     }
                 }
 
-                if (!string.IsNullOrEmpty(info.Sha256Url))
+                onProgress?.Invoke(Strings.T("MsgUpdateVerifying"));
+                string sums = await http.GetStringAsync(info.Sha256Url).ConfigureAwait(false);
+                string expected = FindExpectedHash(sums, safeName);
+                if (string.IsNullOrEmpty(expected))
                 {
-                    onProgress?.Invoke(Strings.T("MsgUpdateVerifying"));
-                    string sums = await http.GetStringAsync(info.Sha256Url).ConfigureAwait(false);
-                    string expected = FindExpectedHash(sums, info.MsiFileName);
-                    if (!string.IsNullOrEmpty(expected))
-                    {
-                        string actual = ComputeSha256(msiPath);
-                        if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
-                        {
-                            try { File.Delete(msiPath); } catch { }
-                            throw new InvalidOperationException(Strings.T("MsgUpdateHashMismatch"));
-                        }
-                    }
+                    try { File.Delete(msiPath); } catch { }
+                    throw new InvalidOperationException(Strings.T("MsgUpdateHashMismatch"));
+                }
+                string actual = ComputeSha256(msiPath);
+                if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { File.Delete(msiPath); } catch { }
+                    throw new InvalidOperationException(Strings.T("MsgUpdateHashMismatch"));
                 }
             }
 
             onProgress?.Invoke(Strings.T("MsgUpdateLaunching"));
-            Process.Start(new ProcessStartInfo("msiexec.exe", $"/i \"{msiPath}\"")
+            string msiexec = Path.Combine(Environment.SystemDirectory, "msiexec.exe");
+            Process.Start(new ProcessStartInfo(msiexec, $"/i \"{msiPath}\"")
             {
-                UseShellExecute = true
+                UseShellExecute = false
             });
         }
 
@@ -155,12 +175,9 @@ namespace ViceWaveStudio.Core
             if (string.IsNullOrWhiteSpace(sumsText) || string.IsNullOrWhiteSpace(fileName)) return null;
             foreach (string rawLine in sumsText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
-                string line = rawLine.Trim();
-                if (line.IndexOf(fileName, StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    var m = Regex.Match(line, @"\b([0-9a-fA-F]{64})\b");
-                    if (m.Success) return m.Groups[1].Value;
-                }
+                var m = Regex.Match(rawLine.Trim(), @"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$");
+                if (m.Success && string.Equals(m.Groups[2].Value.Trim(), fileName, StringComparison.OrdinalIgnoreCase))
+                    return m.Groups[1].Value;
             }
             return null;
         }

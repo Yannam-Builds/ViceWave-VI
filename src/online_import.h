@@ -64,9 +64,9 @@ inline std::wstring executable(const wchar_t* name) {
         if (auto found = checkFileInDir(tools, name); !found.empty()) return found;
     }
     if (const auto paths = envVar(L"PATH"); !paths.empty()) {
-        wchar_t result[32768];
-        const auto size = SearchPathW(paths.c_str(), name, nullptr, std::size(result), result, nullptr);
-        if (size && size < std::size(result)) return std::wstring(result, size);
+        std::wstring result(32768, L'\0');
+        const auto size = SearchPathW(paths.c_str(), name, nullptr, static_cast<DWORD>(result.size()), result.data(), nullptr);
+        if (size && size < result.size()) { result.resize(size); return result; }
     }
     // Fall back to common Windows package-manager install locations in case PATH is stale.
     const auto localApp = envVar(L"LOCALAPPDATA");
@@ -198,15 +198,53 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
         argument(command, L"--js-runtimes");
         argument(command, L"node:" + node);
     }
-    // YouTube sign-in chosen in setup: yt-dlp.conf in the tools folder (browser cookies or a cookies file).
+    // YouTube sign-in chosen in setup: allowlist only --cookies / --cookies-from-browser from yt-dlp.conf
+    // so untrusted config lines cannot inject --exec or override safety flags.
     if (const auto tools = toolsFolder(); !tools.empty()) {
-        wchar_t full[MAX_PATH]{};
+        std::wstring full(32768, L'\0');
         const auto config = tools + L"yt-dlp.conf";
-        if (GetFullPathNameW(config.c_str(), MAX_PATH, full, nullptr) && GetFileAttributesW(full) != INVALID_FILE_ATTRIBUTES) {
-            argument(command, L"--config-locations");
-            argument(command, full);
+        const DWORD len = GetFullPathNameW(config.c_str(), static_cast<DWORD>(full.size()), full.data(), nullptr);
+        if (len > 0 && len < full.size()) {
+            full.resize(len);
+            const DWORD attr = GetFileAttributesW(full.c_str());
+            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                FILE* cf = nullptr;
+                if (_wfopen_s(&cf, full.c_str(), L"rb") == 0 && cf) {
+                    char line[1024]{};
+                    while (fgets(line, sizeof line, cf)) {
+                        std::string s(line);
+                        while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+                        size_t start = 0;
+                        while (start < s.size() && (s[start] == ' ' || s[start] == '\t')) ++start;
+                        s = s.substr(start);
+                        if (s.empty() || s[0] == '#') continue;
+                        auto toW = [](const std::string& u) -> std::wstring {
+                            const int n = MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, nullptr, 0);
+                            if (n <= 1) return {};
+                            std::wstring w(size_t(n - 1), L'\0');
+                            MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, w.data(), n);
+                            return w;
+                        };
+                        if (s.rfind("--cookies-from-browser ", 0) == 0) {
+                            std::string val = s.substr(23);
+                            while (!val.empty() && val.front() == ' ') val.erase(val.begin());
+                            if (!val.empty() && val.front() == '"' && val.back() == '"' && val.size() >= 2)
+                                val = val.substr(1, val.size() - 2);
+                            if (!val.empty()) { argument(command, L"--cookies-from-browser"); argument(command, toW(val)); break; }
+                        } else if (s.rfind("--cookies ", 0) == 0) {
+                            std::string val = s.substr(10);
+                            while (!val.empty() && val.front() == ' ') val.erase(val.begin());
+                            if (!val.empty() && val.front() == '"' && val.back() == '"' && val.size() >= 2)
+                                val = val.substr(1, val.size() - 2);
+                            if (!val.empty()) { argument(command, L"--cookies"); argument(command, toW(val)); break; }
+                        }
+                    }
+                    fclose(cf);
+                }
+            }
         }
     }
+    argument(command, L"--no-exec");
     argument(command, L"--");
     argument(command, url);
 
@@ -229,6 +267,15 @@ inline std::wstring addonFolder() {
 
 inline void startServer(const wchar_t* kind, const std::wstring& data, const std::wstring& folder) {
     if (process) { message = "An import is already running."; return; }
+    if (!kind || (wcscmp(kind, L"plex") != 0 && wcscmp(kind, L"subsonic") != 0)) {
+        message = "Unsupported server type.";
+        return;
+    }
+    const auto fAttr = GetFileAttributesW(folder.c_str());
+    if (fAttr == INVALID_FILE_ATTRIBUTES || !(fAttr & FILE_ATTRIBUTE_DIRECTORY)) {
+        message = "Open or create the Music Folder first.";
+        return;
+    }
     const auto node = executable(L"node.exe");
     if (node.empty()) { message = "Install Node.js on PATH for Plex and Subsonic."; return; }
     const auto install = addonFolder();
@@ -238,7 +285,9 @@ inline void startServer(const wchar_t* kind, const std::wstring& data, const std
         message = "Install server-library.mjs beside SpotifyRadio.asi.";
         return;
     }
-    const auto config = data + kind + L".json";
+    std::wstring base = data;
+    if (!base.empty() && base.back() != L'\\' && base.back() != L'/') base += L'\\';
+    const auto config = base + kind + L".json";
     if (GetFileAttributesW(config.c_str()) == INVALID_FILE_ATTRIBUTES) {
         message = "Add plex.json or subsonic.json to the ViceWave data folder.";
         return;

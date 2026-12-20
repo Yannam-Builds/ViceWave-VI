@@ -236,7 +236,7 @@ export function discover(gameInput, buildInput) {
     if (!direct && process.env.LOCALAPPDATA) {
         const hasExe = re => { try { return fs.readdirSync(build).some(n => re.test(n.toLowerCase())); } catch { return false; } };
         if (hasExe(/^darner.*\.exe$/)) rawLocations.push(path.join(process.env.LOCALAPPDATA, 'darner', 'mods'));
-        if (hasExe(/^victory.*\.exe$/)) rawLocations.push(path.join(process.env.LOCALAPPDATA, 'victory', 'mods'));
+        if (hasExe(/^(victory|foxhound|ocean[ _-]?drive).*\.exe$/)) rawLocations.push(path.join(process.env.LOCALAPPDATA, 'victory', 'mods'));
     }
     const seen = new Set();
     const locations = rawLocations.filter(dir => {
@@ -417,10 +417,10 @@ async function main() {
         const running = [...new Set([...extras.runningFrom(path.resolve(mods, '..')), ...extras.runningFrom(path.resolve(mods, '..', '..'))])];
         if (running.length) throw new Error('Close the game first (' + running.join(', ') + ' is running), then run setup again.');
         if (signInOnly) {
+            try { extras.refreshToolPath(); } catch {}
             if (!extras.findImportTool(mods, 'yt-dlp.exe'))
                 throw new Error('Install yt-dlp from https://github.com/yt-dlp/yt-dlp/releases and add it to PATH or ' + extras.toolsFolder(mods));
             extras.prepareImportFolder(mods);
-        ui.row('Game Mixer', 'packet index ' + extras.installMixerIndex(mods));
             await askSignIn(ui, answer, mods);
             return;
         }

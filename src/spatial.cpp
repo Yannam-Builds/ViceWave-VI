@@ -35,7 +35,7 @@ std::mutex requestLock;
 Mix requested;
 bool localRequested = false;
 std::wstring targetApp = L"spotify.exe";   // empty: any app playing on a separate output
-std::thread worker;
+std::thread* worker = nullptr;
 std::atomic<bool> stopping{false};
 std::atomic<Status> playback{Status::Idle};
 std::atomic<float> inPeak{0}, outPeak{0};
@@ -137,7 +137,6 @@ HWND findGameMainWindow() {
 void ensureExitHooks() {
     if (!g_exitHooksInstalled.exchange(true)) {
         SetConsoleCtrlHandler(onConsoleCtrl, TRUE);
-        std::atexit(onAtExitRestore);
     }
     if (!g_wndHook || !g_msgHook) {
         if (HWND gw = findGameMainWindow()) {
@@ -181,11 +180,19 @@ void setRouteInfo(const std::string& text) {
 int mediaPlayerPriority(const std::wstring& exe) {
     static const wchar_t* const kPreferred[] = {
         L"spotifast.exe", L"spotify.exe", L"tidalplayer.exe", L"tidal.exe",
+        L"pear-desktop.exe", L"youtube music.exe",
         L"chrome.exe", L"msedge.exe", L"firefox.exe", L"brave.exe", L"opera.exe", L"vivaldi.exe",
         L"vlc.exe", L"foobar2000.exe", L"musicbee.exe", L"mpv.exe", L"aimp.exe", L"winamp.exe"
     };
+    static const wchar_t* const kDenied[] = {
+        L"discord.exe", L"discordptb.exe", L"discordcanary.exe", L"teams.exe", L"ms-teams.exe",
+        L"zoom.exe", L"obs64.exe", L"obs32.exe", L"audiodg.exe", L"svchost.exe",
+        L"steamwebhelper.exe", L"explorer.exe", L"shellexperiencehost.exe", L"nvidia broadcast.exe"
+    };
     for (size_t i = 0; i < std::size(kPreferred); ++i)
         if (_wcsicmp(exe.c_str(), kPreferred[i]) == 0) return static_cast<int>(100 - i);
+    for (const wchar_t* d : kDenied)
+        if (_wcsicmp(exe.c_str(), d) == 0) return -1;
     return 10;
 }
 void pushGameFloat(const float* samples, UINT32 frames) {
@@ -275,10 +282,10 @@ Route findRoute(IMMDeviceEnumerator& devices, const std::wstring& app, const std
         if (FAILED(collection->Item(i, &endpoint)) ||
             FAILED(endpoint->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr,
                 reinterpret_cast<void**>(manager.GetAddressOf()))) ||
-            FAILED(manager->GetSessionEnumerator(&sessions))) return {};
+            FAILED(manager->GetSessionEnumerator(&sessions))) continue;
         const auto id = deviceId(*endpoint.Get());
         int sessionCount = 0;
-        if (id.empty() || FAILED(sessions->GetCount(&sessionCount))) return {};
+        if (id.empty() || FAILED(sessions->GetCount(&sessionCount))) continue;
         for (int j = 0; j < sessionCount; ++j) {
             ComPtr<IAudioSessionControl> control;
             ComPtr<IAudioSessionControl2> identity;
@@ -298,9 +305,9 @@ Route findRoute(IMMDeviceEnumerator& devices, const std::wstring& app, const std
             }
             const auto exe = pathForProcess(pid);
             if (!appExeMatches(exe, app)) continue;
-            if ((!sink.empty() && id != sink) || id == route.output || (route.pid && (route.pid != pid || route.sink != id))) return {};
-            route.pid = pid;
-            route.sink = id;
+            if ((!sink.empty() && id != sink) || id == route.output) continue;
+            if (pid == current.pid && id == current.sink) { keep = route; keep.pid = pid; keep.sink = id; }
+            if (!route.pid) { route.pid = pid; route.sink = id; }
         }
     }
     return keep.pid ? keep : route;
@@ -454,14 +461,19 @@ public:
 
 // The synthetic speaker mix is shared by desktop capture and the local library.
 void mixSamples(const short* input, short* output, UINT32 frames, Mix mix, float& filtered) {
-    const float filter = 1.f - std::exp(-6.2831853f * mix.cutoff / sampleRate);
+    const float safeCut = std::isfinite(mix.cutoff) ? std::clamp(mix.cutoff, 20.f, sampleRate * 0.45f) : 1000.f;
+    const float filter = 1.f - std::exp(-6.2831853f * safeCut / sampleRate);
+    const float gainL = std::isfinite(mix.left) ? std::clamp(mix.left, 0.f, 2.f) : 0.f;
+    const float gainR = std::isfinite(mix.right) ? std::clamp(mix.right, 0.f, 2.f) : 0.f;
     float peakIn = 0, peakOut = 0;
     for (UINT32 i = 0; i < frames; ++i) {
         const float left = input ? input[2*i] : 0.f;
         const float right = input ? input[2*i+1] : 0.f;
         if (mix.mode == Mode::Emitter) filtered += filter * ((left + right) * .5f - filtered);
-        output[2*i] = static_cast<short>((mix.mode == Mode::Emitter ? filtered : left) * mix.left);
-        output[2*i+1] = static_cast<short>((mix.mode == Mode::Emitter ? filtered : right) * mix.right);
+        const float outL = std::clamp((mix.mode == Mode::Emitter ? filtered : left) * gainL, -32768.f, 32767.f);
+        const float outR = std::clamp((mix.mode == Mode::Emitter ? filtered : right) * gainR, -32768.f, 32767.f);
+        output[2*i] = static_cast<short>(std::lround(outL));
+        output[2*i+1] = static_cast<short>(std::lround(outR));
         peakIn = std::max(peakIn, std::max(std::abs(left), std::abs(right)));
         peakOut = std::max(peakOut, static_cast<float>(std::max(std::abs(int(output[2*i])), std::abs(int(output[2*i+1])))));
     }
@@ -792,16 +804,22 @@ void run() {
 } // namespace
 
 void start() {
-    if (worker.joinable()) return;
+    if (worker) return;
     stopping = false;
     g_exitPauseRan.store(false, std::memory_order_relaxed);
-    try { worker = std::thread(run); }
+    try { worker = new std::thread(run); }
     catch (...) { playback = Status::Unavailable; }
 }
 
 void stop() {
     stopping = true;
-    if (worker.joinable()) worker.join();
+    if (worker) {
+        if (worker->joinable()) worker->join();
+        delete worker;
+        worker = nullptr;
+    }
+    if (g_exitHooksInstalled.exchange(false))
+        SetConsoleCtrlHandler(onConsoleCtrl, FALSE);
     removeWindowHook();
     audio_route::restoreAllGlobal();
     set({}, nullptr);
@@ -937,7 +955,9 @@ std::size_t readGame(float* out, std::size_t frames) {
 }
 
 float gameDepth() {
-    return float(gameWrite.load() - gameRead.load()) / sampleRate;
+    const std::size_t r = gameRead.load(std::memory_order_acquire);
+    const std::size_t w = gameWrite.load(std::memory_order_acquire);
+    return w > r ? float(w - r) / sampleRate : 0.f;
 }
 
 float gameRate() {

@@ -1,8 +1,8 @@
-ViceWave 1.6
-============
+ViceWave 1.7.1
+==============
 
-Install (or update from 1.0 or 1.5)
------------------------------------
+Install (or update from an older version)
+-----------------------------------------
 1. Close the game and extract the ZIP.
 2. Run "Install ViceWave.bat". Setup checks Node.js first because it runs
    the installer. If it is missing, setup offers to install it with WinGet.
@@ -60,19 +60,22 @@ output while Vice Spotify plays and restores it on pause or exit. No manual
 Volume Mixer setup is needed when you have a second output device.
 
 For your own files choose Local Files. Local Files supports gapless
-playback, equal-power crossfade (0-10 s under Music Library > Crossfade),
-and optional Gameplay Mood Playlists (drop tracks into Chase, HighSpeed,
-Rain, or Night subfolders and switch on Music Library > Mood Playlists).
+playback, equal-power crossfade (0-8 s under Music Library > Crossfade),
+and optional Gameplay Mood Playlists (drop tracks into Chase, Fast / HighSpeed,
+Rain, or Night subfolders and switch on Music Library > Dynamic Mood).
 
-Player Card > Dynamic Accent Theme (on by default) tints the animated card
+Player Card > Album Art Accent (on by default) tints the animated card
 and radio wheel seek strip to match the current track's album art.
 
-Menu
-----
-Kerosene > ViceWave has what you use every drive (Now Playing, Car Radio,
-Game Mixer, Radio Volume). Everything else sits on its own page: Player Card,
-Lyrics, Radio Wheel, Shortcuts, Music Library, Import Music, On Foot,
-Experimental. Settings from an older version carry over to their new page.
+Menu & Standalone Live Editor
+-----------------------------
+- Kerosene Edition (SpotifyRadio.asi): Open Kerosene > Addons > ViceWave.
+  The main page has what you use every drive (Now Playing, Car Radio, Game Mixer,
+  Radio Volume). Everything else sits on its own page: Player Card, Lyrics,
+  Radio Wheel, Shortcuts, Music Library, Import Music, On Foot, Experimental.
+- Standalone Edition (ViceWaveStandalone.asi, no Kerosene required): Press
+  Ctrl+F7 on keyboard or RB+D-Pad Down on controller for the animated live
+  in-game editor, or edit ViceWave.ini (auto-reloads within 2 s).
 
 Game Mixer (Car Radio section, on by default) plays your music through the
 car radio's own sound instead of Windows speakers: the car radio switches it

@@ -86,18 +86,28 @@ namespace ViceWaveStudio.Core
             return null;
         }
 
+        public static string TrimDir(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return path;
+            string full = Path.GetFullPath(path.Trim().Trim('"'));
+            string root = Path.GetPathRoot(full);
+            if (!string.IsNullOrEmpty(root) && string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
+                return full;
+            return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+
         public static string NormalizeBuildRoot(string input)
         {
             if (string.IsNullOrWhiteSpace(input)) return null;
             string cleaned = input.Trim().Trim('"');
             if (!Directory.Exists(cleaned) && !File.Exists(cleaned)) return null;
-            string dir = Path.GetFullPath(File.Exists(cleaned) ? Path.GetDirectoryName(cleaned) : cleaned);
-            string leaf = Path.GetFileName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))?.ToLowerInvariant() ?? "";
+            string dir = TrimDir(File.Exists(cleaned) ? Path.GetDirectoryName(cleaned) : cleaned);
+            string leaf = Path.GetFileName(dir)?.ToLowerInvariant() ?? "";
 
             if (leaf == "native" && string.Equals(Path.GetFileName(Path.GetDirectoryName(dir)), "bin", StringComparison.OrdinalIgnoreCase))
-                dir = Path.GetFullPath(Path.Combine(dir, "..", ".."));
+                dir = TrimDir(Path.Combine(dir, "..", ".."));
             else if (leaf == "bin" && Directory.Exists(Path.Combine(Path.GetDirectoryName(dir) ?? "", "vise-kelvaroq")))
-                dir = Path.GetDirectoryName(dir);
+                dir = TrimDir(Path.GetDirectoryName(dir));
             return dir;
         }
 
@@ -246,7 +256,7 @@ namespace ViceWaveStudio.Core
                 {
                     if (HasExe(build, @"^darner.*\.exe$"))
                         rawLocations.Add(Path.Combine(localApp, "darner", "mods"));
-                    if (HasExe(build, @"^victory.*\.exe$"))
+                    if (HasExe(build, @"^(victory|foxhound|ocean[ _-]?drive).*\.exe$"))
                         rawLocations.Add(Path.Combine(localApp, "victory", "mods"));
                 }
             }
@@ -290,37 +300,73 @@ namespace ViceWaveStudio.Core
                 .ToList();
         }
 
-        public static List<string> RunningGameProcesses(string targetOrBuildDir)
+        public static List<string> RunningGameProcesses(string targetOrBuildDir, string extraBuildOrGameDir = null)
         {
             var running = new List<string>();
-            if (string.IsNullOrWhiteSpace(targetOrBuildDir)) return running;
+            if (string.IsNullOrWhiteSpace(targetOrBuildDir) && string.IsNullOrWhiteSpace(extraBuildOrGameDir)) return running;
+
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) ?? "";
+            bool IsUnsafeRoot(string d)
+            {
+                if (string.IsNullOrWhiteSpace(d)) return true;
+                string norm = TrimDir(d);
+                string root = Path.GetPathRoot(norm);
+                if (!string.IsNullOrEmpty(root) && string.Equals(norm, root.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) return true;
+                if (!string.IsNullOrEmpty(localApp) && string.Equals(norm, TrimDir(localApp), StringComparison.OrdinalIgnoreCase)) return true;
+                return false;
+            }
+
+            var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void AddCandidateRoot(string raw)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) return;
+                string norm = TrimDir(raw);
+                if (!Directory.Exists(norm)) return;
+                string leaf = Path.GetFileName(norm)?.ToLowerInvariant() ?? "";
+                if (!IsUnsafeRoot(norm)) roots.Add(norm);
+                if (leaf == "mods" || leaf == "plugins" || leaf == "bin" || leaf == "engine" || leaf == "vise-kelvaroq")
+                {
+                    string p1 = Path.GetDirectoryName(norm);
+                    if (!IsUnsafeRoot(p1) && Directory.Exists(p1))
+                    {
+                        roots.Add(TrimDir(p1));
+                        string p1Leaf = Path.GetFileName(TrimDir(p1))?.ToLowerInvariant() ?? "";
+                        if (p1Leaf == "bin" || p1Leaf == "engine" || p1Leaf == "vise-kelvaroq")
+                        {
+                            string p2 = Path.GetDirectoryName(TrimDir(p1));
+                            if (!IsUnsafeRoot(p2) && Directory.Exists(p2)) roots.Add(TrimDir(p2));
+                        }
+                    }
+                }
+            }
+            AddCandidateRoot(targetOrBuildDir);
+            AddCandidateRoot(extraBuildOrGameDir);
 
             var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            string baseDir = Path.GetFullPath(targetOrBuildDir);
-            string p1 = Path.GetDirectoryName(baseDir);
-            string p2 = !string.IsNullOrEmpty(p1) ? Path.GetDirectoryName(p1) : null;
-            foreach (string r in new[] { baseDir, p1, p2 }.Where(x => !string.IsNullOrEmpty(x) && Directory.Exists(x)))
+            bool anyShadderEngine = false;
+            bool anyKelvEngine = false;
+            foreach (string r in roots)
             {
                 dirs.Add(r);
                 dirs.Add(Path.Combine(r, "bin"));
                 dirs.Add(Path.Combine(r, "bin", "native"));
                 dirs.Add(Path.Combine(r, "engine"));
+                if (File.Exists(Path.Combine(r, "engine", "shadder-v10-engine.exe"))) anyShadderEngine = true;
+                if (File.Exists(Path.Combine(r, "bin", "native", "kelvaroq-engine.exe"))) anyKelvEngine = true;
             }
 
-            var watchedExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var watchedExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "game_scarlett_master" };
             foreach (string d in dirs)
             {
                 if (!Directory.Exists(d)) continue;
-                bool hasShadderEngine = File.Exists(Path.Combine(d, "engine", "shadder-v10-engine.exe"));
-                bool hasKelvEngine = File.Exists(Path.Combine(d, "bin", "native", "kelvaroq-engine.exe"));
                 try
                 {
                     foreach (string exe in Directory.GetFiles(d, "*.exe"))
                     {
                         string name = Path.GetFileNameWithoutExtension(exe).ToLowerInvariant();
                         if (Regex.IsMatch(name, @"launcher|watch|cli|nvprofile|desktop")) continue;
-                        if (hasShadderEngine && name == "shadder") continue;
-                        if (hasKelvEngine && name == "kelvaroq") continue;
+                        if (anyShadderEngine && name == "shadder") continue;
+                        if (anyKelvEngine && name == "kelvaroq") continue;
                         watchedExes.Add(name);
                     }
                 }
@@ -328,16 +374,22 @@ namespace ViceWaveStudio.Core
             }
 
             if (watchedExes.Count == 0) return running;
+            var seenRunning = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 foreach (var proc in Process.GetProcesses())
                 {
                     try
                     {
-                        if (watchedExes.Contains(proc.ProcessName) && !running.Contains(proc.ProcessName + ".exe"))
-                            running.Add(proc.ProcessName + ".exe");
+                        string pname = proc.ProcessName;
+                        if (watchedExes.Contains(pname) && seenRunning.Add(pname + ".exe"))
+                            running.Add(pname + ".exe");
                     }
                     catch { }
+                    finally
+                    {
+                        try { proc.Dispose(); } catch { }
+                    }
                 }
             }
             catch { }

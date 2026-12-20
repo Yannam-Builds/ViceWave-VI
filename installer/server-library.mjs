@@ -151,7 +151,20 @@ async function cacheTrack(track, file, remaining, open) {
             },
         }), createWriteStream(temporary, { flags: 'wx' }));
         if (!bytes) throw new Error('Server returned an empty audio stream.');
-        await fs.link(temporary, file);
+        try {
+            await fs.link(temporary, file);
+        } catch (linkErr) {
+            if (linkErr && ['EPERM', 'ENOTSUP', 'EXDEV', 'EINVAL'].includes(linkErr.code)) {
+                try {
+                    await fs.access(file);
+                    return 0;
+                } catch {
+                    await fs.rename(temporary, file);
+                }
+            } else {
+                throw linkErr;
+            }
+        }
         return bytes;
     } catch (error) {
         if (exceeded) return -1;

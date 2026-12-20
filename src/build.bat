@@ -4,7 +4,8 @@ rem the mods folder. It uses the ViceHook SDK in ..\..\sdk\vicehook; to use anot
 rem with inc\natives.h.
 setlocal
 cd /d "%~dp0"
-echo %CMDCMDLINE% | findstr /I /C:"/c " >nul && set "PAUSE_AT_END=1"
+setlocal EnableDelayedExpansion
+echo(!CMDCMDLINE!| "%SystemRoot%\System32\findstr.exe" /I /C:"/c \"" >nul && (endlocal & set "PAUSE_AT_END=1") || endlocal
 rem The compiler: from an x64 Native Tools prompt, or found with vswhere like Kerosene's own build.bat.
 where cl >nul 2>&1 && goto have_cl
 set "VCVARS="
@@ -21,7 +22,13 @@ where cl >nul 2>&1 || (echo cl.exe is still not available. & goto fail)
 :have_cl
 
 if "%VICEHOOK_SDK%"=="" set "VICEHOOK_SDK=%~dp0..\..\sdk\vicehook"
-if not exist "%VICEHOOK_SDK%\inc\natives.h" (echo Can't find %VICEHOOK_SDK%\inc\natives.h & goto fail)
+if "%VICEHOOK_SDK:~-1%"=="\" set "VICEHOOK_SDK=%VICEHOOK_SDK:~0,-1%"
+if not exist "%VICEHOOK_SDK%\inc\natives.h" goto no_sdk
+goto sdk_ok
+:no_sdk
+echo Can't find "%VICEHOOK_SDK%\inc\natives.h"
+goto fail
+:sdk_ok
 rem ViceHook.lib: the SDK's own if it has one, otherwise made here from its export list. (No trailing backslash in
 rem VHLIBDIR: "...\" would escape the closing quote of /LIBPATH.)
 set "VHLIBDIR="
@@ -36,7 +43,7 @@ cl /nologo /std:c++17 /O2 /EHsc /MT /LD /utf-8 /D_CRT_SECURE_NO_WARNINGS /DWINRT
 if errorlevel 1 goto fail
 cl /nologo /std:c++17 /O2 /EHsc /MT /LD /utf-8 /DVICEWAVE_STANDALONE /D_CRT_SECURE_NO_WARNINGS /DWINRT_LEAN_AND_MEAN /I..\..\include /I"%VICEHOOK_SDK%\inc" spotify_radio_addon.cpp media.cpp spatial.cpp vicefx.cpp synced_lyrics.cpp player.cpp vorbis_impl.c voice_resources.res /Fe:ViceWaveStandalone.asi /link /NOLOGO /LIBPATH:"%VHLIBDIR%" ViceHook.lib user32.lib gdi32.lib windowsapp.lib ole32.lib windowscodecs.lib mmdevapi.lib xaudio2.lib
 if errorlevel 1 goto fail
-del spotify_radio_addon.obj media.obj spatial.obj vicefx.obj synced_lyrics.obj player.obj vorbis_impl.obj voice_resources.res SpotifyRadio.exp SpotifyRadio.lib ViceWaveStandalone.exp ViceWaveStandalone.lib ViceHook.lib 2>nul
+del spotify_radio_addon.obj media.obj spatial.obj vicefx.obj synced_lyrics.obj player.obj vorbis_impl.obj voice_resources.res SpotifyRadio.exp SpotifyRadio.lib ViceWaveStandalone.exp ViceWaveStandalone.lib ViceHook.lib ViceHook.exp 2>nul
 echo Built SpotifyRadio.asi and ViceWaveStandalone.asi
 goto done
 :fail

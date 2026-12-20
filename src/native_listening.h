@@ -121,11 +121,30 @@ inline void observe(bool active) {
 }
 
 inline bool textAt(uintptr_t widget, char (&text)[96]) {
+    text[0] = 0;
     uintptr_t address = 0;
     if (!wktt::read(widget + 0x190, address) || !address) return false;
-    SIZE_T length = 0;
-    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), text, sizeof(text) - 1, &length) &&
-        length == sizeof(text) - 1 && std::memchr(text, 0, length);
+    const size_t toPageEnd = 4096u - static_cast<size_t>(address & 4095u);
+    const size_t first = toPageEnd < sizeof(text) ? toPageEnd : sizeof(text);
+    SIZE_T got = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), text, first, &got) || !got) {
+        text[0] = 0;
+        return false;
+    }
+    if (std::memchr(text, 0, got)) {
+        text[sizeof(text) - 1] = 0;
+        return true;
+    }
+    if (got == first && first < sizeof(text)) {
+        SIZE_T got2 = 0;
+        if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address + first), text + first, sizeof(text) - first, &got2) &&
+            got2 && std::memchr(text + first, 0, got2)) {
+            text[sizeof(text) - 1] = 0;
+            return true;
+        }
+    }
+    text[0] = 0;
+    return false;
 }
 
 inline bool radioText(uintptr_t widget, uint32_t& name) {
@@ -352,23 +371,25 @@ inline bool attach() {
     constexpr uint8_t powerBytes[]{0x48,0x83,0xec,0x28,0x48,0x8b,0x05,0x3d,0x4a,0xf5,0x05};
     constexpr uint8_t receiverBytes[]{0x48,0x85,0xc0,0x74,0x08,0x8a,0x80,0xd7,0x03,0,0};
     if (!wktt::supported(base)) return false;
-    image = base;
+    if (!wktt::matches(base + uiReturn - sizeof(returnSite), returnSite) ||
+        !wktt::matches(base + updateRva, updater)) return false;
+
     constexpr uint8_t setterBytes[]{0x56,0x48,0x83,0xec,0x20,0x48,0x89,0xce,0xe8,0x23,0x03,0,0};
-    if (wktt::matches(base + setterRva, setterBytes)) setRaw = reinterpret_cast<SetRaw>(base + setterRva);
-    powerAvailable = wktt::matches(base + powerQuery, powerBytes) &&
+    SetRaw candSetRaw = wktt::matches(base + setterRva, setterBytes) ? reinterpret_cast<SetRaw>(base + setterRva) : nullptr;
+    const bool candPower = wktt::matches(base + powerQuery, powerBytes) &&
         wktt::matches(base + 0x4c083cd, receiverBytes);
+    bool candVehicleReceiver = false;
+    bool candVehiclePredicate = false;
     {   // Per-vehicle receiver lookups, the same ones ViceWave uses for its cabin and exterior radio.
         constexpr uint8_t entity[]{0x56,0x48,0x83,0xec,0x20,0xe8,0x56,0x71,0x0e,0x00};
         constexpr uint8_t receiver[]{0x0f,0xb6,0x41,0x30,0x49,0x89,0xc8,0x83,0xf8,0x02,0x75,0x08};
         constexpr uint8_t enabledRead[]{0x8a,0x80,0xd7,0x03,0,0};
-        vehicleReceiver = wktt::matches(base + resolveRadioEntity, entity) &&
+        candVehicleReceiver = wktt::matches(base + resolveRadioEntity, entity) &&
             wktt::matches(base + resolveEntityReceiver, receiver) && wktt::matches(base + 0x4c083d2, enabledRead);
         // The stock "this car's radio can play" test: false once the engine is off.
         constexpr uint8_t predicate[]{0x56,0x57,0x48,0x83,0xec,0x28,0x48,0x85,0xc9,0x74,0x3f};
-        vehiclePredicate = vehicleReceiver && wktt::matches(base + vehicleRadioCanPlay, predicate);
+        candVehiclePredicate = candVehicleReceiver && wktt::matches(base + vehicleRadioCanPlay, predicate);
     }
-    if (!wktt::matches(base + uiReturn - sizeof(returnSite), returnSite) ||
-        !wktt::matches(base + updateRva, updater)) return false;
 
     const uintptr_t address = base + textVtable + 0x168;
     uintptr_t entry = 0;
@@ -378,11 +399,23 @@ inline bool attach() {
         reinterpret_cast<LPCWSTR>(&textUpdate), &pinned)) return false;
     DWORD protection = 0;
     if (!VirtualProtect(reinterpret_cast<void*>(address), sizeof(entry), PAGE_READWRITE, &protection)) return false;
+    image = base;
+    setRaw = candSetRaw;
+    powerAvailable = candPower;
+    vehicleReceiver = candVehicleReceiver;
+    vehiclePredicate = candVehiclePredicate;
     original = reinterpret_cast<Update>(entry);
     hooked = InterlockedCompareExchangePointer(reinterpret_cast<void* volatile*>(address),
         reinterpret_cast<void*>(&textUpdate), reinterpret_cast<void*>(entry)) == reinterpret_cast<void*>(entry);
     DWORD previous = 0;
     VirtualProtect(reinterpret_cast<void*>(address), sizeof(entry), protection, &previous);
+    if (!hooked) {
+        image = 0;
+        setRaw = nullptr;
+        powerAvailable = false;
+        vehicleReceiver = false;
+        vehiclePredicate = false;
+    }
     return hooked;
 }
 

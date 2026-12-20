@@ -87,7 +87,12 @@ class Resampler {
     float hist[4][2]{};
     int filled = 0;
 public:
-    void setRate(int from) { step = double(from) / kRate; phase = 0; filled = 0; }
+    void setRate(int from) {
+        const int clamped = (from >= 8000 && from <= 384000) ? from : kRate;
+        step = std::max(double(clamped) / kRate, 1e-4);
+        phase = 0;
+        filled = 0;
+    }
     bool needed() const { return std::abs(step - 1) > 1e-9; }
     // in: stereo frames at the source rate; appends converted frames to out (4-point Catmull-Rom)
     void run(const short* in, size_t frames, std::vector<short>& out) {
@@ -200,6 +205,16 @@ public:
             DWORD flags = 0;
             ComPtr<IMFSample> sample;
             if (FAILED(reader->ReadSample(DWORD(MF_SOURCE_READER_FIRST_AUDIO_STREAM), 0, nullptr, &flags, nullptr, &sample))) { ended = true; break; }
+            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
+                ComPtr<IMFMediaType> cur;
+                if (SUCCEEDED(reader->GetCurrentMediaType(DWORD(MF_SOURCE_READER_FIRST_AUDIO_STREAM), &cur))) {
+                    UINT32 ch = 0, r = 0;
+                    cur->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &ch);
+                    cur->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &r);
+                    if (ch >= 1 && ch <= 16) channels = int(ch);
+                    if (r >= 8000 && r <= 384000) { rate = int(r); rs.setRate(rate); }
+                }
+            }
             if (flags & MF_SOURCE_READERF_ENDOFSTREAM) ended = true;
             if (!sample) continue;
             ComPtr<IMFMediaBuffer> buf;
@@ -261,6 +276,11 @@ public:
         v = stb_vorbis_open_memory(data.data(), int(data.size()), &err, nullptr);
         if (!v) return false;
         const auto info = stb_vorbis_get_info(v);
+        if (info.sample_rate < 8000 || info.sample_rate > 384000 || info.channels < 1) {
+            stb_vorbis_close(v);
+            v = nullptr;
+            return false;
+        }
         channels = std::max(1, info.channels);
         rate = int(info.sample_rate);
         rs.setRate(rate);
@@ -331,7 +351,7 @@ Mood moodFromPath(const std::wstring& root, const std::wstring& full) {
         const std::wstring part = relDir.substr(pos, next - pos);
         if (part == L"chase" || part == L"wanted" || part == L"pursuit" || part == L"police" || part == L"action")
             return Mood::Chase;
-        if (part == L"fast" || part == L"speed" || part == L"highway" || part == L"drift" || part == L"race")
+        if (part == L"fast" || part == L"highspeed" || part == L"high speed" || part == L"speed" || part == L"highway" || part == L"drift" || part == L"race")
             return Mood::HighSpeed;
         if (part == L"rain" || part == L"storm" || part == L"wet")
             return Mood::Rain;
@@ -543,7 +563,7 @@ public:
             at = cur >= 0 ? int(std::find(order.begin(), order.end(), cur) - order.begin()) : -1;
             return;
         }
-        const int from = std::max(0, at + 1);
+        const int from = std::clamp(at + 1, 0, int(order.size()));
         std::uniform_int_distribution<int> pick(from, int(order.size()));
         order.insert(order.begin() + pick(rng), song);
     }
@@ -599,6 +619,7 @@ public:
                 const int idx = int(it - order.begin());
                 if (idx != at) { order.erase(it); if (idx < at) --at; }
             }
+            if (nextSong == i && !xfadeActive) clearNext();
             removed = true;
         }
         const bool first = !ready;
@@ -740,7 +761,12 @@ public:
         }
         dec = std::move(nextDec);
         decSong = nextSong;
-        at = nextPlace;
+        {
+            auto it = std::find(order.begin(), order.end(), decSong);
+            if (it != order.end()) at = int(it - order.begin());
+            else if (nextPlace >= 0 && nextPlace < int(order.size())) at = nextPlace;
+            else at = order.empty() ? -1 : 0;
+        }
         decPos = nextPos;
         decGain = nextGain;
         if (!xfadeSegPushed && decSong >= 0) {
@@ -900,6 +926,7 @@ public:
         int place = at;
         double pos = si >= 0 ? heardPos(segs[si]) : decPos;
         if (si >= 0) { place = int(std::find(order.begin(), order.end(), segs[si].song) - order.begin()); if (place >= int(order.size())) place = at; }
+        if (place < 0 || place >= int(order.size())) place = 0;
         double left = away;
         int guard = 0;
         while (guard++ < 5000) {
@@ -968,7 +995,7 @@ public:
             }
             if ((rescanAt && now >= rescanAt) || now >= linkedScan) { rescanAt = 0; linkedScan = now + 15000; scan(); }
         }
-        { std::lock_guard<std::mutex> g(lock); saveState(); dec.reset(); }
+        { std::lock_guard<std::mutex> g(lock); saveState(); clearNext(); dec.reset(); }
         if (change != INVALID_HANDLE_VALUE) FindCloseChangeNotification(change);
         MFShutdown();
         CoUninitialize();

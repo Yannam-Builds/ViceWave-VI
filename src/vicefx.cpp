@@ -451,6 +451,10 @@ class Renderer {
         pillMask = masks(178);
     }
     void releaseGraphics() noexcept {
+        setShown(false);
+        seekVisibility(false);
+        editorVisibility(false);
+        nextPlace = 0;
         if (dc) dc->SetTarget(nullptr);
         if (seekVisual) seekVisual->SetContent(nullptr);
         if (seekWindowTarget) seekWindowTarget->SetRoot(nullptr);
@@ -1446,10 +1450,10 @@ public:
             State next;
             bool fresh = false;
             try {
-                if (!hwnd) {
-                    game = findGame(nullptr);
+                if (!graphicsUp) {
+                    if (!game || !IsWindow(game)) game = findGame(nullptr);
                     if (!game) { waitUntil(now + .5); continue; }
-                    makeWindow();
+                    if (!hwnd) makeWindow();
                     if (!place()) { waitUntil(now + .5); continue; }
                     gpu();
                     typography();
@@ -1489,8 +1493,8 @@ public:
                     say("drawing stopped (0x%08lx)", static_cast<unsigned long>(drawn));
                     return;
                 }
-                HRESULT hr = shown ? swap->Present(0, DXGI_PRESENT_DO_NOT_WAIT) : S_OK;
-                if (seekShown && (SUCCEEDED(hr) || hr == DXGI_ERROR_WAS_STILL_DRAWING)) {
+                HRESULT hr = (shown && swap) ? swap->Present(0, DXGI_PRESENT_DO_NOT_WAIT) : S_OK;
+                if (seekShown && seekSwap && seekBitmap && (SUCCEEDED(hr) || hr == DXGI_ERROR_WAS_STILL_DRAWING)) {
                     const HRESULT result = drawSeek();
                     if (FAILED(result)) hr = result;
                     else {
@@ -1498,7 +1502,7 @@ public:
                         if (FAILED(presented)) hr = presented;
                     }
                 }
-                if (editorShown && (SUCCEEDED(hr) || hr == DXGI_ERROR_WAS_STILL_DRAWING)) {
+                if (editorShown && editorSwap && editorBitmap && (SUCCEEDED(hr) || hr == DXGI_ERROR_WAS_STILL_DRAWING)) {
                     const HRESULT result = drawEditor();
                     if (FAILED(result)) hr = result;
                     else {
@@ -1557,6 +1561,7 @@ void stop() {
     g_quit = true;
     if (g_wake) SetEvent(g_wake);
     if (g_thread.joinable()) g_thread.join();
+    if (g_wake) { CloseHandle(g_wake); g_wake = nullptr; }
     g_alive = false;
 }
 

@@ -218,11 +218,11 @@ function executableExists(exe) {
         // Missing files return undefined / ENOENT, so EACCES/EPERM proves the entry exists.
         if (error && (error.code === 'EACCES' || error.code === 'EPERM')) {
             try {
-                const names = fs.readdirSync(path.dirname(exe));
+                const entries = fs.readdirSync(path.dirname(exe), { withFileTypes: true });
                 const base = path.basename(exe).toLowerCase();
-                return names.some(entry => entry.toLowerCase() === base);
+                return entries.some(entry => !entry.isDirectory() && entry.name.toLowerCase() === base);
             } catch {
-                return true;
+                return false;
             }
         }
         return false;

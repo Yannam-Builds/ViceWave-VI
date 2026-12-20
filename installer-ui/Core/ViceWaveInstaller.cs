@@ -153,7 +153,8 @@ namespace ViceWaveStudio.Core
             var list = files.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (list.Count == 0) return null;
             string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
-            string root = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(targetDir)) ?? targetDir, "_backup", $"{label}-{stamp}");
+            string cleanTarget = RunnerDiscovery.TrimDir(targetDir);
+            string root = Path.Combine(Path.GetDirectoryName(cleanTarget) ?? cleanTarget, "_backup", $"{label}-{stamp}");
             var moved = new List<Tuple<string, string>>();
             try
             {
@@ -184,6 +185,7 @@ namespace ViceWaveStudio.Core
             string staged = target + ".installing";
             if (File.Exists(staged)) File.Delete(staged);
             File.Copy(source, staged, false);
+            string movedPrev = null;
             try
             {
                 if (File.Exists(target))
@@ -193,13 +195,28 @@ namespace ViceWaveStudio.Core
                         string prev = target + ".previous";
                         if (File.Exists(prev)) prev = prev + "." + Guid.NewGuid().ToString("N").Substring(0, 6);
                         File.Move(target, prev);
+                        movedPrev = prev;
                     }
                     else
                     {
-                        File.Delete(target);
+                        string prev = target + ".replacing-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                        File.Move(target, prev);
+                        movedPrev = prev;
                     }
                 }
                 File.Move(staged, target);
+                if (!keepPrevious && movedPrev != null && File.Exists(movedPrev))
+                {
+                    try { File.Delete(movedPrev); } catch { }
+                }
+            }
+            catch
+            {
+                if (!File.Exists(target) && movedPrev != null && File.Exists(movedPrev))
+                {
+                    try { File.Move(movedPrev, target); } catch { }
+                }
+                throw;
             }
             finally
             {
@@ -240,7 +257,7 @@ namespace ViceWaveStudio.Core
             return "Vice Spotify";
         }
 
-        public static void SaveStationAppearance(string gameFolder, string targetDir, string stationName, string customPngPath, Action<string> onProgress)
+        public static void SaveStationAppearance(string gameFolder, string targetDir, string stationName, string customPngPath, Action<string> onProgress, bool resetToDefault = false)
         {
             string cleanName = (stationName ?? "").Trim();
             if (string.IsNullOrEmpty(cleanName) || Encoding.UTF8.GetByteCount(cleanName) > 95 || Regex.IsMatch(cleanName, @"[\x00-\x1F\x7F~]"))
@@ -256,7 +273,16 @@ namespace ViceWaveStudio.Core
             string targetPng = Path.Combine(stationDir, "logo.png");
 
             byte[] bc1;
-            if (!string.IsNullOrEmpty(customPngPath) && File.Exists(customPngPath))
+            if (resetToDefault)
+            {
+                if (defaultPng != null && File.Exists(defaultPng))
+                    File.Copy(defaultPng, targetPng, true);
+                if (defaultBc1 != null && File.Exists(defaultBc1))
+                    bc1 = File.ReadAllBytes(defaultBc1);
+                else
+                    throw new FileNotFoundException("Default radio icon texture (SpotifyRadioLogo.bc1) is missing.");
+            }
+            else if (!string.IsNullOrEmpty(customPngPath) && File.Exists(customPngPath))
             {
                 if (!string.Equals(Path.GetFullPath(customPngPath), Path.GetFullPath(targetPng), StringComparison.OrdinalIgnoreCase))
                     File.Copy(customPngPath, targetPng, true);
@@ -285,41 +311,47 @@ namespace ViceWaveStudio.Core
 
         public static string Install(string gameFolder, string targetDir, ViceWaveEdition edition, string musicFolder, string stationName, string customPngPath, Action<string> onProgress)
         {
-            var running = RunnerDiscovery.RunningGameProcesses(targetDir);
+            string cleanTarget = RunnerDiscovery.TrimDir(targetDir);
+            var running = RunnerDiscovery.RunningGameProcesses(cleanTarget, gameFolder);
             if (running.Count > 0)
-                throw new InvalidOperationException($"Close the game first ({string.Join(", ", running)} is running).");
-
-            // Back up old conflicting adapters and the opposite ViceWave edition so both never run at once.
-            var toBackup = RunnerDiscovery.FindOldAdapters(targetDir);
-            string oppositeAsi = Path.Combine(targetDir, edition == ViceWaveEdition.Kerosene ? StandaloneAsi : KeroseneAsi);
-            if (File.Exists(oppositeAsi)) toBackup.Add(oppositeAsi);
-            string backupDir = toBackup.Count > 0 ? BackupFiles(targetDir, toBackup, "vicewave-previous") : null;
+                throw new InvalidOperationException(Strings.F("MsgCloseGame", string.Join(", ", running)));
 
             string asiName = edition == ViceWaveEdition.Kerosene ? KeroseneAsi : StandaloneAsi;
             string asiSource = ResolvePayloadFile(asiName, Path.Combine("src", asiName));
             if (string.IsNullOrEmpty(asiSource))
                 throw new FileNotFoundException($"Missing {asiName} in the ViceWave installation payload.");
 
+            // Back up old conflicting adapters and the opposite ViceWave edition across target & sibling folders.
+            var toBackup = RunnerDiscovery.FindOldAdapters(cleanTarget);
+            string oppName = edition == ViceWaveEdition.Kerosene ? StandaloneAsi : KeroseneAsi;
+            string parentDir = Path.GetDirectoryName(cleanTarget) ?? cleanTarget;
+            foreach (string dir in new[] { cleanTarget, Path.Combine(parentDir, "mods"), Path.Combine(parentDir, "plugins") })
+            {
+                string opp = Path.Combine(dir, oppName);
+                if (File.Exists(opp)) toBackup.Add(opp);
+            }
+            string backupDir = toBackup.Count > 0 ? BackupFiles(cleanTarget, toBackup, "vicewave-previous") : null;
+
             onProgress?.Invoke($"Installing {asiName}...");
-            AtomicInstallFile(asiSource, Path.Combine(targetDir, asiName), true);
+            AtomicInstallFile(asiSource, Path.Combine(cleanTarget, asiName), true);
 
             string helperSrc = ResolvePayloadFile("server-library.mjs", Path.Combine("installer", "server-library.mjs"));
             if (helperSrc != null)
-                AtomicInstallFile(helperSrc, Path.Combine(targetDir, "server-library.mjs"), false);
+                AtomicInstallFile(helperSrc, Path.Combine(cleanTarget, "server-library.mjs"), false);
 
             string idxSource = ResolvePayloadFile(Path.Combine("data", "custom-index.lsix"), Path.Combine("installer", "data", "custom-index.lsix"));
             if (idxSource != null)
             {
                 onProgress?.Invoke("Installing Game Mixer packet index...");
                 string idxDest = edition == ViceWaveEdition.Kerosene
-                    ? Path.Combine(targetDir, "Kerosene", "addons", "local.pranav.spotify-radio", "custom-index.lsix")
-                    : Path.Combine(targetDir, "ViceWaveData", "custom-index.lsix");
+                    ? Path.Combine(cleanTarget, "Kerosene", "addons", "local.pranav.spotify-radio", "custom-index.lsix")
+                    : Path.Combine(cleanTarget, "ViceWaveData", "custom-index.lsix");
                 Directory.CreateDirectory(Path.GetDirectoryName(idxDest));
                 if (!File.Exists(idxDest) || new FileInfo(idxDest).Length < new FileInfo(idxSource).Length)
                     AtomicInstallFile(idxSource, idxDest, false);
             }
 
-            Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(targetDir)) ?? targetDir, "ViceWaveTools"));
+            Directory.CreateDirectory(Path.Combine(parentDir, "ViceWaveTools"));
 
             if (!string.IsNullOrWhiteSpace(musicFolder))
             {
@@ -327,21 +359,21 @@ namespace ViceWaveStudio.Core
                 Directory.CreateDirectory(fullMusic);
                 if (edition == ViceWaveEdition.Kerosene)
                 {
-                    SetKeroseneMusicFolder(targetDir, fullMusic);
+                    SetKeroseneMusicFolder(cleanTarget, fullMusic);
                 }
                 else
                 {
-                    var st = LoadStandaloneSettings(targetDir);
+                    var st = LoadStandaloneSettings(cleanTarget);
                     st.MusicFolder = fullMusic;
-                    SaveStandaloneSettings(targetDir, st);
+                    SaveStandaloneSettings(cleanTarget, st);
                 }
             }
-            else if (edition == ViceWaveEdition.Standalone && !File.Exists(Path.Combine(targetDir, "ViceWave.ini")))
+            else if (edition == ViceWaveEdition.Standalone && !File.Exists(Path.Combine(cleanTarget, "ViceWave.ini")))
             {
-                SaveStandaloneSettings(targetDir, new StandaloneSettings());
+                SaveStandaloneSettings(cleanTarget, new StandaloneSettings());
             }
 
-            SaveStationAppearance(gameFolder, targetDir, string.IsNullOrWhiteSpace(stationName) ? ReadStationName(targetDir) : stationName, customPngPath, onProgress);
+            SaveStationAppearance(gameFolder, cleanTarget, string.IsNullOrWhiteSpace(stationName) ? ReadStationName(cleanTarget) : stationName, customPngPath, onProgress);
 
             return backupDir;
         }
@@ -353,14 +385,16 @@ namespace ViceWaveStudio.Core
             if (!File.Exists(ini)) return s;
 
             string section = "";
-            foreach (string raw in File.ReadAllLines(ini, Encoding.UTF8))
+            using (var sr = new StreamReader(ini, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+            while (!sr.EndOfStream)
             {
+                string raw = sr.ReadLine() ?? "";
                 string line = raw.Trim();
                 if (string.IsNullOrEmpty(line) || line.StartsWith(";") || line.StartsWith("#")) continue;
-                if (line.StartsWith("[") && line.EndsWith("]")) { section = line.Substring(1, line.Length - 2).Trim(); continue; }
+                if (line.StartsWith("[") && line.EndsWith("]")) { section = line.Substring(1, line.Length - 2).Trim().ToLowerInvariant(); continue; }
                 int eq = line.IndexOf('=');
                 if (eq <= 0) continue;
-                string key = line.Substring(0, eq).Trim();
+                string key = line.Substring(0, eq).Trim().ToLowerInvariant();
                 string val = line.Substring(eq + 1).Trim();
                 int iv;
                 double dv;
@@ -369,55 +403,55 @@ namespace ViceWaveStudio.Core
 
                 switch (section + "/" + key)
                 {
-                    case "ViceWave/Enabled": if (hasInt) s.Enabled = iv != 0; break;
-                    case "ViceWave/PlayOn": if (hasInt) s.PlayOn = iv; break;
-                    case "ViceWave/Player": if (hasInt) s.Player = iv; break;
-                    case "ViceWave/PauseOnExit": if (hasInt) s.PauseOnExit = iv != 0; break;
-                    case "ViceWave/GameMixer": if (hasInt) s.GameMixer = iv != 0; break;
-                    case "ViceWave/AutoRoute": if (hasInt) s.AutoRoute = iv != 0; break;
-                    case "ViceWave/RouteApp": s.RouteApp = val; break;
-                    case "ViceWave/RadioVolume": if (hasInt) s.RadioVolume = iv; break;
+                    case "vicewave/enabled": if (hasInt) s.Enabled = iv != 0; break;
+                    case "vicewave/playon": if (hasInt) s.PlayOn = iv; break;
+                    case "vicewave/player": if (hasInt) s.Player = iv; break;
+                    case "vicewave/pauseonexit": if (hasInt) s.PauseOnExit = iv != 0; break;
+                    case "vicewave/gamemixer": if (hasInt) s.GameMixer = iv != 0; break;
+                    case "vicewave/autoroute": if (hasInt) s.AutoRoute = iv != 0; break;
+                    case "vicewave/routeapp": s.RouteApp = val; break;
+                    case "vicewave/radiovolume": if (hasInt) s.RadioVolume = iv; break;
 
-                    case "PlayerCard/ShowCard": if (hasInt) s.ShowCard = iv; break;
-                    case "PlayerCard/CardStyle": if (hasInt) s.CardStyle = iv; break;
-                    case "PlayerCard/AlbumArtAccent": if (hasInt) s.AlbumArtAccent = iv != 0; break;
-                    case "PlayerCard/PillPosition": if (hasInt) s.PillPosition = iv; break;
-                    case "PlayerCard/CardX": if (hasDbl) s.CardX = dv; break;
-                    case "PlayerCard/CardY": if (hasDbl) s.CardY = dv; break;
-                    case "PlayerCard/CardSize": if (hasDbl) s.CardSize = dv; break;
-                    case "PlayerCard/Visualizer": if (hasInt) s.Visualizer = iv != 0; break;
+                    case "playercard/showcard": if (hasInt) s.ShowCard = iv; break;
+                    case "playercard/cardstyle": if (hasInt) s.CardStyle = iv; break;
+                    case "playercard/albumartaccent": if (hasInt) s.AlbumArtAccent = iv != 0; break;
+                    case "playercard/pillposition": if (hasInt) s.PillPosition = iv; break;
+                    case "playercard/cardx": if (hasDbl) s.CardX = dv; break;
+                    case "playercard/cardy": if (hasDbl) s.CardY = dv; break;
+                    case "playercard/cardsize": if (hasDbl) s.CardSize = dv; break;
+                    case "playercard/visualizer": if (hasInt) s.Visualizer = iv != 0; break;
 
-                    case "Lyrics/SyncedLyrics": if (hasInt) s.SyncedLyrics = iv != 0; break;
-                    case "Lyrics/FindLyricsOnline": if (hasInt) s.FindLyricsOnline = iv != 0; break;
-                    case "Lyrics/LyricsLanguage": if (hasInt) s.LyricsLanguage = iv; break;
-                    case "Lyrics/LyricsX": if (hasDbl) s.LyricsX = dv; break;
-                    case "Lyrics/LyricsY": if (hasDbl) s.LyricsY = dv; break;
-                    case "Lyrics/LyricsSize": if (hasInt) s.LyricsSize = iv; break;
+                    case "lyrics/syncedlyrics": if (hasInt) s.SyncedLyrics = iv != 0; break;
+                    case "lyrics/findlyricsonline": if (hasInt) s.FindLyricsOnline = iv != 0; break;
+                    case "lyrics/lyricslanguage": if (hasInt) s.LyricsLanguage = iv; break;
+                    case "lyrics/lyricsx": if (hasDbl) s.LyricsX = dv; break;
+                    case "lyrics/lyricsy": if (hasDbl) s.LyricsY = dv; break;
+                    case "lyrics/lyricssize": if (hasInt) s.LyricsSize = iv; break;
 
-                    case "RadioWheel/WheelControls": if (hasInt) s.WheelControls = iv; break;
-                    case "RadioWheel/ControlsPanel": if (hasInt) s.ControlsPanel = iv != 0; break;
-                    case "RadioWheel/TrackAndArtist": if (hasInt) s.TrackAndArtist = iv != 0; break;
-                    case "RadioWheel/SeekStrip": if (hasInt) s.SeekStrip = iv != 0; break;
-                    case "RadioWheel/SeekStripY": if (hasDbl) s.SeekStripY = dv; break;
-                    case "RadioWheel/TriggerSeeking": if (hasInt) s.TriggerSeeking = iv != 0; break;
-                    case "RadioWheel/SeekStep": if (hasInt) s.SeekStep = iv; break;
+                    case "radiowheel/wheelcontrols": if (hasInt) s.WheelControls = iv; break;
+                    case "radiowheel/controlspanel": if (hasInt) s.ControlsPanel = iv != 0; break;
+                    case "radiowheel/trackandartist": if (hasInt) s.TrackAndArtist = iv != 0; break;
+                    case "radiowheel/seekstrip": if (hasInt) s.SeekStrip = iv != 0; break;
+                    case "radiowheel/seekstripy": if (hasDbl) s.SeekStripY = dv; break;
+                    case "radiowheel/triggerseeking": if (hasInt) s.TriggerSeeking = iv != 0; break;
+                    case "radiowheel/seekstep": if (hasInt) s.SeekStep = iv; break;
 
-                    case "Shortcuts/StickShortcuts": if (hasInt) s.StickShortcuts = iv != 0; break;
-                    case "Shortcuts/KeyboardShortcuts": if (hasInt) s.KeyboardShortcuts = iv != 0; break;
-                    case "Shortcuts/VolumeStep": if (hasInt) s.VolumeStep = iv; break;
-                    case "Shortcuts/PauseWhenUnfocused": if (hasInt) s.PauseWhenUnfocused = iv != 0; break;
+                    case "shortcuts/stickshortcuts": if (hasInt) s.StickShortcuts = iv != 0; break;
+                    case "shortcuts/keyboardshortcuts": if (hasInt) s.KeyboardShortcuts = iv != 0; break;
+                    case "shortcuts/volumestep": if (hasInt) s.VolumeStep = iv; break;
+                    case "shortcuts/pausewhenunfocused": if (hasInt) s.PauseWhenUnfocused = iv != 0; break;
 
-                    case "MusicLibrary/MusicFolder": s.MusicFolder = val; break;
-                    case "MusicLibrary/Shuffle": if (hasInt) s.Shuffle = iv != 0; break;
-                    case "MusicLibrary/Crossfade": if (hasInt) s.Crossfade = iv; break;
-                    case "MusicLibrary/DynamicMood": if (hasInt) s.DynamicMood = iv != 0; break;
-                    case "MusicLibrary/RememberPosition": if (hasInt) s.RememberPosition = iv != 0; break;
-                    case "MusicLibrary/RadioClock": if (hasInt) s.RadioClock = iv != 0; break;
-                    case "MusicLibrary/LevelTracks": if (hasInt) s.LevelTracks = iv != 0; break;
-                    case "MusicLibrary/LoudnessTarget": if (hasInt) s.LoudnessTarget = iv; break;
-                    case "MusicLibrary/RepeatCount": if (hasInt) s.RepeatCount = iv; break;
+                    case "musiclibrary/musicfolder": s.MusicFolder = val; break;
+                    case "musiclibrary/shuffle": if (hasInt) s.Shuffle = iv != 0; break;
+                    case "musiclibrary/crossfade": if (hasInt) s.Crossfade = iv; break;
+                    case "musiclibrary/dynamicmood": if (hasInt) s.DynamicMood = iv != 0; break;
+                    case "musiclibrary/rememberposition": if (hasInt) s.RememberPosition = iv != 0; break;
+                    case "musiclibrary/radioclock": if (hasInt) s.RadioClock = iv != 0; break;
+                    case "musiclibrary/leveltracks": if (hasInt) s.LevelTracks = iv != 0; break;
+                    case "musiclibrary/loudnesstarget": if (hasInt) s.LoudnessTarget = iv; break;
+                    case "musiclibrary/repeatcount": if (hasInt) s.RepeatCount = iv; break;
 
-                    case "OnFoot/RadioPropRange": if (hasInt) s.RadioPropRange = iv; break;
+                    case "onfoot/radioproprange": if (hasInt) s.RadioPropRange = iv; break;
                 }
             }
             return s;
@@ -489,13 +523,16 @@ namespace ViceWaveStudio.Core
             sb.AppendLine();
             sb.AppendLine("[OnFoot]");
             sb.AppendLine($"RadioPropRange={s.RadioPropRange}");
-            File.WriteAllText(ini, sb.ToString(), new UTF8Encoding(false));
+            string tmp = ini + ".tmp";
+            File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+            if (File.Exists(ini)) File.Replace(tmp, ini, null, true);
+            else File.Move(tmp, ini);
         }
 
         public static string ExportDiagnosticLog(string gameFolder, string targetDir)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("ViceWave 1.7.0 diagnostic log");
+            sb.AppendLine($"ViceWave {UpdateService.CurrentVersion} diagnostic log");
             sb.AppendLine("Made: " + DateTime.UtcNow.ToString("O"));
             sb.AppendLine("OS: " + Environment.OSVersion);
             sb.AppendLine("Game folder: " + (gameFolder ?? "(unset)"));
@@ -528,9 +565,14 @@ namespace ViceWaveStudio.Core
                 var rx = new Regex(@"vicewave|spotify radio|spotify-radio|\[Kerosene\]|plugin .* loaded|loaded plain ASI|ViceHook|error|fail|crash", RegexOptions.IgnoreCase);
                 foreach (string logFile in logs)
                 {
-                    string[] lines = File.ReadAllLines(logFile, Encoding.UTF8);
-                    sb.AppendLine($"== {Path.GetFileName(logFile)} ({logFile}) [{lines.Length} lines] ==");
-                    foreach (string l in lines.Where(x => rx.IsMatch(x)).Reverse().Take(500).Reverse())
+                    var linesList = new List<string>();
+                    using (var fs = new FileStream(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var sr = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        while (!sr.EndOfStream) linesList.Add(sr.ReadLine() ?? "");
+                    }
+                    sb.AppendLine($"== {Path.GetFileName(logFile)} ({logFile}) [{linesList.Count} lines] ==");
+                    foreach (string l in linesList.Where(x => rx.IsMatch(x)).Reverse().Take(500).Reverse())
                         sb.AppendLine("  " + l);
                     sb.AppendLine();
                 }
@@ -546,9 +588,9 @@ namespace ViceWaveStudio.Core
 
         public static bool UninstallFromBuild(string gameFolder, string targetDir)
         {
-            var running = RunnerDiscovery.RunningGameProcesses(targetDir);
+            var running = RunnerDiscovery.RunningGameProcesses(targetDir, gameFolder);
             if (running.Count > 0)
-                throw new InvalidOperationException($"Close the game first ({string.Join(", ", running)} is running).");
+                throw new InvalidOperationException(Strings.F("MsgCloseGame", string.Join(", ", running)));
 
             if (!string.IsNullOrEmpty(targetDir) && Directory.Exists(targetDir))
             {
