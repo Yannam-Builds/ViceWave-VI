@@ -441,18 +441,22 @@ async function main() {
             return;
         }
         extras.refreshToolPath();
-        ui.section('Required import tools');
+        ui.section('Optional YouTube import tools');
         const missing = extras.importPackages.filter(tool => !extras.findImportTool(mods, tool.exe));
         if (missing.length) {
             ui.row('Install through WinGet', missing.map(tool => tool.name).join(' and '));
-            if (!/^y(?:es)?$/i.test(await answer('Install the missing tools? [y/N]'))) return;
-            prompts.pause();
-            try {
-                for (const tool of missing)
-                    if (!extras.findImportTool(mods, tool.exe)) extras.installImportTool(mods, tool);
-            } finally { prompts.resume(); }
+            ui.note('Only needed for YouTube imports. Press N to skip and install ViceWave anyway.');
+            if (/^y(?:es)?$/i.test(await answer('Install the missing tools? [y/N]'))) {
+                prompts.pause();
+                try {
+                    for (const tool of missing)
+                        if (!extras.findImportTool(mods, tool.exe)) extras.installImportTool(mods, tool);
+                } catch (error) {
+                    ui.note('Skipped import tools: ' + (error?.message || String(error)));
+                } finally { prompts.resume(); }
+            }
         }
-        for (const tool of extras.importPackages) ui.row(tool.name, extras.findImportTool(mods, tool.exe));
+        for (const tool of extras.importPackages) ui.row(tool.name, extras.findImportTool(mods, tool.exe) || 'not installed (optional)');
         const old = findOldAddons(mods);
         if (old.length) {
             ui.section('Old Spotify Radio add-on found');
