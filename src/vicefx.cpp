@@ -517,6 +517,86 @@ class Renderer {
         for (auto& p : pixels) p |= 0xff000000;
         return pixels;
     }
+    // Vibrant accent extraction: 24-bucket HSV hue histogram weighted by saturation^2 and mid-brightness so
+    // album covers yield a rich, legible UI accent instead of washed-out average grey. Monochrome art falls
+    // back to ViceWave pink (#FF84BA).
+    static D2D1_COLOR_F extractAccent(const Pixels& pixels) {
+        constexpr int kBuckets = 24;
+        double wSum[kBuckets]{}, rSum[kBuckets]{}, gSum[kBuckets]{}, bSum[kBuckets]{};
+        for (int y = 0; y < artSize; y += 2) {
+            for (int x = 0; x < artSize; x += 2) {
+                const uint32_t p = pixels[size_t(y) * artSize + x];
+                const float r = float((p >> 16) & 255) / 255.f;
+                const float g = float((p >> 8) & 255) / 255.f;
+                const float b = float(p & 255) / 255.f;
+                const float mx = (std::max)({r, g, b});
+                const float mn = (std::min)({r, g, b});
+                const float d = mx - mn;
+                if (mx < 0.14f || d < 0.04f) continue;
+                const float s = d / mx;
+                if (s < 0.16f || (mx > 0.96f && s < 0.25f)) continue;
+                float h = 0.f;
+                if (mx == r) h = std::fmod((g - b) / d + 6.f, 6.f);
+                else if (mx == g) h = (b - r) / d + 2.f;
+                else h = (r - g) / d + 4.f;
+                const int bucket = std::clamp(int(h * (kBuckets / 6.f)), 0, kBuckets - 1);
+                const double weight = double(s) * double(s) * (1.0 - std::fabs(double(mx) - 0.58));
+                if (weight <= 0.0) continue;
+                wSum[bucket] += weight;
+                rSum[bucket] += weight * r;
+                gSum[bucket] += weight * g;
+                bSum[bucket] += weight * b;
+            }
+        }
+        int best = -1;
+        double bestScore = 0.0;
+        for (int i = 0; i < kBuckets; ++i) {
+            const int prev = (i + kBuckets - 1) % kBuckets, next = (i + 1) % kBuckets;
+            const double score = wSum[i] + 0.25 * (wSum[prev] + wSum[next]);
+            if (score > bestScore) { bestScore = score; best = i; }
+        }
+        if (best < 0 || bestScore < 6.0) return color(0xff84ba);
+        const int prev = (best + kBuckets - 1) % kBuckets, next = (best + 1) % kBuckets;
+        const double tw = wSum[best] + 0.25 * (wSum[prev] + wSum[next]);
+        float r = float((rSum[best] + 0.25 * (rSum[prev] + rSum[next])) / tw);
+        float g = float((gSum[best] + 0.25 * (gSum[prev] + gSum[next])) / tw);
+        float b = float((bSum[best] + 0.25 * (bSum[prev] + bSum[next])) / tw);
+        // Normalize into a crisp legible UI-accent HSV sweet spot (S in [0.50, 0.88], V in [0.76, 0.96]).
+        const float mx = (std::max)({r, g, b}), mn = (std::min)({r, g, b}), d = mx - mn;
+        if (d < 0.01f) return color(0xff84ba);
+        float h = (mx == r) ? std::fmod((g - b) / d + 6.f, 6.f) : (mx == g) ? ((b - r) / d + 2.f) : ((r - g) / d + 4.f);
+        const float s = std::clamp(d / mx, 0.50f, 0.88f);
+        const float v = std::clamp(mx * 1.15f, 0.76f, 0.96f);
+        const float c = v * s, x = c * (1.f - std::fabs(std::fmod(h, 2.f) - 1.f)), m = v - c;
+        float ro = 0, go = 0, bo = 0;
+        if (h < 1.f) { ro = c; go = x; }
+        else if (h < 2.f) { ro = x; go = c; }
+        else if (h < 3.f) { go = c; bo = x; }
+        else if (h < 4.f) { go = x; bo = c; }
+        else if (h < 5.f) { ro = x; bo = c; }
+        else { ro = c; bo = x; }
+        return ColorF(unit(ro + m), unit(go + m), unit(bo + m), 1.f);
+    }
+    static unsigned rgbOf(D2D1_COLOR_F c) {
+        const unsigned r = unsigned(std::clamp(std::lround(c.r * 255.f), 0l, 255l));
+        const unsigned g = unsigned(std::clamp(std::lround(c.g * 255.f), 0l, 255l));
+        const unsigned b = unsigned(std::clamp(std::lround(c.b * 255.f), 0l, 255l));
+        return (r << 16) | (g << 8) | b;
+    }
+    D2D1_COLOR_F liveAccent(float alpha = 1.f) const {
+        if (!st.dynamicTheme || !hasTrack) return color(0xff84ba, alpha);
+        const auto& t = tracks[current];
+        const auto& old = tracks[previous];
+        const float blend = old.ready ? unit(trackFx.x) : 1.f;
+        D2D1_COLOR_F c = t.accent;
+        if (old.ready && blend < .9999f) {
+            c.r = mix(old.accent.r, t.accent.r, blend);
+            c.g = mix(old.accent.g, t.accent.g, blend);
+            c.b = mix(old.accent.b, t.accent.b, blend);
+        }
+        c.a = alpha;
+        return c;
+    }
     void prepareArt(Track& t) {
         Pixels pixels;
         for (const std::wstring* path : {&t.art, &st.fallbackArt}) {
@@ -528,15 +608,12 @@ class Renderer {
         if (pixels.empty()) pixels = plainArt();
         const auto props = bitmapProps();
         check(dc->CreateBitmap(SizeU(artSize, artSize), pixels.data(), artSize * 4, props, &t.bitmap), "Cache cover bitmap");
-        double r = 0, g = 0, b = 0;
+        t.accent = extractAccent(pixels);
         for (auto& p : pixels) {
             const unsigned red = (p >> 16) & 255, green = (p >> 8) & 255, blue = p & 255;
-            r += red; g += green; b += blue;
             const unsigned l = (54 * red + 183 * green + 19 * blue) / 256;
             p = 0xff000000u | (l * 0x010101u);
         }
-        const float total = float(pixels.size() * 255);
-        t.accent = ColorF(unit(float(r) / total * 2.7f + .18f), unit(float(g) / total * 2.7f + .18f), unit(float(b) / total * 2.7f + .18f));
         check(dc->CreateBitmap(SizeU(artSize, artSize), pixels.data(), artSize * 4, props, &t.grey), "Cache grayscale cover");
         const auto cacheProps = bitmapProps(D2D1_BITMAP_OPTIONS_TARGET);
         ComPtr<ID2D1Bitmap1> input;
@@ -795,7 +872,8 @@ class Renderer {
                      color(0x090714, .05f));
             }
             fill(panel, 14, color(0x100e19, .74f));
-            ink->SetColor(color(0xffffff, .10f));
+            const auto stripAccent = liveAccent(1.f);
+            ink->SetColor(st.dynamicTheme ? ColorF(mix(1.f, stripAccent.r, .45f), mix(1.f, stripAccent.g, .45f), mix(1.f, stripAccent.b, .45f), .22f) : color(0xffffff, .10f));
             dc->DrawRoundedRectangle(rounded(RectF(panel.left + .5f, panel.top + .5f, panel.right - .5f, panel.bottom - .5f), 13.5f),
                 ink.Get(), 1);
         }
@@ -815,14 +893,15 @@ class Renderer {
             label(st.title, titleFont.Get(), 2, 0xf5f2f7);
             label(st.artist, bodyFont.Get(), 23, 0xd4ceda);
         }
+        const unsigned stripRgb = rgbOf(liveAccent(1.f));
         dc->SetTransform(Matrix3x2F::Translation(0, seek_strip::timelineY));
-        seek_strip::draw(paint, position(), st.duration, st.seekPrompts, st.seekDirection);
+        seek_strip::draw(paint, position(), st.duration, st.seekPrompts, st.seekDirection, stripRgb);
         dc->SetTransform(Matrix3x2F::Identity());
         if (const float va = unit(volumeFx.x); va > .001f) {   // the receiver volume, as on the card, while it changes
             constexpr float left = 111, right = 281, y = seek_strip::volumeY;
             const float dot = mix(left, right, unit(volumeFill.x));
             fill(RectF(left, y - 1.5f, right, y + 1.5f), 1.5f, color(0xffffff, .24f * va));
-            fill(RectF(left, y - 1.5f, dot, y + 1.5f), 1.5f, color(0xff84ba, .95f * va));
+            fill(RectF(left, y - 1.5f, dot, y + 1.5f), 1.5f, color(stripRgb, .95f * va));
             fill(RectF(dot - 3.5f, y - 3.5f, dot + 3.5f, y + 3.5f), 3.5f, color(0xffffff, .95f * va));
         }
         const HRESULT result = dc->EndDraw();
@@ -858,18 +937,21 @@ class Renderer {
             const auto& t = tracks[current];
             const auto& old = tracks[previous];
             const float blend = old.ready ? unit(trackFx.x) : 1.f;
+            const auto accentBase = liveAccent(1.f);
+            if (st.dynamicTheme) {
+                for (int i = 4; i >= 1; --i) {
+                    const float e = float(i) * 1.8f;
+                    fill(RectF(x - e, y - e, x + w + e, base + e), r + e,
+                        ColorF(accentBase.r, accentBase.g, accentBase.b, .030f * float(5 - i) / 4.f));
+                }
+            }
             if (blend < .9999f) image(old.blurBrush.Get(), true, card, r, 1);
             image(t.blurBrush.Get(), true, card, r, blend);
             fill(card, r, color(0x100e19, .68f));
             const float vizAlpha = unit(viz.x);
             if (vizAlpha > .001f) {
-                auto accent = t.accent;
-                if (old.ready) {
-                    accent.r = mix(old.accent.r, t.accent.r, blend);
-                    accent.g = mix(old.accent.g, t.accent.g, blend);
-                    accent.b = mix(old.accent.b, t.accent.b, blend);
-                }
-                accent.a = .20f * vizAlpha;
+                D2D1_COLOR_F accent = accentBase;
+                accent.a = .30f * vizAlpha;
                 const float stride = (w - 39) / 16;
                 for (size_t i = 0; i < bars.size(); ++i) {
                     const float bx = x + 20 + float(i) * stride;
@@ -884,7 +966,9 @@ class Renderer {
             const float artR = mix(8, 18, pill);
             if (blend < .9999f) cover(old, art, artR, 1);
             cover(t, art, artR, blend);
-            ink->SetColor(color(0xffffff, .10f));
+            ink->SetColor(st.dynamicTheme ?
+                ColorF(mix(1.f, accentBase.r, .55f), mix(1.f, accentBase.g, .55f), mix(1.f, accentBase.b, .55f), .26f) :
+                color(0xffffff, .10f));
             dc->DrawRoundedRectangle(rounded(RectF(x + .5f, y + .5f, x + w - .5f, base - .5f), r - .5f), ink.Get(), 1.f);
             const bool outgoing = blend < .5f;
             const Track& title = outgoing ? old : t;
@@ -909,14 +993,20 @@ class Renderer {
                     const float left = center - 70, right = center + 70;
                     const float dot = mix(left, right, unit(volumeFill.x));
                     fill(RectF(left, row - 2, right, row + 2), 2, color(0xffffff, .24f * volumeAlpha));
-                    fill(RectF(left, row - 2, dot, row + 2), 2, color(0xff84ba, .95f * volumeAlpha));
+                    fill(RectF(left, row - 2, dot, row + 2), 2, ColorF(accentBase.r, accentBase.g, accentBase.b, .95f * volumeAlpha));
                     fill(RectF(dot - 3.5f, row - 3.5f, dot + 3.5f, row + 3.5f), 3.5f, color(0xffffff, .95f * volumeAlpha));
                 }
                 if (timeline) {
                     const float trackL = x + 142, trackR = x + w - 37, barY = base - 17;
                     const float fraction = unit(float(pos / st.duration));
+                    const float fillEnd = mix(trackL, trackR, fraction);
                     fill(RectF(trackL, barY, trackR, barY + 3), 1.5f, color(0xffffff, .22f * cardAlpha));
-                    if (fraction > 0) fill(RectF(trackL, barY, mix(trackL, trackR, fraction), barY + 3), 1.5f, color(0xffffff, .87f * cardAlpha));
+                    if (fraction > 0) {
+                        fill(RectF(trackL, barY, fillEnd, barY + 3), 1.5f,
+                            st.dynamicTheme ? ColorF(accentBase.r, accentBase.g, accentBase.b, .94f * cardAlpha) : color(0xffffff, .87f * cardAlpha));
+                        if (st.dynamicTheme)
+                            fill(RectF(fillEnd - 2.5f, barY - 1.f, fillEnd + 2.5f, barY + 4.f), 2.5f, color(0xffffff, .96f * cardAlpha));
+                    }
                     text(timeLayout(int(pos), false), x + 115, barY - 5, cardAlpha * .68f);
                     text(timeLayout(int(st.duration), true), x + w - 34, barY - 5, cardAlpha * .68f);
                 }
@@ -930,7 +1020,8 @@ class Renderer {
                 if (timeline) {
                     const float left = x + 24, right = x + w - 24, barY = base - 2.5f;
                     fill(RectF(left, barY, right, barY + 1), .5f, color(0xffffff, .20f * pillAlpha));
-                    fill(RectF(left, barY, mix(left, right, unit(float(pos / st.duration))), barY + 1), .5f, color(0xffffff, .9f * pillAlpha));
+                    fill(RectF(left, barY, mix(left, right, unit(float(pos / st.duration))), barY + 1), .5f,
+                        st.dynamicTheme ? ColorF(accentBase.r, accentBase.g, accentBase.b, .95f * pillAlpha) : color(0xffffff, .9f * pillAlpha));
                 }
             }
             if (fade) dc->PopLayer();

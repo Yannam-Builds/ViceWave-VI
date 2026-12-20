@@ -18,6 +18,7 @@
 #include <thread>
 
 #include "spatial.h"
+#include "audio_route.h"
 #include "player.h"
 
 namespace spatial {
@@ -45,6 +46,35 @@ std::atomic<std::size_t> gameWrite{0}, gameRead{0};
 std::atomic<bool> gamePush{false}, gameMute{false};
 std::atomic<unsigned> gameFlush{0};
 std::atomic<float> gameRateVal{1.f};
+std::atomic<bool> autoRouteFlag{true};
+std::atomic<bool> autoRouteRestoreReq{false};
+std::mutex routeInfoLock;
+std::string routeInfoText;
+
+std::string utf8FromWide(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+void setRouteInfo(const std::string& text) {
+    const std::lock_guard<std::mutex> guard(routeInfoLock);
+    routeInfoText = text;
+}
+
+int mediaPlayerPriority(const std::wstring& exe) {
+    static const wchar_t* const kPreferred[] = {
+        L"spotifast.exe", L"spotify.exe", L"tidal.exe",
+        L"chrome.exe", L"msedge.exe", L"firefox.exe", L"brave.exe", L"opera.exe", L"vivaldi.exe",
+        L"vlc.exe", L"foobar2000.exe", L"musicbee.exe", L"mpv.exe", L"aimp.exe", L"winamp.exe"
+    };
+    for (size_t i = 0; i < std::size(kPreferred); ++i)
+        if (_wcsicmp(exe.c_str(), kPreferred[i]) == 0) return static_cast<int>(100 - i);
+    return 10;
+}
 void pushGameFloat(const float* samples, UINT32 frames) {
     const std::size_t w = gameWrite.load(std::memory_order_relaxed);
     const std::size_t r = gameRead.load(std::memory_order_acquire);
@@ -153,6 +183,53 @@ Route findRoute(IMMDeviceEnumerator& devices, const std::wstring& app, const std
         }
     }
     return keep.pid ? keep : route;
+}
+
+// Finds an active music app currently playing on the default speakers so Auto-Route can move it onto an idle
+// non-default output without touching the system default device or the game itself.
+bool findDefaultAppToRoute(IMMDeviceEnumerator& devices, const std::wstring& app, std::wstring& outDefaultId,
+                           DWORD& outPid, std::wstring& outExe) {
+    ComPtr<IMMDevice> output;
+    ComPtr<IAudioSessionManager2> manager;
+    ComPtr<IAudioSessionEnumerator> sessions;
+    if (FAILED(devices.GetDefaultAudioEndpoint(eRender, eConsole, &output)) ||
+        FAILED(output->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr,
+            reinterpret_cast<void**>(manager.GetAddressOf()))) ||
+        FAILED(manager->GetSessionEnumerator(&sessions)))
+        return false;
+    outDefaultId = deviceId(*output.Get());
+    int count = 0;
+    if (outDefaultId.empty() || FAILED(sessions->GetCount(&count))) return false;
+    const bool any = app.empty();
+    const DWORD self = GetCurrentProcessId();
+    int bestPri = -1;
+    DWORD bestPid = 0;
+    std::wstring bestExe;
+    for (int i = 0; i < count; ++i) {
+        ComPtr<IAudioSessionControl> control;
+        ComPtr<IAudioSessionControl2> identity;
+        AudioSessionState state;
+        DWORD pid = 0;
+        if (FAILED(sessions->GetSession(i, &control)) ||
+            FAILED(control->GetState(&state)) || state != AudioSessionStateActive ||
+            FAILED(control.As(&identity)) || FAILED(identity->GetProcessId(&pid)) || !pid)
+            continue;
+        if (pid == self || identity->IsSystemSoundsSession() == S_OK) continue;
+        const auto exe = pathForProcess(pid);
+        if (exe.empty() || _wcsicmp(exe.c_str(), L"AppleMusic.exe") == 0) continue;
+        if (!any) {
+            if (_wcsicmp(exe.c_str(), app.c_str()) != 0) continue;
+            outPid = pid;
+            outExe = exe;
+            return true;
+        }
+        const int pri = mediaPlayerPriority(exe);
+        if (pri > bestPri) { bestPri = pri; bestPid = pid; bestExe = exe; }
+    }
+    if (!bestPid) return false;
+    outPid = bestPid;
+    outExe = bestExe;
+    return true;
 }
 
 class Activation final : public Microsoft::WRL::RuntimeClass<
@@ -364,11 +441,15 @@ std::wstring configuredSink() {
 
 void run() {
     const auto sink = configuredSink();
-    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+    const HRESULT roHr = RoInitialize(RO_INIT_MULTITHREADED);
+    const bool roInit = SUCCEEDED(roHr);
+    const bool comInit = !roInit && SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    if (!roInit && !comInit) {
         playback = Status::Unavailable;
         return;
     }
     {
+        audio_route::Router autoRouter;
         ComPtr<IMMDeviceEnumerator> devices;
         if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
             IID_PPV_ARGS(&devices)))) {
@@ -390,7 +471,17 @@ void run() {
                     app = targetApp;
                     useLocal = localRequested;
                 }
+                if (autoRouteRestoreReq.exchange(false) || !autoRouteFlag.load(std::memory_order_relaxed)) {
+                    if (autoRouter.hasRouted()) {
+                        autoRouter.restoreAll();
+                        setRouteInfo("restored app to its original Windows output");
+                    }
+                }
                 if (useLocal && mix.mode != Mode::Silent) {
+                    if (autoRouter.hasRouted()) {
+                        autoRouter.restoreAll();
+                        setRouteInfo("restored app to its original Windows output");
+                    }
                     stream.reset();
                     recheck = 0;
                     if (!local && GetTickCount64() >= retryLocal) local = std::make_unique<LocalOutput>();
@@ -406,6 +497,10 @@ void run() {
                 }
                 local.reset();
                 retryLocal = 0;
+                if (app != previousApp && autoRouter.hasRouted()) {
+                    autoRouter.restoreAll();
+                    setRouteInfo("restored app to its original Windows output");
+                }
                 if (mix.mode == Mode::Silent || app != previousApp) {
                     stream.reset();
                     recheck = 0;
@@ -416,18 +511,33 @@ void run() {
                 if (GetTickCount64() >= recheck) {
                     const auto found = findRoute(*devices.Get(), app, sink, route);
                     if (!found.valid()) {
+                        bool autoMoved = false;
+                        if (autoRouteFlag.load(std::memory_order_relaxed)) {
+                            std::wstring defId, candExe;
+                            DWORD candPid = 0;
+                            audio_route::Endpoint idleSink;
+                            if (findDefaultAppToRoute(*devices.Get(), app, defId, candPid, candExe) &&
+                                autoRouter.pickIdleSink(*devices.Get(), defId, sink, idleSink) &&
+                                autoRouter.routeProcess(candPid, candExe, idleSink)) {
+                                autoMoved = true;
+                                setRouteInfo("auto-routed " + utf8FromWide(candExe) + " -> " + utf8FromWide(idleSink.name));
+                            }
+                        }
                         stream.reset();
-                        playback = Status::NeedsRoute;
-                    } else if (!stream || !(route == found)) {
-                        stream.reset();
-                        playback = Status::WaitingForAudio;
-                        auto candidate = std::make_unique<Stream>(found);
-                        if (candidate->okay()) {
-                            route = found;
-                            stream = std::move(candidate);
-                        } else playback = Status::Unavailable;
+                        playback = autoMoved ? Status::WaitingForAudio : Status::NeedsRoute;
+                        recheck = GetTickCount64() + (autoMoved ? 250 : 750);
+                    } else {
+                        if (!stream || !(route == found)) {
+                            stream.reset();
+                            playback = Status::WaitingForAudio;
+                            auto candidate = std::make_unique<Stream>(found);
+                            if (candidate->okay()) {
+                                route = found;
+                                stream = std::move(candidate);
+                            } else playback = Status::Unavailable;
+                        }
+                        recheck = GetTickCount64() + (stream ? (app.empty() ? 1000 : 2500) : 750);
                     }
-                    recheck = GetTickCount64() + (stream ? (app.empty() ? 1000 : 2500) : 750);
                 }
                 if (stream) {
                     if (stream->process(mix)) playback = stream->hasSamples() ? Status::Playing : Status::WaitingForAudio;
@@ -439,8 +549,10 @@ void run() {
                 Sleep(stream ? 8 : 50);
             }
         }
+        autoRouter.shutdown();
     }
-    CoUninitialize();
+    if (roInit) RoUninitialize();
+    else if (comInit) CoUninitialize();
 }
 
 } // namespace
@@ -593,6 +705,20 @@ float gameDepth() {
 
 float gameRate() {
     return gameRateVal.load(std::memory_order_relaxed);
+}
+
+void setAutoRoute(bool enabled) {
+    autoRouteFlag.store(enabled, std::memory_order_relaxed);
+    if (!enabled) autoRouteRestoreReq.store(true, std::memory_order_relaxed);
+}
+
+void restoreAutoRoute() {
+    autoRouteRestoreReq.store(true, std::memory_order_relaxed);
+}
+
+std::string autoRouteInfo() {
+    const std::lock_guard<std::mutex> guard(routeInfoLock);
+    return routeInfoText;
 }
 void setLocal(Mix mix) {
     const std::lock_guard<std::mutex> guard(requestLock);

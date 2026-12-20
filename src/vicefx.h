@@ -19,6 +19,7 @@ struct State {
     bool expanded = true;    // full card; false rests as the pill
     bool playing = false;
     bool visualizer = false;
+    bool dynamicTheme = true;
     bool showVolume = false;
     float volume = 1.f, previousVolume = 1.f;
     float level = 0;         // loudness of what plays, 0..1 (drives the visualizer)

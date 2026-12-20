@@ -309,9 +309,48 @@ struct Song {
     std::wstring path, cover;
     std::string title, artist, album;
     std::vector<lyrics::Line> lyrics;
+    Mood mood = Mood::Normal;
     double seconds = 0;
     unsigned long long size = 0, modified = 0;
 };
+
+Mood moodFromPath(const std::wstring& root, const std::wstring& full) {
+    const std::wstring lowRoot = lower(root);
+    const std::wstring lowFull = lower(full);
+    size_t start = 0;
+    if (lowFull.size() > lowRoot.size() + 1 && lowFull.compare(0, lowRoot.size(), lowRoot) == 0 &&
+        (lowFull[lowRoot.size()] == L'\\' || lowFull[lowRoot.size()] == L'/'))
+        start = lowRoot.size() + 1;
+    const size_t lastSlash = lowFull.find_last_of(L"\\/");
+    if (lastSlash == std::wstring::npos || lastSlash <= start) return Mood::Normal;
+    const std::wstring relDir = lowFull.substr(start, lastSlash - start);
+    size_t pos = 0;
+    while (pos < relDir.size()) {
+        size_t next = relDir.find_first_of(L"\\/", pos);
+        if (next == std::wstring::npos) next = relDir.size();
+        const std::wstring part = relDir.substr(pos, next - pos);
+        if (part == L"chase" || part == L"wanted" || part == L"pursuit" || part == L"police" || part == L"action")
+            return Mood::Chase;
+        if (part == L"fast" || part == L"speed" || part == L"highway" || part == L"drift" || part == L"race")
+            return Mood::HighSpeed;
+        if (part == L"rain" || part == L"storm" || part == L"wet")
+            return Mood::Rain;
+        if (part == L"night" || part == L"midnight" || part == L"synthwave" || part == L"latenight" || part == L"late night")
+            return Mood::Night;
+        pos = next + 1;
+    }
+    return Mood::Normal;
+}
+
+const char* moodLabel(Mood m) {
+    switch (m) {
+        case Mood::Chase: return "Chase";
+        case Mood::HighSpeed: return "High Speed";
+        case Mood::Rain: return "Rain";
+        case Mood::Night: return "Night";
+        default: return "Normal";
+    }
+}
 
 // "Artist - Title.mp3" when the file has no tags
 void nameFromFile(Song& s) {
@@ -423,11 +462,15 @@ public:
     std::map<std::wstring, Loudness> loud;   // lower-case path -> measurement
     std::deque<std::wstring> toMeasure;
 
-    // decoding
-    std::unique_ptr<Decoder> dec;
-    int decSong = -1;
-    double decPos = 0;                    // seconds decoded into the current song
-    float decGain = 1;
+    // decoding & gapless/crossfade pre-buffer
+    std::unique_ptr<Decoder> dec, nextDec;
+    int decSong = -1, nextSong = -1, nextPlace = -1;
+    double decPos = 0, nextPos = 0;       // seconds decoded into current / pre-opened next song
+    float decGain = 1, nextGain = 1;
+    bool xfadeActive = false, xfadeSegPushed = false;
+    size_t xfadeDone = 0, xfadeTotal = 0;
+    Mood requestedMood = Mood::Normal, activeMood = Mood::Normal;
+    int moodCounts[5]{};
     std::mutex ringLock;                  // held only for the microsecond ring copy, never during decode/disk I/O
     std::vector<short> ring = std::vector<short>(kRingFrames * 2);
     std::atomic<unsigned long long> written{0}, consumed{0};   // frames
@@ -444,9 +487,42 @@ public:
     std::wstring removedDir() const { return data + L"\\removed-music"; }
 
     // ---- queue ----
+    void recountMoods() {
+        for (int& c : moodCounts) c = 0;
+        for (const auto& s : songs) if (!s.path.empty()) ++moodCounts[static_cast<int>(s.mood)];
+    }
+    bool anyMoodFolders() const {
+        return moodCounts[1] > 0 || moodCounts[2] > 0 || moodCounts[3] > 0 || moodCounts[4] > 0;
+    }
+    Mood effectiveMood() const {
+        if (!cfg.dynamicMood || requestedMood == Mood::Normal) return Mood::Normal;
+        return moodCounts[static_cast<int>(requestedMood)] > 0 ? requestedMood : Mood::Normal;
+    }
+    bool matchesActiveMood(const Song& s) const {
+        if (s.path.empty()) return false;
+        return activeMood == Mood::Normal || s.mood == activeMood;
+    }
+    void clearNext() {
+        nextDec.reset();
+        nextSong = -1;
+        nextPlace = -1;
+        nextPos = 0;
+        nextGain = 1.f;
+        xfadeActive = false;
+        xfadeSegPushed = false;
+        xfadeDone = 0;
+        xfadeTotal = 0;
+    }
     void buildOrder(int keepSong) {
+        recountMoods();
+        activeMood = effectiveMood();
         order.clear();
-        for (int i = 0; i < int(songs.size()); ++i) order.push_back(i);
+        for (int i = 0; i < int(songs.size()); ++i)
+            if (matchesActiveMood(songs[i])) order.push_back(i);
+        if (order.empty()) {   // safety fallback if mood folder emptied
+            activeMood = Mood::Normal;
+            for (int i = 0; i < int(songs.size()); ++i) if (!songs[i].path.empty()) order.push_back(i);
+        }
         if (shuffle) std::shuffle(order.begin(), order.end(), rng);
         else std::sort(order.begin(), order.end(), [&](int a, int b) { return lower(songs[a].path) < lower(songs[b].path); });
         at = -1;
@@ -459,6 +535,7 @@ public:
         }
     }
     void addToOrder(int song) {                 // a new file: joins the part still to come, the rest keeps its order
+        if (!matchesActiveMood(songs[song])) return;
         if (!shuffle) {
             order.push_back(song);
             const int cur = at >= 0 && at < int(order.size()) ? order[at] : -1;
@@ -507,6 +584,7 @@ public:
             readTags(s);   // outside the lock: tags can be slow on big folders
             s.cover = coverBeside(s.path);
             s.lyrics = readLyrics(s.path);
+            s.mood = moodFromPath(music, s.path);
             fresh.push_back(std::move(s));
         }
         std::lock_guard<std::mutex> g(lock);
@@ -536,6 +614,7 @@ public:
             ready = true;
             say("%d songs in %s%s", int(songs.size()), utf8(music).c_str(), linked.empty() ? "" : " (with linked folders)");
         } else if (!fresh.empty() || removed) {
+            recountMoods();
             say("library: %d new, now %d songs", int(fresh.size()), alive());
         }
         if (!toMeasure.empty()) wake.notify_all();
@@ -607,6 +686,7 @@ public:
     void flush() {
         { std::lock_guard<std::mutex> rg(ringLock); written.store(consumed.load(std::memory_order_relaxed), std::memory_order_relaxed); }
         segs.clear();
+        clearNext();
     }
     void jump(int place, double offset) { flush(); dec.reset(); if (place >= 0) openSong(place, offset); }
     int currentSegment() const {   // the song being heard: the last segment that has started
@@ -616,13 +696,162 @@ public:
         return s;
     }
     double heardPos(const Segment& g) const { return g.offset + double(consumed.load(std::memory_order_relaxed) - g.start) / kRate; }
+    static short softLimit(float x) {
+        const float ax = std::fabs(x);
+        if (ax > .89f) x = std::copysign(.89f + .11f * std::tanh((ax - .89f) / .11f), x);
+        return short(std::lround(x * 32767.f));
+    }
+    bool prepareNext(int forcedPlace = -1) {
+        if (nextDec || order.empty()) return nextDec != nullptr;
+        int place = forcedPlace >= 0 ? forcedPlace : (repeatLeft >= 0 ? at : step(1));
+        for (int tries = 0; tries < int(order.size()) && place >= 0; ++tries) {
+            const int song = order[place];
+            if (!songs[song].path.empty()) {
+                auto d = openDecoder(songs[song].path);
+                if (d) {
+                    if (d->length() > 0) songs[song].seconds = d->length();
+                    nextDec = std::move(d);
+                    nextSong = song;
+                    nextPlace = place;
+                    nextPos = 0;
+                    nextGain = gainFor(song);
+                    if (cfg.level && !loud.count(lower(songs[song].path))) {
+                        const auto& path = songs[song].path;
+                        auto q = std::find(toMeasure.begin(), toMeasure.end(), path);
+                        if (q != toMeasure.end()) toMeasure.erase(q);
+                        toMeasure.push_front(path);
+                        wake.notify_all();
+                    }
+                    return true;
+                }
+                say("can't play %s", utf8(songs[song].path).c_str());
+            }
+            place = (place + 1) % int(order.size());
+        }
+        return false;
+    }
+    void promoteNext() {
+        const int done = decSong;
+        if (repeatLeft >= 0 && nextSong == decSong) {
+            if (repeatLeft == 1) repeatLeft = -1;
+            else if (repeatLeft > 1) --repeatLeft;
+        } else if (done >= 0) {
+            played.push_back(done);
+        }
+        dec = std::move(nextDec);
+        decSong = nextSong;
+        at = nextPlace;
+        decPos = nextPos;
+        decGain = nextGain;
+        if (!xfadeSegPushed && decSong >= 0) {
+            segs.push_back({written.load(std::memory_order_relaxed), decSong, decPos, decGain});
+            while (segs.size() > 8) segs.pop_front();
+        }
+        nextSong = -1;
+        nextPlace = -1;
+        nextPos = 0;
+        nextGain = 1.f;
+        xfadeActive = false;
+        xfadeSegPushed = false;
+        xfadeDone = 0;
+        xfadeTotal = 0;
+    }
+    void applyMood(Mood nextMood, bool crossfadeNow) {
+        requestedMood = nextMood;
+        const Mood target = effectiveMood();
+        if (target == activeMood) return;
+        const int prevSong = decSong;
+        clearNext();
+        buildOrder(-1);
+        say("mood -> %s (%d tracks)", moodLabel(activeMood), int(order.size()));
+        if (order.empty()) return;
+        // Avoid immediately replaying the exact song that was just playing if another track is available.
+        int startPlace = 0;
+        if (order.size() > 1 && order[0] == prevSong) startPlace = 1;
+        if (crossfadeNow && dec && playing.load(std::memory_order_relaxed)) {
+            if (prepareNext(startPlace)) {
+                xfadeActive = true;
+                xfadeSegPushed = false;
+                xfadeDone = 0;
+                xfadeTotal = size_t(2) * kRate;   // smooth 2 s equal-power transition into the new mood
+                return;
+            }
+        }
+        if (dec) jump(startPlace, 0);
+        else at = startPlace;
+    }
     void fill() {   // decode into the ring while there's room
         if (!playing || order.empty()) return;
         if (!dec && !openSong(at >= 0 ? at : step(1), 0)) return;
         short buf[4096 * 2];
+        short bufB[4096 * 2];
         while (written.load(std::memory_order_relaxed) - consumed.load(std::memory_order_relaxed) + 4096 <= kRingFrames) {
+            const double songLen = decSong >= 0 ? songs[decSong].seconds : 0.0;
+            const int xfadeSec = std::clamp(cfg.crossfade, 0, 8);
+            const double preOpenWindow = std::max<double>(xfadeSec + 4.0, 5.0);
+            if (!nextDec && songLen > 0 && (songLen - decPos) <= preOpenWindow)
+                prepareNext();
+            if (!xfadeActive && nextDec && xfadeSec > 0 && songLen > double(xfadeSec * 2 + 4) &&
+                (songLen - decPos) <= double(xfadeSec)) {
+                xfadeActive = true;
+                xfadeSegPushed = false;
+                xfadeDone = 0;
+                xfadeTotal = size_t(xfadeSec) * kRate;
+            }
+
+            if (xfadeActive && nextDec) {
+                const size_t remain = xfadeDone < xfadeTotal ? (xfadeTotal - xfadeDone) : 0;
+                const size_t chunk = std::min<size_t>(4096, remain ? remain : 4096);
+                const size_t nA = dec ? dec->read(buf, chunk) : 0;
+                const size_t nB = nextDec->read(bufB, chunk);
+                const size_t n = std::max(nA, nB);
+                if (n == 0) { promoteNext(); continue; }
+                const float wantA = gainFor(decSong);
+                const float wantB = gainFor(nextSong);
+                const auto baseWritten = written.load(std::memory_order_relaxed);
+                constexpr float kHalfPi = 1.57079632679f;
+                for (size_t i = 0; i < n; ++i) {
+                    decGain += (wantA - decGain) * .00003f;
+                    nextGain += (wantB - nextGain) * .00003f;
+                    const float t = xfadeTotal ? std::clamp(float(xfadeDone + i) / float(xfadeTotal), 0.f, 1.f) : 1.f;
+                    const float wOut = std::cos(t * kHalfPi);
+                    const float wIn  = std::sin(t * kHalfPi);
+                    const float aL = i < nA ? (buf[2 * i] * decGain / 32768.f) : 0.f;
+                    const float aR = i < nA ? (buf[2 * i + 1] * decGain / 32768.f) : 0.f;
+                    const float bL = i < nB ? (bufB[2 * i] * nextGain / 32768.f) : 0.f;
+                    const float bR = i < nB ? (bufB[2 * i + 1] * nextGain / 32768.f) : 0.f;
+                    buf[2 * i]     = softLimit(aL * wOut + bL * wIn);
+                    buf[2 * i + 1] = softLimit(aR * wOut + bR * wIn);
+                }
+                if (!xfadeSegPushed && (xfadeDone + n >= xfadeTotal / 2 || nA == 0)) {
+                    const size_t midOff = (xfadeDone < xfadeTotal / 2) ? (xfadeTotal / 2 - xfadeDone) : 0;
+                    const double nextAtMid = nextPos + double(std::min(midOff, nB)) / kRate;
+                    segs.push_back({baseWritten + std::min(midOff, n), nextSong, nextAtMid, nextGain});
+                    while (segs.size() > 8) segs.pop_front();
+                    xfadeSegPushed = true;
+                }
+                {
+                    std::lock_guard<std::mutex> rg(ringLock);
+                    const auto w = written.load(std::memory_order_relaxed);
+                    for (size_t i = 0; i < n; ++i) {
+                        const size_t slot = size_t((w + i) % kRingFrames) * 2;
+                        ring[slot] = buf[2 * i]; ring[slot + 1] = buf[2 * i + 1];
+                    }
+                    written.store(w + n, std::memory_order_release);
+                }
+                decPos += double(nA) / kRate;
+                nextPos += double(nB) / kRate;
+                xfadeDone += n;
+                if (xfadeDone >= xfadeTotal || nA == 0) promoteNext();
+                continue;
+            }
+
             size_t n = dec->read(buf, 4096);
-            if (n == 0) {   // end of song: repeat, or the next one straight after (no gap)
+            if (n == 0) {   // end of song: instant gapless swap if pre-opened, otherwise open directly
+                if (nextDec) {
+                    promoteNext();
+                    continue;
+                }
                 const int done = decSong;
                 if (repeatLeft >= 0) {
                     if (repeatLeft == 1) repeatLeft = -1; else if (repeatLeft > 1) --repeatLeft;
@@ -639,10 +868,7 @@ public:
             const float want = gainFor(decSong);   // a measurement that lands mid-song eases in
             for (size_t i = 0; i < n * 2; ++i) {   // gain with a soft limit just under full scale
                 if ((i & 1) == 0) decGain += (want - decGain) * .00003f;
-                float x = buf[i] * decGain / 32768.f;
-                const float ax = std::fabs(x);
-                if (ax > .89f) x = std::copysign(.89f + .11f * std::tanh((ax - .89f) / .11f), x);
-                buf[i] = short(std::lround(x * 32767));
+                buf[i] = softLimit(buf[i] * decGain / 32768.f);
             }
             {
                 std::lock_guard<std::mutex> rg(ringLock);
@@ -830,8 +1056,10 @@ void stop() {
 void configure(const Settings& s) {
     post([s] {
         const bool shuffleChanged = s.shuffle != g->shuffle;
+        const bool moodChanged = s.dynamicMood != g->cfg.dynamicMood;
         g->cfg = s;
-        if (shuffleChanged) { g->shuffle = s.shuffle; g->buildOrder(g->decSong); }
+        if (shuffleChanged) { g->shuffle = s.shuffle; g->clearNext(); g->buildOrder(g->decSong); }
+        if (moodChanged) g->applyMood(s.dynamicMood ? g->requestedMood : Mood::Normal, false);
         if (!s.radioClock) g->awayFrom = 0;
     });
 }
@@ -884,7 +1112,8 @@ void repeat() {
         say("repeat on (%s)", g->repeatLeft ? std::to_string(g->repeatLeft).c_str() : "until stopped");
     });
 }
-void setShuffle(bool on) { post([on] { if (on != g->shuffle) { g->shuffle = on; g->buildOrder(g->decSong); } }); }
+void setShuffle(bool on) { post([on] { if (on != g->shuffle) { g->shuffle = on; g->clearNext(); g->buildOrder(g->decSong); } }); }
+void setMood(Mood mood, bool crossfadeNow) { post([mood, crossfadeNow] { g->applyMood(mood, crossfadeNow); }); }
 void heard(bool on) { if (g) g->heardFlag = on; }
 
 bool removeCurrent(const std::wstring& expected) {
@@ -906,6 +1135,7 @@ bool removeCurrent(const std::wstring& expected) {
             if (GetFileAttributesW(alt.c_str()) == INVALID_FILE_ATTRIBUTES) { to = alt; break; }
         }
     }
+    g->clearNext();
     g->dec.reset();   // let go of the file first
     g->repeatLeft = -1;
     if (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_COPY_ALLOWED)) {
@@ -970,6 +1200,8 @@ Status status() {
     s.playing = g->playing && !g->order.empty();
     s.repeating = g->repeatLeft >= 0;
     s.shuffle = g->shuffle;
+    s.activeMood = g->activeMood;
+    s.hasMoodFolders = g->anyMoodFolders();
     s.count = int(g->order.size());
     const int si = g->currentSegment();
     const int song = si >= 0 ? g->segs[si].song : g->decSong;

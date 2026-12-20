@@ -17,7 +17,7 @@ inline void clockLabel(char (&label)[24], double seconds) {
 }
 
 template <class Paint>
-void draw(Paint& paint, double position, double duration, Prompts prompts, int direction) {
+void draw(Paint& paint, double position, double duration, Prompts prompts, int direction, unsigned accentRgb = 0xFF84BA) {
     if (!(duration > 0) || !(position >= 0)) return;
     using wheel_panel::Icon;
     const bool xbox = prompts == Prompts::Xbox || prompts == Prompts::Both;
@@ -39,7 +39,7 @@ void draw(Paint& paint, double position, double duration, Prompts prompts, int d
     constexpr float left = 111, right = 281, y = 16;
     const float end = left + (right - left) * static_cast<float>(std::clamp(position / duration, 0., 1.));
     paint.box(left, y, right - left, 3, 1.5f, 0xEEE8F3, .40f);
-    if (end > left) paint.box(left, y, end - left, 3, 1.5f, 0xFF84BA, .98f);
+    if (end > left) paint.box(left, y, end - left, 3, 1.5f, accentRgb, .98f);
     paint.box(end - 2.5f, y - 1, 5, 5, 2.5f, 0xFFF2F8, 1.f);
 }
 

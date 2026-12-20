@@ -9,6 +9,8 @@ namespace player {
 
 using LogFn = void (*)(const char* line);
 
+enum class Mood { Normal, Chase, HighSpeed, Rain, Night };
+
 struct Settings {
     bool shuffle = true;
     bool autoplay = true;
@@ -17,6 +19,8 @@ struct Settings {
     bool level = true;           // even out song loudness
     float levelTarget = -14;     // LUFS
     int repeatCount = 1;         // how many more plays a repeat gives; 0 = until you stop it
+    int crossfade = 3;           // seconds of equal-power crossfade between tracks; 0 = pure gapless
+    bool dynamicMood = true;     // switch to Chase / HighSpeed / Rain / Night subfolders when present
 };
 
 struct Status {
@@ -26,6 +30,8 @@ struct Status {
     bool repeating = false;
     bool shuffle = true;
     bool hasLyrics = false;
+    Mood activeMood = Mood::Normal;
+    bool hasMoodFolders = false;
     std::string title, artist, album, lyric;
     std::wstring file, art;      // the song file; a cover image file beside it ("" if none)
     double position = 0, length = 0;   // seconds
@@ -46,6 +52,7 @@ void seekBy(double seconds);
 void seekTo(double seconds);
 void repeat();                   // toggle repeat of the song playing (Settings::repeatCount more plays)
 void setShuffle(bool on);
+void setMood(Mood mood, bool crossfadeNow = true);
 bool removeCurrent(const std::wstring& expected = {});            // moves the file to removed-music and skips; false if it couldn't
 void heard(bool on);             // whether ViceWave is the station being heard right now (radio clock)
 

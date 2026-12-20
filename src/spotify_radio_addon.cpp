@@ -61,6 +61,7 @@ int  g_mode      = 4;
 wktt::Station g_station;
 bool g_stationReady = false, g_stationReported = false;
 bool g_nativeAudio = true, g_carrierReported = false, g_gameRouteLogged = false, g_debugLog = false;
+bool g_dynamicTheme = true, g_autoRoute = true;
 int  g_source    = 0;
 player::Settings g_librarySettings;
 std::wstring g_libraryFolder, g_libraryData;
@@ -577,6 +578,7 @@ void pushCard() {
     s.previousVolume = g_volumeFrom / 100.f;
     s.playing = st.status == media::PLAYING;
     s.visualizer = g_viz && spatial::status() == spatial::Status::Playing;
+    s.dynamicTheme = g_dynamicTheme;
     s.level = s.visualizer ? spatial::loudness() : 0;
     s.title = wide(st.title[0] ? st.title : (st.track[0] ? st.track : "Nothing playing"));
     s.artist = wide(st.artist[0] ? st.artist : st.app);
@@ -594,6 +596,7 @@ void pushCard() {
     const bool same = s.wheelActive == l.wheelActive && s.showSeek == l.showSeek && s.seekMetadata == l.seekMetadata && s.seekY == l.seekY && s.seekPrompts == l.seekPrompts &&
         s.seekDirection == l.seekDirection && s.showWheel == l.showWheel && (!s.showWheel || s.wheel == l.wheel) &&
         s.show == l.show && s.expanded == l.expanded && s.playing == l.playing && s.visualizer == l.visualizer &&
+        s.dynamicTheme == l.dynamicTheme &&
         s.showVolume == l.showVolume && s.volume == l.volume &&
         !s.visualizer && s.title == l.title && s.artist == l.artist && s.art == l.art && s.duration == l.duration &&
         s.cardX == l.cardX && s.cardY == l.cardY && s.size == l.size && s.shrink == l.shrink && std::abs(s.position - l.position) < 0.01;
@@ -1359,6 +1362,48 @@ void rules() {
         const bool silent = st.status == media::PLAYING && spatial::status() == spatial::Status::Playing && lv.out < 0.01f;
         if (strcmp(key, g_levelLine) != 0 || silent) { logInfo(line); snprintf(g_levelLine, sizeof g_levelLine, "%s", key); }
     }
+    if (localSource() && g_librarySettings.dynamicMood && g_libraryStatus.ready && g_libraryStatus.hasMoodFolders) {
+        static double chaseUntil = -10.0, fastSince = -10.0, fastUntil = -10.0;
+        static player::Mood sentMood = player::Mood::Normal;
+        const bool wanted = nativeExists(0xF6740262543ACD06ull) &&
+            PLAYER::GET_PLAYER_WANTED_LEVEL(PLAYER::PLAYER_PED_ID()) > 0;
+        if (wanted) chaseUntil = g_clock + 6.0;
+        const float speed = (r.inCar && g_lastCar.valid() && nativeExists(0x5ACC207E04945AEFull)) ?
+            ENTITY::GET_ENTITY_SPEED(g_lastCar) : 0.f;
+        if (speed >= 38.0f) {
+            if (fastSince < 0) fastSince = g_clock;
+            if (g_clock - fastSince >= 4.0) fastUntil = g_clock + 8.0;
+        } else if (speed < 26.0f) {
+            fastSince = -10.0;
+        }
+        const bool raining = nativeExists(0x3ECFDDB46CE4A0B3ull) && MISC::GET_RAIN_LEVEL() >= 0.25f;
+        const int hour = nativeExists(0x3D4E6E6637D30DF7ull) ? CLOCK::GET_CLOCK_HOURS() : 12;
+        const bool night = hour >= 20 || hour < 5;
+        player::Mood wantMood = player::Mood::Normal;
+        if (g_clock < chaseUntil) wantMood = player::Mood::Chase;
+        else if (g_clock < fastUntil) wantMood = player::Mood::HighSpeed;
+        else if (raining) wantMood = player::Mood::Rain;
+        else if (night) wantMood = player::Mood::Night;
+        if (wantMood != sentMood) {
+            sentMood = wantMood;
+            player::setMood(wantMood, want);
+            const char* name = wantMood == player::Mood::Chase ? "Chase" :
+                               wantMood == player::Mood::HighSpeed ? "High Speed" :
+                               wantMood == player::Mood::Rain ? "Rain" :
+                               wantMood == player::Mood::Night ? "Night" : "Normal";
+            char line[96];
+            snprintf(line, sizeof line, "vicewave: dynamic mood -> %s", name);
+            logInfo(line);
+        }
+    }
+    {
+        static std::string lastRouteMsg;
+        const std::string routeMsg = spatial::autoRouteInfo();
+        if (!routeMsg.empty() && routeMsg != lastRouteMsg) {
+            lastRouteMsg = routeMsg;
+            logInfo(("vicewave: " + routeMsg).c_str());
+        }
+    }
     const auto route = spatial::status();
     if (route != g_loggedRoute) {
         g_loggedRoute = route;
@@ -1415,6 +1460,7 @@ void KEROSENE_CALL onEnabled(void*, int32_t v) {
     if (g_nativeReady) native_listening::observe(g_enabled);
     if (!g_enabled) {
         game_radio::set(false, false, 0);
+        spatial::restoreAutoRoute();
         g_station.restore();
         g_stationReady = false;
         g_stationReported = false;
@@ -1521,6 +1567,24 @@ void KEROSENE_CALL onConfirmRemove(void*) {
         "ViceWave: track changed or could not be moved.");
 }
 void KEROSENE_CALL onNativeAudio(void*, int32_t enabled) { g_nativeAudio = enabled != 0; }
+void KEROSENE_CALL onAutoRoute(void*, int32_t enabled) { g_autoRoute = enabled != 0; spatial::setAutoRoute(g_autoRoute); }
+void KEROSENE_CALL onDynamicTheme(void*, int32_t enabled) { g_dynamicTheme = enabled != 0; preview(); }
+void KEROSENE_CALL onCrossfade(void*, int32_t seconds) { g_librarySettings.crossfade = std::clamp(seconds, 0, 8); player::configure(g_librarySettings); }
+void KEROSENE_CALL onDynamicMood(void*, int32_t enabled) { g_librarySettings.dynamicMood = enabled != 0; player::configure(g_librarySettings); }
+void KEROSENE_CALL txtMood(void*, char* out, uint32_t cap) {
+    if (!localSource()) { snprintf(out, cap, "Local Files only"); return; }
+    if (!g_librarySettings.dynamicMood) { snprintf(out, cap, "Off"); return; }
+    if (!g_libraryStatus.hasMoodFolders) { snprintf(out, cap, "Add Chase / Fast / Rain / Night folders"); return; }
+    const char* name = "Normal";
+    switch (g_libraryStatus.activeMood) {
+        case player::Mood::Chase: name = "Chase (Wanted)"; break;
+        case player::Mood::HighSpeed: name = "High Speed"; break;
+        case player::Mood::Rain: name = "Rain"; break;
+        case player::Mood::Night: name = "Night"; break;
+        default: break;
+    }
+    snprintf(out, cap, "%s", name);
+}
 void KEROSENE_CALL onSeekStrip(void*, int32_t enabled) { g_seekStrip = enabled != 0; }
 void KEROSENE_CALL onSeekStripY(void*, int32_t height) { g_seekStripY = std::clamp(height, 18, 50); }
 void KEROSENE_CALL onWheelPanel(void*, int32_t enabled) { g_wheelPanel = enabled != 0; }
@@ -1763,6 +1827,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     const KeroItem mixerItem = keep(api->add_toggle(c, page, "Game Mixer", "Plays your music through the car radio's own sound instead of Windows speakers, so distance and the cabin treat it like any station. Falls back cleanly if the packet index is missing. Takes effect after a restart.", 1, onNativeAudio, nullptr));
     carryOver(mixerItem, "ViceWave", "Game Mixer", onNativeAudio, kToggle, "Game Mixer", "Experimental");
     carryOver(mixerItem, "ViceWave", "Game Mixer", onNativeAudio, kToggle, "Game Mixer (Experimental)", "ViceWave");
+    keep(api->add_toggle(c, page, "Auto-Route App Audio", "Automatically moves your desktop music app onto an idle output while ViceWave plays, and restores it on exit. No manual Windows Volume Mixer setup needed.", 1, onAutoRoute, nullptr));
     g_levelItem = keep(api->add_list(c, page, "Radio Volume", "How loud ViceWave plays from the car radio, Clef headphones or a car left running. Y (Triangle) in the radio wheel steps through the same three.", kRadioLevels, 3, 0, onRadioLevel, nullptr));
     g_volItem = api->add_int(c, page, "Volume", "The music app's own volume (or Local Files'), separate from Radio Volume.", 100, 0, 100, 5, "%d%%", onVolume, nullptr);
 
@@ -1779,6 +1844,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     // ---- Player Card ----
     carryOver(keep(api->add_list(c, cardPage, "Show Card", "Off, for 5 seconds when the track changes, always as the full card, or always with the full card shrinking to a pill 2 seconds after a change (it opens again for a change, a pause or the volume).", kCards, 4, 1, onCard, nullptr)), "Player Card", "Show Card", onCard, kList);
     carryOver(keep(api->add_list(c, cardPage, "Card Style", "Animated: the card shrinks into a pill and slides, fades and morphs smoothly. Classic: the original card.", kStyles, 2, 1, onStyle, nullptr)), "Player Card", "Card Style", onStyle, kList);
+    keep(api->add_toggle(c, cardPage, "Album Art Accent", "Tints the animated card glow, progress bar, visualizer and radio wheel seek bar to match the current song's cover art.", 1, onDynamicTheme, nullptr));
     carryOver(keep(api->add_list(c, cardPage, "Pill Position", "Animated card only: where the pill sits on the big card when it shrinks.", kPills, 9, 7, onShrink, nullptr)), "Player Card", "Pill Position", onShrink, kList);
     carryOver(keep(api->add_int(c, cardPage, "Card X", "Horizontal position. 0% is left, 100% is right. Previews while you adjust.", 100, 0, 100, 1, "%d%%", onCardX, nullptr)), "Player Card", "Card X", onCardX, kInt);
     carryOver(keep(api->add_int(c, cardPage, "Card Y", "Vertical position. 0% is top, 100% is bottom. Previews while you adjust.", 0, 0, 100, 1, "%d%%", onCardY, nullptr)), "Player Card", "Card Y", onCardY, kInt);
@@ -1811,6 +1877,9 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     carryOverText(keep(api->add_text_input(c, libraryPage, "Music Folder", "The root of your local music library. Subfolders are included.", "Full folder path", "", onMusicFolder, nullptr)), "Music Library", "Music Folder", onMusicFolder);
     api->add_info(c, libraryPage, "Library Status", "Track count and repeat status.", txtLibrary, nullptr);
     carryOver(keep(api->add_toggle(c, libraryPage, "Shuffle", "Shuffle the local queue.", 1, onShuffle, nullptr)), "Music Library", "Shuffle", onShuffle, kToggle);
+    keep(api->add_int(c, libraryPage, "Crossfade", "Smooth equal-power crossfade between local tracks. 0 plays gaplessly without overlap.", 3, 0, 8, 1, "%d sec", onCrossfade, nullptr));
+    keep(api->add_toggle(c, libraryPage, "Dynamic Mood", "Switches to Chase, Fast, Rain, or Night subfolders inside your Music Folder based on wanted level, speed, weather, and time of day.", 1, onDynamicMood, nullptr));
+    api->add_info(c, libraryPage, "Active Mood", "Current mood playlist for Local Files.", txtMood, nullptr);
     carryOver(keep(api->add_toggle(c, libraryPage, "Remember Position", "Resume the last local track on the next launch.", 0, onRemember, nullptr)), "Music Library", "Remember Position", onRemember, kToggle);
     carryOver(keep(api->add_toggle(c, libraryPage, "Radio Clock", "Songs keep moving while you're tuned away, like a real station (when Pause On Exit is off).", 1, onClock, nullptr)), "Music Library", "Radio Clock", onClock, kToggle);
     carryOver(keep(api->add_toggle(c, libraryPage, "Level Tracks", "Even out loudness across local tracks.", 1, onLevel, nullptr)), "Music Library", "Level Tracks", onLevel, kToggle);
