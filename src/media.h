@@ -28,6 +28,7 @@ struct State {
 void start();               // starts the worker thread (once)
 void stop();                // asks it to finish and waits for it
 void setSource(int s);      // Select a Windows media session source
+void setAppFilter(const std::wstring& exe);  // Lock SMTC metadata/controls to one specific exe (empty = follow source)
 void play();                // these only queue a request; the worker does the waiting
 void pause();
 void next();

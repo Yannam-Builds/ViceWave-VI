@@ -694,15 +694,20 @@ void run() {
                             if (findDefaultAppToRoute(*devices.Get(), app, defId, candPid, candExe) &&
                                 autoRouter.pickIdleSink(*devices.Get(), defId, sink, idleSink) &&
                                 autoRouter.routeProcess(candPid, candExe, idleSink)) {
+                                autoRouter.muteSink(*devices.Get(), idleSink.id, defId);
                                 ensureExitHooks();
                                 autoMoved = true;
-                                setRouteInfo("auto-routed " + utf8FromWide(candExe) + " -> " + utf8FromWide(idleSink.name));
+                                setRouteInfo("auto-routed " + utf8FromWide(candExe) + " -> " + utf8FromWide(idleSink.name) + " (muted)");
                             }
                         }
                         stream.reset();
                         playback = autoMoved ? Status::WaitingForAudio : Status::NeedsRoute;
                         recheck = GetTickCount64() + (autoMoved ? 250 : 750);
                     } else {
+                        if (autoRouteFlag.load(std::memory_order_relaxed) && !found.sink.empty() && found.sink != found.output) {
+                            autoRouter.muteSink(*devices.Get(), found.sink, found.output);
+                            ensureExitHooks();
+                        }
                         if (!stream || !(route == found)) {
                             stream.reset();
                             playback = Status::WaitingForAudio;

@@ -166,22 +166,35 @@ bool isPlaying(GlobalSystemMediaTransportControlsSession const& s) {
     try { return s.GetPlaybackInfo().PlaybackStatus() == PS::Playing; } catch (...) { return false; }
 }
 
-// Which session to control. A chosen app (Spotify / Spotifast) is used only if it is there. With "any app":
+std::mutex g_filterLock;
+std::wstring g_appFilterKey;   // empty = follow g_source; else exeKey of specific app (e.g. L"spotify", L"chrome")
+
+// Which session to control. A chosen app (Spotify / Spotifast / specific exe) is used only if it is there. With "any app":
 // the one playing now, else the one that played last, else Windows' own current session, else the first one.
 GlobalSystemMediaTransportControlsSession pick(GlobalSystemMediaTransportControlsSessionManager const& mgr) {
     const int want = g_source.load();
+    std::wstring filter;
+    {
+        std::lock_guard<std::mutex> g(g_filterLock);
+        filter = g_appFilterKey;
+    }
     GlobalSystemMediaTransportControlsSession playing{nullptr}, last{nullptr}, first{nullptr};
     for (auto const& s : mgr.GetSessions()) {
         const std::wstring id = lower(std::wstring(s.SourceAppUserModelId()));
         if (ignoreSession(id)) continue;
-        if (want != ANY && kindOf(id) != want) continue;
+        if (!filter.empty()) {
+            const std::wstring key = exeKey(id);
+            if (key != filter && id.find(filter) == std::wstring::npos) continue;
+        } else if (want != ANY && kindOf(id) != want) {
+            continue;
+        }
         if (!first) first = s;
         if (!playing && isPlaying(s)) playing = s;
         if (!last && id == g_lastId) last = s;
     }
     if (playing) return playing;
     if (last) return last;
-    if (want == ANY) {
+    if (filter.empty() && want == ANY) {
         try {
             auto cur = mgr.GetCurrentSession();
             if (cur && !ignoreSession(lower(std::wstring(cur.SourceAppUserModelId())))) return cur;
@@ -692,6 +705,12 @@ void stop() {
 }
 
 void setSource(int s) { g_seekSeconds.store(0); g_source = (s == SPOTIFY || s == SPOTIFAST || s == TIDAL) ? s : ANY; }
+void setAppFilter(const std::wstring& exe) {
+    g_seekSeconds.store(0);
+    std::wstring key = exe.empty() ? std::wstring{} : exeKey(lower(exe));
+    std::lock_guard<std::mutex> g(g_filterLock);
+    g_appFilterKey = std::move(key);
+}
 void play()  { g_cmd |= 1; }
 void pause() { g_cmd |= 2; }
 void next()  { g_cmd |= 4; }

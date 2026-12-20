@@ -9,6 +9,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <audiopolicy.h>
+#include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <mmdeviceapi.h>
 #include <roapi.h>
@@ -40,6 +41,11 @@ struct SavedApp {
     std::wstring routedName;
 };
 
+struct MutedSink {
+    std::wstring id;
+    BOOL prevMute = FALSE;
+};
+
 namespace detail {
 inline std::mutex& globalLock() {
     static std::mutex m;
@@ -48,6 +54,25 @@ inline std::mutex& globalLock() {
 inline std::map<DWORD, SavedApp>& globalMoved() {
     static std::map<DWORD, SavedApp> m;
     return m;
+}
+inline std::map<std::wstring, MutedSink>& globalMuted() {
+    static std::map<std::wstring, MutedSink> m;
+    return m;
+}
+inline void restoreMutedFresh(const std::map<std::wstring, MutedSink>& mutedSnap) {
+    if (mutedSnap.empty()) return;
+    Microsoft::WRL::ComPtr<IMMDeviceEnumerator> devices;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&devices)))) return;
+    for (const auto& kv : mutedSnap) {
+        Microsoft::WRL::ComPtr<IMMDevice> dev;
+        Microsoft::WRL::ComPtr<IAudioEndpointVolume> epVol;
+        if (SUCCEEDED(devices->GetDevice(kv.first.c_str(), &dev)) &&
+            SUCCEEDED(dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_INPROC_SERVER, nullptr,
+                reinterpret_cast<void**>(epVol.GetAddressOf())))) {
+            epVol->SetMute(kv.second.prevMute, nullptr);
+        }
+    }
 }
 inline bool writePersistedFresh(DWORD pid, ERole role, const std::wstring& devStr, void* policy,
                                 HRESULT (STDMETHODCALLTYPE* setFn)(void*, DWORD, EDataFlow, ERole, HSTRING)) {
@@ -63,43 +88,50 @@ inline bool writePersistedFresh(DWORD pid, ERole role, const std::wstring& devSt
 }  // namespace detail
 
 // Thread-safe emergency restore callable from WM_CLOSE, SetConsoleCtrlHandler, atexit, or shutdown.
-// Initializes WinRT AudioPolicyConfig on the calling thread and restores every app currently moved by ViceWave.
+// Initializes WinRT AudioPolicyConfig on the calling thread and restores every app and muted sink.
 inline bool restoreAllGlobal() {
     std::map<DWORD, SavedApp> snapshot;
+    std::map<std::wstring, MutedSink> mutedSnap;
     {
         std::lock_guard<std::mutex> guard(detail::globalLock());
-        if (detail::globalMoved().empty()) return false;
+        if (detail::globalMoved().empty() && detail::globalMuted().empty()) return false;
         snapshot.swap(detail::globalMoved());
+        mutedSnap.swap(detail::globalMuted());
     }
     const HRESULT roHr = RoInitialize(RO_INIT_MULTITHREADED);
     const bool roInit = SUCCEEDED(roHr);
-    static const IID kWin11 = {0xab3d4648, 0xe242, 0x459f, {0xb0, 0x2f, 0x54, 0x1c, 0x70, 0x30, 0x63, 0x24}};
-    static const IID kWin10 = {0x2a59116d, 0x6c4f, 0x45e0, {0xa7, 0x4f, 0x70, 0x7e, 0x3d, 0xef, 0x77, 0x27}};
-    HSTRING cls = nullptr;
-    const wchar_t* name = L"Windows.Media.Internal.AudioPolicyConfig";
-    bool restoredAny = false;
-    if (SUCCEEDED(WindowsCreateString(name, static_cast<UINT32>(wcslen(name)), &cls))) {
-        IInspectable* insp = nullptr;
-        if (SUCCEEDED(RoGetActivationFactory(cls, __uuidof(IInspectable), reinterpret_cast<void**>(&insp))) && insp) {
-            void* raw = nullptr;
-            if (FAILED(insp->QueryInterface(kWin11, &raw)))
-                insp->QueryInterface(kWin10, &raw);
-            if (raw) {
-                void** vt = *reinterpret_cast<void***>(raw);
-                using SetFn = HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, EDataFlow, ERole, HSTRING);
-                auto setFn = reinterpret_cast<SetFn>(vt[25]);
-                for (const auto& kv : snapshot) {
-                    const bool ok0 = detail::writePersistedFresh(kv.first, eConsole, kv.second.prevConsole, raw, setFn);
-                    const bool ok1 = detail::writePersistedFresh(kv.first, eMultimedia, kv.second.prevMultimedia, raw, setFn);
-                    if (ok0 || ok1) restoredAny = true;
+    const bool comInit = !roInit && SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    detail::restoreMutedFresh(mutedSnap);
+    bool restoredAny = !mutedSnap.empty();
+    if (!snapshot.empty()) {
+        static const IID kWin11 = {0xab3d4648, 0xe242, 0x459f, {0xb0, 0x2f, 0x54, 0x1c, 0x70, 0x30, 0x63, 0x24}};
+        static const IID kWin10 = {0x2a59116d, 0x6c4f, 0x45e0, {0xa7, 0x4f, 0x70, 0x7e, 0x3d, 0xef, 0x77, 0x27}};
+        HSTRING cls = nullptr;
+        const wchar_t* name = L"Windows.Media.Internal.AudioPolicyConfig";
+        if (SUCCEEDED(WindowsCreateString(name, static_cast<UINT32>(wcslen(name)), &cls))) {
+            IInspectable* insp = nullptr;
+            if (SUCCEEDED(RoGetActivationFactory(cls, __uuidof(IInspectable), reinterpret_cast<void**>(&insp))) && insp) {
+                void* raw = nullptr;
+                if (FAILED(insp->QueryInterface(kWin11, &raw)))
+                    insp->QueryInterface(kWin10, &raw);
+                if (raw) {
+                    void** vt = *reinterpret_cast<void***>(raw);
+                    using SetFn = HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, EDataFlow, ERole, HSTRING);
+                    auto setFn = reinterpret_cast<SetFn>(vt[25]);
+                    for (const auto& kv : snapshot) {
+                        const bool ok0 = detail::writePersistedFresh(kv.first, eConsole, kv.second.prevConsole, raw, setFn);
+                        const bool ok1 = detail::writePersistedFresh(kv.first, eMultimedia, kv.second.prevMultimedia, raw, setFn);
+                        if (ok0 || ok1) restoredAny = true;
+                    }
+                    static_cast<IUnknown*>(raw)->Release();
                 }
-                static_cast<IUnknown*>(raw)->Release();
+                insp->Release();
             }
-            insp->Release();
+            WindowsDeleteString(cls);
         }
-        WindowsDeleteString(cls);
     }
     if (roInit) RoUninitialize();
+    else if (comInit) CoUninitialize();
     return restoredAny;
 }
 
@@ -111,7 +143,8 @@ class Router {
     SetFn setFn = nullptr;
     GetFn getFn = nullptr;
     bool triedInit = false;
-    std::map<DWORD, SavedApp> moved;   // pid -> original persisted endpoints to restore
+    std::map<DWORD, SavedApp> moved;          // pid -> original persisted endpoints to restore
+    std::map<std::wstring, MutedSink> muted;  // endpoint id -> original mute state to restore
 
     static std::wstring toLower(std::wstring s) {
         for (auto& c : s) c = static_cast<wchar_t>(towlower(c));
@@ -197,13 +230,14 @@ class Router {
         if (low.find(L"nvidia high definition") != std::wstring::npos || low.find(L"amd high definition") != std::wstring::npos ||
             low.find(L"hdmi") != std::wstring::npos || low.find(L"displayport") != std::wstring::npos ||
             low.find(L"monitor") != std::wstring::npos)
-            return 60;
+            return 80;
         if (low.find(L"digital audio") != std::wstring::npos || low.find(L"s/pdif") != std::wstring::npos ||
             low.find(L"spdif") != std::wstring::npos)
-            return 50;
-        if (low.find(L"fxsound") != std::wstring::npos)
-            return 25;
-        return 10;
+            return 70;
+        if (low.find(L"fxsound") != std::wstring::npos || low.find(L"boom") != std::wstring::npos ||
+            low.find(L"nahimic") != std::wstring::npos)
+            return 5;   // audio enhancers mirror back to real speakers; avoid unless nothing else exists
+        return 20;
     }
 
 public:
@@ -280,6 +314,27 @@ public:
         detail::globalMoved().erase(pid);
     }
 
+    // Mutes the secondary routing endpoint's master volume (post-loopback) so the app is completely silent
+    // on laptop/monitor/secondary speakers while Process Loopback still captures full-volume audio.
+    void muteSink(IMMDeviceEnumerator& devices, const std::wstring& sinkId, const std::wstring& defaultId) {
+        if (sinkId.empty() || sinkId == defaultId) return;
+        if (muted.find(sinkId) != muted.end()) return;
+        Microsoft::WRL::ComPtr<IMMDevice> dev;
+        Microsoft::WRL::ComPtr<IAudioEndpointVolume> epVol;
+        if (FAILED(devices.GetDevice(sinkId.c_str(), &dev)) ||
+            FAILED(dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_INPROC_SERVER, nullptr,
+                reinterpret_cast<void**>(epVol.GetAddressOf()))))
+            return;
+        BOOL prev = FALSE;
+        epVol->GetMute(&prev);
+        if (SUCCEEDED(epVol->SetMute(TRUE, nullptr))) {
+            MutedSink ms{sinkId, prev};
+            muted[sinkId] = ms;
+            std::lock_guard<std::mutex> guard(detail::globalLock());
+            detail::globalMuted()[sinkId] = ms;
+        }
+    }
+
     void restoreAll() {
         if (policy && setFn) {
             for (const auto& kv : moved) {
@@ -288,8 +343,13 @@ public:
             }
         }
         moved.clear();
+        if (!muted.empty()) {
+            detail::restoreMutedFresh(muted);
+            muted.clear();
+        }
         std::lock_guard<std::mutex> guard(detail::globalLock());
         detail::globalMoved().clear();
+        detail::globalMuted().clear();
     }
 
     std::wstring currentTargetName() const {
@@ -297,7 +357,7 @@ public:
         return moved.begin()->second.routedName;
     }
 
-    bool hasRouted() const { return !moved.empty(); }
+    bool hasRouted() const { return !moved.empty() || !muted.empty(); }
 };
 
 } // namespace audio_route

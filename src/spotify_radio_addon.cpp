@@ -555,6 +555,7 @@ wheel_panel::Panel wheelPanelState();
 
 #ifdef VICEWAVE_STANDALONE
 bool standaloneEditorOpen();
+bool standaloneEditorBlocking();
 bool standaloneEditorCardPreview();
 bool standaloneEditorPillPreview();
 bool standaloneEditorSeekPreview();
@@ -999,14 +1000,15 @@ void KEROSENE_CALL onTick(void*, double dt) {
             logInfo(line);
         }
     }
-    trackWheelHold(GetTickCount64());
 #ifdef VICEWAVE_STANDALONE
-    if (!standaloneEditorOpen()) {
+    if (!standaloneEditorBlocking()) {
+        trackWheelHold(GetTickCount64());
         readWheel();
         readStickShortcuts(GetTickCount64());
         if (g_enabled && g_keyboard) readKeyboard();
     }
 #else
+    trackWheelHold(GetTickCount64());
     readWheel();
     readStickShortcuts(GetTickCount64());
     if (g_enabled && g_keyboard) readKeyboard();
@@ -1563,10 +1565,12 @@ void startLibrary() {
 }
 void KEROSENE_CALL onSource(void*, int32_t v) {
     v = std::clamp(v, 0, kSourceCount - 1);
-    if (v == g_source) return;
+    if (v == g_source && g_routeApp.empty()) return;
     if (localSource() || (g_enabled && mediaHere() && sourceState().status == media::PLAYING)) pauseSource();
     resetRide();
     g_source = v;
+    g_routeApp.clear();
+    media::setAppFilter(L"");
     g_volShown = -1;
     if (!localSource()) media::setSource(v);
 }
@@ -1664,6 +1668,18 @@ std::wstring routeAppLabelW(const std::wstring& exe) {
     return label;
 }
 
+void applyRouteApp(const std::wstring& exe) {
+    if (_wcsicmp(g_routeApp.c_str(), exe.c_str()) == 0) return;
+    if (localSource() || (g_enabled && mediaHere() && sourceState().status == media::PLAYING)) pauseSource();
+    resetRide();
+    g_routeApp = exe;
+    if (!g_routeApp.empty() && g_source == kLocalSource) g_source = 0;
+    media::setSource(g_routeApp.empty() ? g_source : 0);
+    media::setAppFilter(g_routeApp);
+    spatial::restoreAutoRoute();
+    g_volShown = -1;
+}
+
 void cycleRouteApp(int dir) {
     const auto apps = spatial::runningApps();
     std::vector<std::wstring> choices;
@@ -1680,12 +1696,49 @@ void cycleRouteApp(int dir) {
     }
     const int n = static_cast<int>(choices.size());
     if (n <= 1) {
-        g_routeApp.clear();
+        applyRouteApp(L"");
         return;
     }
     const int next = (currentIdx + dir + n) % n;
-    g_routeApp = choices[static_cast<size_t>(next)];
-    spatial::restoreAutoRoute();
+    applyRouteApp(choices[static_cast<size_t>(next)]);
+}
+
+// Unified selector for Standalone Live Editor: Auto -> Local Files -> every open audio app.
+std::wstring unifiedSourceLabelW() {
+    if (g_routeApp.empty()) {
+        if (g_source == kLocalSource) return L"Local Files";
+        if (g_source == 1) return L"Spotify";
+        if (g_source == 2) return L"Spotifast";
+        if (g_source == 4) return L"TIDAL";
+        return L"Auto (Any App)";
+    }
+    return routeAppLabelW(g_routeApp);
+}
+
+void cycleUnifiedSource(int dir) {
+    struct Entry { int source; std::wstring app; };
+    std::vector<Entry> choices;
+    choices.push_back({0, L""});               // Auto (Any App)
+    choices.push_back({kLocalSource, L""});    // Local Files
+    const auto apps = spatial::runningApps();
+    int cur = (g_routeApp.empty() && g_source == kLocalSource) ? 1 : 0;
+    for (const auto& a : apps) {
+        if (!g_routeApp.empty() && _wcsicmp(a.exe.c_str(), g_routeApp.c_str()) == 0)
+            cur = static_cast<int>(choices.size());
+        choices.push_back({0, a.exe});
+    }
+    if (!g_routeApp.empty() && cur == 0) {
+        cur = static_cast<int>(choices.size());
+        choices.push_back({0, g_routeApp});
+    }
+    const int n = static_cast<int>(choices.size());
+    const int next = (cur + dir + n) % n;
+    const auto& pick = choices[static_cast<size_t>(next)];
+    if (!pick.app.empty()) {
+        applyRouteApp(pick.app);
+    } else {
+        onSource(nullptr, pick.source);
+    }
 }
 
 void KEROSENE_CALL txtRouteApp(void*, char* out, uint32_t cap) {
@@ -1715,8 +1768,7 @@ void KEROSENE_CALL onCycleRouteApp(void*) {
 }
 
 void KEROSENE_CALL onResetRouteApp(void*) {
-    g_routeApp.clear();
-    spatial::restoreAutoRoute();
+    applyRouteApp(L"");
     toast("ViceWave: Route App -> Auto");
 }
 void KEROSENE_CALL onDynamicTheme(void*, int32_t enabled) { g_dynamicTheme = enabled != 0; preview(); }
@@ -2033,6 +2085,7 @@ void loadStandaloneConfig(bool initial) {
     wchar_t routeAppBuf[128]{};
     GetPrivateProfileStringW(L"ViceWave", L"RouteApp", L"", routeAppBuf, static_cast<DWORD>(std::size(routeAppBuf)), g_iniPath.c_str());
     g_routeApp = routeAppBuf;
+    media::setAppFilter(g_routeApp);
     onRadioLevel(nullptr, gi(L"ViceWave", L"RadioVolume", 0));
 
     onCard(nullptr, gi(L"PlayerCard", L"ShowCard", 3));
@@ -2198,6 +2251,7 @@ struct StandaloneEditor {
 
 namespace {
 bool standaloneEditorOpen() { return g_editor.open; }
+bool standaloneEditorBlocking() { return g_editor.open || g_editor.blockLinger; }
 bool standaloneEditorCardPreview() { return g_editor.open && g_editor.tab == 1; }
 bool standaloneEditorPillPreview() { return g_editor.open && g_editor.tab == 1 && g_clock < g_editor.pillPreviewUntil; }
 bool standaloneEditorSeekPreview() { return g_editor.open && g_editor.tab == 2 && g_clock < g_editor.seekPreviewUntil; }
@@ -2205,7 +2259,7 @@ bool standaloneEditorSeekPreview() { return g_editor.open && g_editor.tab == 2 &
 
 int editorTabCount(int tab) {
     switch (tab) {
-        case 0: return 8;
+        case 0: return 7;
         case 1: return 8;
         case 2: return 8;
         case 3: return 8;
@@ -2242,12 +2296,11 @@ void editorAdjust(int dir, bool fast) {
         switch (row) {
             case 0: onEnabled(nullptr, g_enabled ? 0 : 1); break;
             case 1: onMode(nullptr, wrap(g_mode, dir, 5)); break;
-            case 2: onSource(nullptr, wrap(g_source, dir, kSourceCount)); break;
+            case 2: cycleUnifiedSource(dir); break;
             case 3: onNativeAudio(nullptr, g_nativeAudio ? 0 : 1); break;
             case 4: onAutoRoute(nullptr, g_autoRoute ? 0 : 1); break;
-            case 5: cycleRouteApp(dir); break;
-            case 6: onRadioLevel(nullptr, wrap(g_level, dir, 3)); break;
-            case 7: onPauseExit(nullptr, g_pauseExit ? 0 : 1); break;
+            case 5: onRadioLevel(nullptr, wrap(g_level, dir, 3)); break;
+            case 6: onPauseExit(nullptr, g_pauseExit ? 0 : 1); break;
         }
     } else if (tab == 1) {
         switch (row) {
@@ -2308,16 +2361,16 @@ void standaloneEditorTick() {
     const bool hasPad = focused && g_getPad && g_getPad(&pad);
     constexpr unsigned short kUp = 0x0001, kDown = 0x0002, kLeft = 0x0004, kRight = 0x0008, kLB = 0x0100, kRB = 0x0200;
 
-    // Toggle: Ctrl+F7 (keyboard) or LB+D-Pad Right / LB+View (controller when wheel is closed)
+    // Toggle: Ctrl+F7 (keyboard) or RB+D-Pad Down (controller; never clashes with Kerosene RB+Left,
+    // ViceMenu RB+Right, Weapon Wheel LB, Radio Wheel D-Pad Left, or Phone D-Pad Up)
     const bool ctrlF7 = keyDown(VK_CONTROL) && keyDown(VK_F7);
-    const bool padCombo = hasPad && !viceWheelOpen(GetTickCount64()) && (pad.buttons & kLB) &&
-                          ((pad.buttons & kRight) || (pad.buttons & kView));
+    const bool padCombo = hasPad && (pad.buttons & kRB) && (pad.buttons & kDown);
     if ((ctrlF7 && !g_editor.prevToggle) || (padCombo && !g_editor.prevPadToggle)) {
         g_editor.open = !g_editor.open;
         g_editor.usingPad = padCombo && !ctrlF7;
         g_editor.tabFocused = false;
+        g_editor.blockLinger = true;
         if (!g_editor.open) {
-            g_editor.blockLinger = true;
             if (g_editor.dirtySave) {
                 g_editor.dirtySave = false;
                 saveStandaloneConfig();
@@ -2335,7 +2388,7 @@ void standaloneEditorTick() {
             keyDown(VK_NUMPAD8) || keyDown(VK_NUMPAD2) || keyDown(VK_NUMPAD4) || keyDown(VK_NUMPAD6) ||
             keyDown(VK_NUMPAD5) || keyDown(VK_NUMPAD0) || keyDown('Q') || keyDown('E') || keyDown(VK_TAB))
             return true;
-        if (hasPad && (pad.buttons & (kUp | kDown | kLeft | kRight | kA | kB | kLB | kRB | kView)))
+        if (hasPad && (pad.buttons & (kUp | kDown | kLeft | kRight | kA | kB | kRB)))
             return true;
         return false;
     };
@@ -2370,29 +2423,27 @@ void standaloneEditorTick() {
     }
     g_editor.prevClose = closeNow;
 
-    // Tab switching: Q / E / Tab (keyboard) or LB / RB (controller, ignored while holding toggle combo)
-    const bool tabLKey = keyDown('Q');
-    const bool tabRKey = keyDown('E') || keyDown(VK_TAB);
-    const bool tabLPad = hasPad && (pad.buttons & kLB) && !(pad.buttons & (kView | kRight));
-    const bool tabRPad = hasPad && (pad.buttons & kRB);
-    const bool tabL = tabLKey || tabLPad;
-    const bool tabR = tabRKey || tabRPad;
+    // Tab switching: Q / E / Tab on keyboard (controller uses D-Pad Up onto Tab Bar + D-Pad L/R,
+    // which are 100% blocked from the game by VH_BLOCK_PAD_NAV so LB/RB never trigger weapon wheel/handbrake)
+    const bool tabL = keyDown('Q');
+    const bool tabR = keyDown('E') || keyDown(VK_TAB);
     if (tabL && !g_editor.prevTabL) {
         g_editor.tab = (g_editor.tab + 3) % 4;
-        g_editor.usingPad = tabLPad && !tabLKey;
+        g_editor.usingPad = false;
         if (g_editor.tab == 1) preview();
     } else if (tabR && !g_editor.prevTabR) {
         g_editor.tab = (g_editor.tab + 1) % 4;
-        g_editor.usingPad = tabRPad && !tabRKey;
+        g_editor.usingPad = false;
         if (g_editor.tab == 1) preview();
     }
     g_editor.prevTabL = tabL;
     g_editor.prevTabR = tabR;
 
-    // Up / Down navigation (D-Pad, Arrows, Numpad 8/2); Up from Row 0 focuses Tab Bar for pure D-Pad tab switching!
+    // Up / Down navigation (D-Pad, Arrows, Numpad 8/2); ignored while RB is held for toggle combo
     const bool upK = keyDown(VK_UP) || keyDown(VK_NUMPAD8);
     const bool dnK = keyDown(VK_DOWN) || keyDown(VK_NUMPAD2);
-    const bool upP = hasPad && (pad.buttons & kUp), dnP = hasPad && (pad.buttons & kDown);
+    const bool upP = hasPad && (pad.buttons & kUp) && !(pad.buttons & kRB);
+    const bool dnP = hasPad && (pad.buttons & kDown) && !(pad.buttons & kRB);
     const int ud = (upK || upP) ? -1 : (dnK || dnP) ? 1 : 0;
     auto stepVertical = [&](int dir) {
         const int n = editorTabCount(g_editor.tab);
@@ -2424,8 +2475,8 @@ void standaloneEditorTick() {
     // Left / Right adjust (D-Pad, Arrows, Numpad 4/6) — switches tabs when Tab Bar is focused, else adjusts row
     const bool ltK = keyDown(VK_LEFT) || keyDown(VK_NUMPAD4);
     const bool rtK = keyDown(VK_RIGHT) || keyDown(VK_NUMPAD6);
-    const bool ltP = hasPad && (pad.buttons & kLeft);
-    const bool rtP = hasPad && (pad.buttons & kRight) && !(pad.buttons & kLB);
+    const bool ltP = hasPad && (pad.buttons & kLeft) && !(pad.buttons & kRB);
+    const bool rtP = hasPad && (pad.buttons & kRight) && !(pad.buttons & kRB);
     const int lr = (ltK || ltP) ? -1 : (rtK || rtP) ? 1 : 0;
     if (lr != 0) {
         g_editor.usingPad = (ltP || rtP) && !(ltK || rtK);
@@ -2486,7 +2537,7 @@ vicefx::EditorState standaloneEditorState() {
     s.tabs = {L"Player", L"Card", L"Lyrics", L"Library"};
     s.subtitle = g_clock < g_editor.savedUntil ? L"Saved" : L"Live Editor";
     s.hint = g_editor.usingPad
-        ? L"D-Pad Navigate  \u00b7  A Toggle  \u00b7  B Close"
+        ? L"D-Pad Nav  \u00b7  Up=Tabs  \u00b7  A Toggle  \u00b7  B Close"
         : L"Ctrl+F7 Close  \u00b7  Q/E Tab  \u00b7  Arrows Adjust";
 
     auto addToggle = [&](const wchar_t* label, bool on) {
@@ -2537,10 +2588,9 @@ vicefx::EditorState standaloneEditorState() {
     if (s.tab == 0) {
         addToggle(L"Enabled", g_enabled);
         addChoice(L"Play On", kPlayOnW[std::clamp(g_mode, 0, 4)]);
-        addChoice(L"Source", kSourceW[std::clamp(g_source, 0, 4)]);
+        addChoice(L"Audio Source", unifiedSourceLabelW());
         addToggle(L"Game Mixer", g_nativeAudio);
         addToggle(L"Auto-Route", g_autoRoute);
-        addChoice(L"Route App", routeAppLabelW(g_routeApp));
         addChoice(L"Radio Volume", kRadioLvlW[std::clamp(g_level, 0, 2)]);
         addToggle(L"Pause On Exit", g_pauseExit);
     } else if (s.tab == 1) {
@@ -2619,8 +2669,8 @@ void standaloneMain() {
     media::start();
     spatial::start();
     loadStandaloneConfig(true);
-    logInfo("vicewave: standalone 1.7.0 ready (Ctrl+F7 or LB+Right live editor)");
-    toast("ViceWave Standalone ready (Ctrl+F7 / LB+Right)");
+    logInfo("vicewave: standalone 1.7.0 ready (Ctrl+F7 or RB+Down live editor)");
+    toast("ViceWave Standalone ready (Ctrl+F7 / RB+Down)");
 
     LARGE_INTEGER freq{}, last{};
     QueryPerformanceFrequency(&freq);
