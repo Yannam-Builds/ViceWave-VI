@@ -20,7 +20,7 @@ namespace ViceWaveStudio.Core
             ["EdKeroTitle"] = ("Kerosene edition", "Edición Kerosene"),
             ["EdKeroDesc"] = ("Live 9-page in-game menu inside Kerosene. Installs SpotifyRadio.asi.", "Menú en vivo de 9 páginas dentro de Kerosene. Instala SpotifyRadio.asi."),
             ["EdStandTitle"] = ("Standalone (no Kerosene)", "Independiente (sin Kerosene)"),
-            ["EdStandDesc"] = ("Runs directly on ViceHook or VISE with live-reloading ViceWave.ini.", "Funciona directo en ViceHook o VISE con recarga en vivo de ViceWave.ini."),
+            ["EdStandDesc"] = ("No Kerosene needed. Built-in animated live editor (Ctrl+F7 / RB+Down) + ViceWave.ini.", "Sin Kerosene. Editor en vivo animado (Ctrl+F7 / RB+Abajo) y ViceWave.ini."),
 
             ["LabelGameFolder"] = ("Game folder", "Carpeta del juego"),
             ["LabelBuildFolder"] = ("Build folder", "Carpeta del emulador"),

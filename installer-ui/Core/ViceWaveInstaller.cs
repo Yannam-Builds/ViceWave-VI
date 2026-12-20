@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -26,27 +27,36 @@ namespace ViceWaveStudio.Core
         public bool PauseOnExit { get; set; } = true;
         public bool GameMixer { get; set; } = true;
         public bool AutoRoute { get; set; } = true;
+        public string RouteApp { get; set; } = "";
         public int RadioVolume { get; set; } = 0;
 
         public int ShowCard { get; set; } = 3;
         public int CardStyle { get; set; } = 1;
         public bool AlbumArtAccent { get; set; } = true;
         public int PillPosition { get; set; } = 7;
-        public int CardX { get; set; } = 100;
-        public int CardY { get; set; } = 0;
-        public int CardSize { get; set; } = 100;
+        public double CardX { get; set; } = 100.0;
+        public double CardY { get; set; } = 0.0;
+        public double CardSize { get; set; } = 100.0;
         public bool Visualizer { get; set; } = false;
 
         public bool SyncedLyrics { get; set; } = false;
         public bool FindLyricsOnline { get; set; } = false;
+        public int LyricsLanguage { get; set; } = 0;
+        public double LyricsX { get; set; } = 50.0;
+        public double LyricsY { get; set; } = 82.0;
+        public int LyricsSize { get; set; } = 21;
 
+        public int WheelControls { get; set; } = 0;
         public bool ControlsPanel { get; set; } = false;
         public bool TrackAndArtist { get; set; } = true;
         public bool SeekStrip { get; set; } = true;
+        public double SeekStripY { get; set; } = 34.0;
         public bool TriggerSeeking { get; set; } = true;
+        public int SeekStep { get; set; } = 10;
 
         public bool StickShortcuts { get; set; } = true;
         public bool KeyboardShortcuts { get; set; } = true;
+        public int VolumeStep { get; set; } = 5;
         public bool PauseWhenUnfocused { get; set; } = false;
 
         public string MusicFolder { get; set; } = "";
@@ -56,6 +66,9 @@ namespace ViceWaveStudio.Core
         public bool RememberPosition { get; set; } = false;
         public bool RadioClock { get; set; } = true;
         public bool LevelTracks { get; set; } = true;
+        public int LoudnessTarget { get; set; } = -14;
+        public int RepeatCount { get; set; } = 1;
+        public int RadioPropRange { get; set; } = 35;
     }
 
     public static class ViceWaveInstaller
@@ -350,7 +363,9 @@ namespace ViceWaveStudio.Core
                 string key = line.Substring(0, eq).Trim();
                 string val = line.Substring(eq + 1).Trim();
                 int iv;
-                bool hasInt = int.TryParse(val, out iv);
+                double dv;
+                bool hasInt = int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iv);
+                bool hasDbl = double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out dv);
 
                 switch (section + "/" + key)
                 {
@@ -360,27 +375,36 @@ namespace ViceWaveStudio.Core
                     case "ViceWave/PauseOnExit": if (hasInt) s.PauseOnExit = iv != 0; break;
                     case "ViceWave/GameMixer": if (hasInt) s.GameMixer = iv != 0; break;
                     case "ViceWave/AutoRoute": if (hasInt) s.AutoRoute = iv != 0; break;
+                    case "ViceWave/RouteApp": s.RouteApp = val; break;
                     case "ViceWave/RadioVolume": if (hasInt) s.RadioVolume = iv; break;
 
                     case "PlayerCard/ShowCard": if (hasInt) s.ShowCard = iv; break;
                     case "PlayerCard/CardStyle": if (hasInt) s.CardStyle = iv; break;
                     case "PlayerCard/AlbumArtAccent": if (hasInt) s.AlbumArtAccent = iv != 0; break;
                     case "PlayerCard/PillPosition": if (hasInt) s.PillPosition = iv; break;
-                    case "PlayerCard/CardX": if (hasInt) s.CardX = iv; break;
-                    case "PlayerCard/CardY": if (hasInt) s.CardY = iv; break;
-                    case "PlayerCard/CardSize": if (hasInt) s.CardSize = iv; break;
+                    case "PlayerCard/CardX": if (hasDbl) s.CardX = dv; break;
+                    case "PlayerCard/CardY": if (hasDbl) s.CardY = dv; break;
+                    case "PlayerCard/CardSize": if (hasDbl) s.CardSize = dv; break;
                     case "PlayerCard/Visualizer": if (hasInt) s.Visualizer = iv != 0; break;
 
                     case "Lyrics/SyncedLyrics": if (hasInt) s.SyncedLyrics = iv != 0; break;
                     case "Lyrics/FindLyricsOnline": if (hasInt) s.FindLyricsOnline = iv != 0; break;
+                    case "Lyrics/LyricsLanguage": if (hasInt) s.LyricsLanguage = iv; break;
+                    case "Lyrics/LyricsX": if (hasDbl) s.LyricsX = dv; break;
+                    case "Lyrics/LyricsY": if (hasDbl) s.LyricsY = dv; break;
+                    case "Lyrics/LyricsSize": if (hasInt) s.LyricsSize = iv; break;
 
+                    case "RadioWheel/WheelControls": if (hasInt) s.WheelControls = iv; break;
                     case "RadioWheel/ControlsPanel": if (hasInt) s.ControlsPanel = iv != 0; break;
                     case "RadioWheel/TrackAndArtist": if (hasInt) s.TrackAndArtist = iv != 0; break;
                     case "RadioWheel/SeekStrip": if (hasInt) s.SeekStrip = iv != 0; break;
+                    case "RadioWheel/SeekStripY": if (hasDbl) s.SeekStripY = dv; break;
                     case "RadioWheel/TriggerSeeking": if (hasInt) s.TriggerSeeking = iv != 0; break;
+                    case "RadioWheel/SeekStep": if (hasInt) s.SeekStep = iv; break;
 
                     case "Shortcuts/StickShortcuts": if (hasInt) s.StickShortcuts = iv != 0; break;
                     case "Shortcuts/KeyboardShortcuts": if (hasInt) s.KeyboardShortcuts = iv != 0; break;
+                    case "Shortcuts/VolumeStep": if (hasInt) s.VolumeStep = iv; break;
                     case "Shortcuts/PauseWhenUnfocused": if (hasInt) s.PauseWhenUnfocused = iv != 0; break;
 
                     case "MusicLibrary/MusicFolder": s.MusicFolder = val; break;
@@ -390,6 +414,10 @@ namespace ViceWaveStudio.Core
                     case "MusicLibrary/RememberPosition": if (hasInt) s.RememberPosition = iv != 0; break;
                     case "MusicLibrary/RadioClock": if (hasInt) s.RadioClock = iv != 0; break;
                     case "MusicLibrary/LevelTracks": if (hasInt) s.LevelTracks = iv != 0; break;
+                    case "MusicLibrary/LoudnessTarget": if (hasInt) s.LoudnessTarget = iv; break;
+                    case "MusicLibrary/RepeatCount": if (hasInt) s.RepeatCount = iv; break;
+
+                    case "OnFoot/RadioPropRange": if (hasInt) s.RadioPropRange = iv; break;
                 }
             }
             return s;
@@ -400,9 +428,10 @@ namespace ViceWaveStudio.Core
             Directory.CreateDirectory(targetDir);
             string ini = Path.Combine(targetDir, "ViceWave.ini");
             int B(bool v) => v ? 1 : 0;
+            string F(double v) => v.ToString("0.0", CultureInfo.InvariantCulture);
             var sb = new StringBuilder();
             sb.AppendLine("; ViceWave Standalone (No Kerosene required)");
-            sb.AppendLine("; Saved by ViceWave Setup. Changes reload live in-game within 2 seconds.");
+            sb.AppendLine("; Press Ctrl+F7 or RB+D-Pad Down in-game for the live editor. Changes reload within 2s.");
             sb.AppendLine();
             sb.AppendLine("[ViceWave]");
             sb.AppendLine($"Enabled={B(s.Enabled)}");
@@ -411,6 +440,7 @@ namespace ViceWaveStudio.Core
             sb.AppendLine($"PauseOnExit={B(s.PauseOnExit)}");
             sb.AppendLine($"GameMixer={B(s.GameMixer)}");
             sb.AppendLine($"AutoRoute={B(s.AutoRoute)}");
+            sb.AppendLine($"RouteApp={s.RouteApp ?? ""}");
             sb.AppendLine($"RadioVolume={s.RadioVolume}");
             sb.AppendLine();
             sb.AppendLine("[PlayerCard]");
@@ -418,31 +448,32 @@ namespace ViceWaveStudio.Core
             sb.AppendLine($"CardStyle={s.CardStyle}");
             sb.AppendLine($"AlbumArtAccent={B(s.AlbumArtAccent)}");
             sb.AppendLine($"PillPosition={s.PillPosition}");
-            sb.AppendLine($"CardX={s.CardX}");
-            sb.AppendLine($"CardY={s.CardY}");
-            sb.AppendLine($"CardSize={s.CardSize}");
+            sb.AppendLine($"CardX={F(s.CardX)}");
+            sb.AppendLine($"CardY={F(s.CardY)}");
+            sb.AppendLine($"CardSize={F(s.CardSize)}");
             sb.AppendLine($"Visualizer={B(s.Visualizer)}");
             sb.AppendLine();
             sb.AppendLine("[Lyrics]");
             sb.AppendLine($"SyncedLyrics={B(s.SyncedLyrics)}");
             sb.AppendLine($"FindLyricsOnline={B(s.FindLyricsOnline)}");
-            sb.AppendLine("LyricsX=50");
-            sb.AppendLine("LyricsY=82");
-            sb.AppendLine("LyricsSize=21");
+            sb.AppendLine($"LyricsLanguage={s.LyricsLanguage}");
+            sb.AppendLine($"LyricsX={F(s.LyricsX)}");
+            sb.AppendLine($"LyricsY={F(s.LyricsY)}");
+            sb.AppendLine($"LyricsSize={s.LyricsSize}");
             sb.AppendLine();
             sb.AppendLine("[RadioWheel]");
-            sb.AppendLine("WheelControls=0");
+            sb.AppendLine($"WheelControls={s.WheelControls}");
             sb.AppendLine($"ControlsPanel={B(s.ControlsPanel)}");
             sb.AppendLine($"TrackAndArtist={B(s.TrackAndArtist)}");
             sb.AppendLine($"SeekStrip={B(s.SeekStrip)}");
-            sb.AppendLine("SeekStripY=34");
+            sb.AppendLine($"SeekStripY={F(s.SeekStripY)}");
             sb.AppendLine($"TriggerSeeking={B(s.TriggerSeeking)}");
-            sb.AppendLine("SeekStep=10");
+            sb.AppendLine($"SeekStep={s.SeekStep}");
             sb.AppendLine();
             sb.AppendLine("[Shortcuts]");
             sb.AppendLine($"StickShortcuts={B(s.StickShortcuts)}");
             sb.AppendLine($"KeyboardShortcuts={B(s.KeyboardShortcuts)}");
-            sb.AppendLine("VolumeStep=5");
+            sb.AppendLine($"VolumeStep={s.VolumeStep}");
             sb.AppendLine($"PauseWhenUnfocused={B(s.PauseWhenUnfocused)}");
             sb.AppendLine();
             sb.AppendLine("[MusicLibrary]");
@@ -453,11 +484,11 @@ namespace ViceWaveStudio.Core
             sb.AppendLine($"RememberPosition={B(s.RememberPosition)}");
             sb.AppendLine($"RadioClock={B(s.RadioClock)}");
             sb.AppendLine($"LevelTracks={B(s.LevelTracks)}");
-            sb.AppendLine("LoudnessTarget=-14");
-            sb.AppendLine("RepeatCount=1");
+            sb.AppendLine($"LoudnessTarget={s.LoudnessTarget}");
+            sb.AppendLine($"RepeatCount={s.RepeatCount}");
             sb.AppendLine();
             sb.AppendLine("[OnFoot]");
-            sb.AppendLine("RadioPropRange=35");
+            sb.AppendLine($"RadioPropRange={s.RadioPropRange}");
             File.WriteAllText(ini, sb.ToString(), new UTF8Encoding(false));
         }
 
