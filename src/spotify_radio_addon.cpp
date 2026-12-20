@@ -64,6 +64,7 @@ wktt::Station g_station;
 bool g_stationReady = false, g_stationReported = false;
 bool g_nativeAudio = true, g_carrierReported = false, g_gameRouteLogged = false, g_debugLog = false;
 bool g_dynamicTheme = true, g_autoRoute = true;
+std::wstring g_routeApp;  // empty = Auto (follows Source / active audio app); else specific exe e.g. L"chrome.exe"
 int  g_source    = 0;
 player::Settings g_librarySettings;
 std::wstring g_libraryFolder, g_libraryData;
@@ -1327,12 +1328,14 @@ void rules() {
         g_resumeFocus = false;
         if (want && st.status == media::PAUSED) playSource();
     }
-    // Spotify and Spotifast are captured by name; any other player (a browser, VLC...) is found as
-    // whatever app plays on an output other than the default one.
-    const wchar_t* target = strcmp(st.app, "Spotifast") == 0 ? L"spotifast.exe" :
+    // Specific user-chosen audio app takes priority; otherwise Spotify / Spotifast / TIDAL by name,
+    // or any app playing on an output other than the default one.
+    const wchar_t* target = !g_routeApp.empty() ? g_routeApp.c_str() :
+                            strcmp(st.app, "Spotifast") == 0 ? L"spotifast.exe" :
                             strcmp(st.app, "Spotify") == 0 ? L"spotify.exe" :
                             strcmp(st.app, "TIDAL") == 0 ? L"tidal.exe" : L"";
-    const bool capture = want && (localSource() ? st.status == media::PLAYING : st.status != media::NOT_RUNNING);
+    const bool capture = want && (localSource() ? st.status == media::PLAYING :
+        (!g_routeApp.empty() || st.status != media::NOT_RUNNING));
     spatial::Mix mix{};
     if (capture && g_listening == listening::Source::Speaker) {
         const auto cam = CAM::GET_GAMEPLAY_CAM_ROT(2);
@@ -1647,6 +1650,75 @@ void KEROSENE_CALL onConfirmRemove(void*) {
 }
 void KEROSENE_CALL onNativeAudio(void*, int32_t enabled) { g_nativeAudio = enabled != 0; }
 void KEROSENE_CALL onAutoRoute(void*, int32_t enabled) { g_autoRoute = enabled != 0; spatial::setAutoRoute(g_autoRoute); }
+
+std::wstring routeAppLabelW(const std::wstring& exe) {
+    if (exe.empty()) return L"Auto";
+    for (const auto& a : spatial::runningApps()) {
+        if (_wcsicmp(a.exe.c_str(), exe.c_str()) == 0)
+            return a.active ? (a.label + L" \u25cf") : a.label;
+    }
+    std::wstring label = exe;
+    if (label.size() > 4 && _wcsicmp(label.c_str() + label.size() - 4, L".exe") == 0)
+        label.resize(label.size() - 4);
+    if (!label.empty()) label[0] = static_cast<wchar_t>(towupper(label[0]));
+    return label;
+}
+
+void cycleRouteApp(int dir) {
+    const auto apps = spatial::runningApps();
+    std::vector<std::wstring> choices;
+    choices.emplace_back();  // "" = Auto
+    int currentIdx = 0;
+    for (const auto& a : apps) {
+        if (!g_routeApp.empty() && _wcsicmp(a.exe.c_str(), g_routeApp.c_str()) == 0)
+            currentIdx = static_cast<int>(choices.size());
+        choices.push_back(a.exe);
+    }
+    if (!g_routeApp.empty() && currentIdx == 0) {
+        currentIdx = static_cast<int>(choices.size());
+        choices.push_back(g_routeApp);
+    }
+    const int n = static_cast<int>(choices.size());
+    if (n <= 1) {
+        g_routeApp.clear();
+        return;
+    }
+    const int next = (currentIdx + dir + n) % n;
+    g_routeApp = choices[static_cast<size_t>(next)];
+    spatial::restoreAutoRoute();
+}
+
+void KEROSENE_CALL txtRouteApp(void*, char* out, uint32_t cap) {
+    if (g_routeApp.empty()) {
+        const auto apps = spatial::runningApps();
+        snprintf(out, cap, "Auto (%zu open)", apps.size());
+        return;
+    }
+    char exeUtf8[128]{};
+    WideCharToMultiByte(CP_UTF8, 0, g_routeApp.c_str(), -1, exeUtf8, static_cast<int>(sizeof exeUtf8), nullptr, nullptr);
+    const auto lbl = routeAppLabelW(g_routeApp);
+    char lblUtf8[128]{};
+    WideCharToMultiByte(CP_UTF8, 0, lbl.c_str(), -1, lblUtf8, static_cast<int>(sizeof lblUtf8), nullptr, nullptr);
+    snprintf(out, cap, "%s (%s)", lblUtf8, exeUtf8);
+}
+
+void KEROSENE_CALL onCycleRouteApp(void*) {
+    cycleRouteApp(1);
+    char msg[160]{};
+    if (g_routeApp.empty()) snprintf(msg, sizeof msg, "ViceWave: Route App -> Auto");
+    else {
+        char exeUtf8[128]{};
+        WideCharToMultiByte(CP_UTF8, 0, g_routeApp.c_str(), -1, exeUtf8, static_cast<int>(sizeof exeUtf8), nullptr, nullptr);
+        snprintf(msg, sizeof msg, "ViceWave: Route App -> %s", exeUtf8);
+    }
+    toast(msg);
+}
+
+void KEROSENE_CALL onResetRouteApp(void*) {
+    g_routeApp.clear();
+    spatial::restoreAutoRoute();
+    toast("ViceWave: Route App -> Auto");
+}
 void KEROSENE_CALL onDynamicTheme(void*, int32_t enabled) { g_dynamicTheme = enabled != 0; preview(); }
 void KEROSENE_CALL onCrossfade(void*, int32_t seconds) { g_librarySettings.crossfade = std::clamp(seconds, 0, 8); player::configure(g_librarySettings); }
 void KEROSENE_CALL onDynamicMood(void*, int32_t enabled) { g_librarySettings.dynamicMood = enabled != 0; player::configure(g_librarySettings); }
@@ -1873,6 +1945,8 @@ void writeDefaultStandaloneIni(const std::wstring& path) {
         "PauseOnExit=1\r\n"
         "GameMixer=1\r\n"
         "AutoRoute=1\r\n"
+        "; RouteApp: empty=Auto, or a specific process name like chrome.exe / Spotify.exe / vlc.exe\r\n"
+        "RouteApp=\r\n"
         "; RadioVolume: 0=High, 1=Medium, 2=Low\r\n"
         "RadioVolume=0\r\n"
         "\r\n"
@@ -1956,6 +2030,9 @@ void loadStandaloneConfig(bool initial) {
     onPauseExit(nullptr, gi(L"ViceWave", L"PauseOnExit", 1));
     onNativeAudio(nullptr, gi(L"ViceWave", L"GameMixer", 1));
     onAutoRoute(nullptr, gi(L"ViceWave", L"AutoRoute", 1));
+    wchar_t routeAppBuf[128]{};
+    GetPrivateProfileStringW(L"ViceWave", L"RouteApp", L"", routeAppBuf, static_cast<DWORD>(std::size(routeAppBuf)), g_iniPath.c_str());
+    g_routeApp = routeAppBuf;
     onRadioLevel(nullptr, gi(L"ViceWave", L"RadioVolume", 0));
 
     onCard(nullptr, gi(L"PlayerCard", L"ShowCard", 3));
@@ -2012,6 +2089,7 @@ void saveStandaloneConfig() {
     FILE* f = nullptr;
     if (_wfopen_s(&f, g_iniPath.c_str(), L"wb") != 0 || !f) return;
     const std::string musicUtf8 = utf8Of(g_libraryFolder);
+    const std::string routeAppUtf8 = utf8Of(g_routeApp);
     fprintf(f,
         "; ViceWave Standalone (No Kerosene required)\r\n"
         "; Press Ctrl+F7 in-game for the live editor, or edit here (reloads within 2s).\r\n"
@@ -2025,6 +2103,8 @@ void saveStandaloneConfig() {
         "PauseOnExit=%d\r\n"
         "GameMixer=%d\r\n"
         "AutoRoute=%d\r\n"
+        "; RouteApp: empty=Auto, or a specific process name like chrome.exe / Spotify.exe / vlc.exe\r\n"
+        "RouteApp=%s\r\n"
         "; RadioVolume: 0=High, 1=Medium, 2=Low\r\n"
         "RadioVolume=%d\r\n"
         "\r\n"
@@ -2076,7 +2156,7 @@ void saveStandaloneConfig() {
         "[OnFoot]\r\n"
         "RadioPropRange=%d\r\n",
         g_enabled ? 1 : 0, g_mode, g_source, g_pauseExit ? 1 : 0,
-        g_nativeAudio ? 1 : 0, g_autoRoute ? 1 : 0, g_level,
+        g_nativeAudio ? 1 : 0, g_autoRoute ? 1 : 0, routeAppUtf8.c_str(), g_level,
         g_card, g_style, g_dynamicTheme ? 1 : 0, g_shrink, g_cardX, g_cardY, g_size, g_viz ? 1 : 0,
         g_showLyrics ? 1 : 0, g_onlineLyrics ? 1 : 0, g_lyricsX, g_lyricsY, g_lyricsSize,
         g_controlPreset, g_wheelPanel ? 1 : 0, native_listening::showTrack.load() ? 1 : 0,
@@ -2125,7 +2205,7 @@ bool standaloneEditorSeekPreview() { return g_editor.open && g_editor.tab == 2 &
 
 int editorTabCount(int tab) {
     switch (tab) {
-        case 0: return 7;
+        case 0: return 8;
         case 1: return 8;
         case 2: return 8;
         case 3: return 8;
@@ -2165,8 +2245,9 @@ void editorAdjust(int dir, bool fast) {
             case 2: onSource(nullptr, wrap(g_source, dir, kSourceCount)); break;
             case 3: onNativeAudio(nullptr, g_nativeAudio ? 0 : 1); break;
             case 4: onAutoRoute(nullptr, g_autoRoute ? 0 : 1); break;
-            case 5: onRadioLevel(nullptr, wrap(g_level, dir, 3)); break;
-            case 6: onPauseExit(nullptr, g_pauseExit ? 0 : 1); break;
+            case 5: cycleRouteApp(dir); break;
+            case 6: onRadioLevel(nullptr, wrap(g_level, dir, 3)); break;
+            case 7: onPauseExit(nullptr, g_pauseExit ? 0 : 1); break;
         }
     } else if (tab == 1) {
         switch (row) {
@@ -2459,6 +2540,7 @@ vicefx::EditorState standaloneEditorState() {
         addChoice(L"Source", kSourceW[std::clamp(g_source, 0, 4)]);
         addToggle(L"Game Mixer", g_nativeAudio);
         addToggle(L"Auto-Route", g_autoRoute);
+        addChoice(L"Route App", routeAppLabelW(g_routeApp));
         addChoice(L"Radio Volume", kRadioLvlW[std::clamp(g_level, 0, 2)]);
         addToggle(L"Pause On Exit", g_pauseExit);
     } else if (s.tab == 1) {
@@ -2563,14 +2645,23 @@ void standaloneMain() {
 #endif
 
 #ifdef VICEWAVE_STANDALONE
-BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID) {
+BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(mod);
         g_standaloneModule = mod;
         scriptRegister(mod, standaloneMain);
     } else if (reason == DLL_PROCESS_DETACH) {
-        standaloneShutdown();
-        scriptUnregister(mod);
+        if (reserved != nullptr) {
+            // Process terminating: worker threads are already killed; do not join them under loader lock.
+            if (g_editor.dirtySave) {
+                g_editor.dirtySave = false;
+                saveStandaloneConfig();
+            }
+            spatial::restoreAutoRouteImmediate();
+        } else {
+            standaloneShutdown();
+            scriptUnregister(mod);
+        }
     }
     return TRUE;
 }
@@ -2646,6 +2737,9 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     carryOver(mixerItem, "ViceWave", "Game Mixer", onNativeAudio, kToggle, "Game Mixer", "Experimental");
     carryOver(mixerItem, "ViceWave", "Game Mixer", onNativeAudio, kToggle, "Game Mixer (Experimental)", "ViceWave");
     keep(api->add_toggle(c, page, "Auto-Route App Audio", "Automatically moves your desktop music app onto an idle output while ViceWave plays, and restores it on exit. No manual Windows Volume Mixer setup needed.", 1, onAutoRoute, nullptr));
+    api->add_info(c, page, "Route App", "Currently targeted Windows audio program (Auto follows Player above, or pick a specific open app below).", txtRouteApp, nullptr);
+    api->add_action(c, page, "Choose Open Audio App", "Cycle through every currently open Windows audio program (Chrome, Spotify, VLC, Discord, etc.) to route specifically through the car radio.", onCycleRouteApp, nullptr);
+    api->add_action(c, page, "Reset Route App (Auto)", "Return to automatic audio app detection.", onResetRouteApp, nullptr);
     g_levelItem = keep(api->add_list(c, page, "Radio Volume", "How loud ViceWave plays from the car radio, Clef headphones or a car left running. Y (Triangle) in the radio wheel steps through the same three.", kRadioLevels, 3, 0, onRadioLevel, nullptr));
     g_volItem = api->add_int(c, page, "Volume", "The music app's own volume (or Local Files'), separate from Radio Volume.", 100, 0, 100, 5, "%d%%", onVolume, nullptr);
 

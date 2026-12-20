@@ -1,8 +1,15 @@
 #pragma once
 #include <cstddef>
 #include <string>
+#include <vector>
 
 namespace spatial {
+
+struct AudioApp {
+    std::wstring exe;
+    std::wstring label;
+    bool active = false;
+};
 
 enum class Mode { Silent, Cabin, Headphones, Emitter };
 enum class Status { Idle, NeedsRoute, WaitingForAudio, Playing, Unavailable };
@@ -31,6 +38,8 @@ float gameDepth();                                      // seconds of audio wait
 float gameRate();                                       // current drift-compensation playback rate (~1.0)
 void setAutoRoute(bool enabled);                        // automatically move desktop music apps off default speakers
 void restoreAutoRoute();                                // restore any auto-routed app immediately (e.g. when disabled)
+void restoreAutoRouteImmediate();                       // synchronous emergency restore (safe on WM_CLOSE / process exit)
 std::string autoRouteInfo();                            // last auto-route status message for the log/menu
+std::vector<AudioApp> runningApps();                    // open Windows audio programs detected via WASAPI
 
 }

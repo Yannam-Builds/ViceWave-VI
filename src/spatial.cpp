@@ -12,10 +12,12 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <map>
 #include <mutex>
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "spatial.h"
 #include "audio_route.h"
@@ -50,6 +52,81 @@ std::atomic<bool> autoRouteFlag{true};
 std::atomic<bool> autoRouteRestoreReq{false};
 std::mutex routeInfoLock;
 std::string routeInfoText;
+std::mutex appsLock;
+std::vector<AudioApp> detectedApps;
+
+std::atomic<HWND> g_watchedGameHwnd{nullptr};
+HHOOK g_wndHook = nullptr;
+std::atomic<bool> g_exitHooksInstalled{false};
+
+BOOL WINAPI onConsoleCtrl(DWORD ctrlType) {
+    if (ctrlType == CTRL_CLOSE_EVENT || ctrlType == CTRL_C_EVENT ||
+        ctrlType == CTRL_BREAK_EVENT || ctrlType == CTRL_LOGOFF_EVENT ||
+        ctrlType == CTRL_SHUTDOWN_EVENT) {
+        audio_route::restoreAllGlobal();
+    }
+    return FALSE;  // let the process continue its normal exit
+}
+
+void onAtExitRestore() {
+    audio_route::restoreAllGlobal();
+}
+
+LRESULT CALLBACK onGameWndCall(int code, WPARAM wParam, LPARAM lParam) {
+    if (code >= 0 && lParam) {
+        const auto* cwp = reinterpret_cast<const CWPSTRUCT*>(lParam);
+        const HWND target = g_watchedGameHwnd.load(std::memory_order_relaxed);
+        if (cwp->hwnd == target &&
+            (cwp->message == WM_CLOSE || cwp->message == WM_DESTROY || cwp->message == WM_ENDSESSION)) {
+            audio_route::restoreAllGlobal();
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+HWND findGameMainWindow() {
+    struct Search { DWORD pid; HWND best; long area; bool sga; } s{GetCurrentProcessId(), nullptr, 0, false};
+    EnumWindows([](HWND h, LPARAM l) -> BOOL {
+        auto& s = *reinterpret_cast<Search*>(l);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (pid != s.pid || !IsWindowVisible(h)) return TRUE;
+        wchar_t cls[64]{};
+        GetClassNameW(h, cls, 64);
+        if (!_wcsicmp(cls, L"ViceFXCard") || !_wcsicmp(cls, L"ViceHookOverlay")) return TRUE;
+        RECT r{};
+        if (!GetClientRect(h, &r)) return TRUE;
+        const long area = (r.right - r.left) * (r.bottom - r.top);
+        const bool sga = !_wcsicmp(cls, L"sgaWindowClass");
+        if ((sga && !s.sga) || (sga == s.sga && area > s.area)) { s.best = h; s.area = area; s.sga = sga; }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&s));
+    return s.area > 0 ? s.best : nullptr;
+}
+
+void ensureExitHooks() {
+    if (!g_exitHooksInstalled.exchange(true)) {
+        SetConsoleCtrlHandler(onConsoleCtrl, TRUE);
+        std::atexit(onAtExitRestore);
+    }
+    if (!g_wndHook) {
+        if (HWND gw = findGameMainWindow()) {
+            const DWORD tid = GetWindowThreadProcessId(gw, nullptr);
+            if (tid) {
+                g_watchedGameHwnd.store(gw, std::memory_order_relaxed);
+                g_wndHook = SetWindowsHookExW(WH_CALLWNDPROC, onGameWndCall, nullptr, tid);
+            }
+        }
+    }
+}
+
+void removeWindowHook() {
+    if (g_wndHook) {
+        UnhookWindowsHookEx(g_wndHook);
+        g_wndHook = nullptr;
+    }
+    g_watchedGameHwnd.store(nullptr, std::memory_order_relaxed);
+}
 
 std::string utf8FromWide(const std::wstring& w) {
     if (w.empty()) return {};
@@ -216,13 +293,14 @@ bool findDefaultAppToRoute(IMMDeviceEnumerator& devices, const std::wstring& app
             continue;
         if (pid == self || identity->IsSystemSoundsSession() == S_OK) continue;
         const auto exe = pathForProcess(pid);
-        if (exe.empty() || _wcsicmp(exe.c_str(), L"AppleMusic.exe") == 0) continue;
+        if (exe.empty()) continue;
         if (!any) {
             if (_wcsicmp(exe.c_str(), app.c_str()) != 0) continue;
             outPid = pid;
             outExe = exe;
             return true;
         }
+        if (_wcsicmp(exe.c_str(), L"AppleMusic.exe") == 0) continue;
         const int pri = mediaPlayerPriority(exe);
         if (pri > bestPri) { bestPri = pri; bestPid = pid; bestExe = exe; }
     }
@@ -230,6 +308,81 @@ bool findDefaultAppToRoute(IMMDeviceEnumerator& devices, const std::wstring& app
     outPid = bestPid;
     outExe = bestExe;
     return true;
+}
+
+std::wstring friendlyAppLabel(const std::wstring& exe) {
+    if (_wcsicmp(exe.c_str(), L"chrome.exe") == 0) return L"Chrome";
+    if (_wcsicmp(exe.c_str(), L"msedge.exe") == 0) return L"Edge";
+    if (_wcsicmp(exe.c_str(), L"firefox.exe") == 0) return L"Firefox";
+    if (_wcsicmp(exe.c_str(), L"brave.exe") == 0) return L"Brave";
+    if (_wcsicmp(exe.c_str(), L"opera.exe") == 0) return L"Opera";
+    if (_wcsicmp(exe.c_str(), L"vivaldi.exe") == 0) return L"Vivaldi";
+    if (_wcsicmp(exe.c_str(), L"spotify.exe") == 0) return L"Spotify";
+    if (_wcsicmp(exe.c_str(), L"spotifast.exe") == 0) return L"Spotifast";
+    if (_wcsicmp(exe.c_str(), L"tidal.exe") == 0) return L"TIDAL";
+    if (_wcsicmp(exe.c_str(), L"vlc.exe") == 0) return L"VLC";
+    if (_wcsicmp(exe.c_str(), L"discord.exe") == 0) return L"Discord";
+    if (_wcsicmp(exe.c_str(), L"applemusic.exe") == 0) return L"Apple Music";
+    if (_wcsicmp(exe.c_str(), L"foobar2000.exe") == 0) return L"foobar2000";
+    if (_wcsicmp(exe.c_str(), L"musicbee.exe") == 0) return L"MusicBee";
+    std::wstring label = exe;
+    if (label.size() > 4 && _wcsicmp(label.c_str() + label.size() - 4, L".exe") == 0)
+        label.resize(label.size() - 4);
+    if (!label.empty()) label[0] = static_cast<wchar_t>(towupper(label[0]));
+    return label;
+}
+
+void scanAudioApps(IMMDeviceEnumerator& devices) {
+    ComPtr<IMMDeviceCollection> collection;
+    if (FAILED(devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &collection))) return;
+    UINT epCount = 0;
+    if (FAILED(collection->GetCount(&epCount))) return;
+    const DWORD self = GetCurrentProcessId();
+    std::map<std::wstring, AudioApp> found;
+    for (UINT i = 0; i < epCount; ++i) {
+        ComPtr<IMMDevice> endpoint;
+        ComPtr<IAudioSessionManager2> manager;
+        ComPtr<IAudioSessionEnumerator> sessions;
+        if (FAILED(collection->Item(i, &endpoint)) ||
+            FAILED(endpoint->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr,
+                reinterpret_cast<void**>(manager.GetAddressOf()))) ||
+            FAILED(manager->GetSessionEnumerator(&sessions)))
+            continue;
+        int sc = 0;
+        if (FAILED(sessions->GetCount(&sc))) continue;
+        for (int j = 0; j < sc; ++j) {
+            ComPtr<IAudioSessionControl> control;
+            ComPtr<IAudioSessionControl2> identity;
+            AudioSessionState state{};
+            DWORD pid = 0;
+            if (FAILED(sessions->GetSession(j, &control)) ||
+                FAILED(control->GetState(&state)) || state == AudioSessionStateExpired ||
+                FAILED(control.As(&identity)) || FAILED(identity->GetProcessId(&pid)) || !pid)
+                continue;
+            if (pid == self || identity->IsSystemSoundsSession() == S_OK) continue;
+            const auto exe = pathForProcess(pid);
+            if (exe.empty() || _wcsicmp(exe.c_str(), L"audiodg.exe") == 0 ||
+                _wcsicmp(exe.c_str(), L"svchost.exe") == 0) continue;
+            std::wstring key = exe;
+            for (auto& c : key) c = static_cast<wchar_t>(towlower(c));
+            const bool active = state == AudioSessionStateActive;
+            auto it = found.find(key);
+            if (it == found.end()) {
+                found[key] = AudioApp{exe, friendlyAppLabel(exe), active};
+            } else if (active) {
+                it->second.active = true;
+            }
+        }
+    }
+    std::vector<AudioApp> list;
+    list.reserve(found.size());
+    for (auto& kv : found) list.push_back(std::move(kv.second));
+    std::sort(list.begin(), list.end(), [](const AudioApp& a, const AudioApp& b) {
+        if (a.active != b.active) return a.active > b.active;
+        return _wcsicmp(a.label.c_str(), b.label.c_str()) < 0;
+    });
+    const std::lock_guard<std::mutex> guard(appsLock);
+    detectedApps = std::move(list);
 }
 
 class Activation final : public Microsoft::WRL::RuntimeClass<
@@ -460,8 +613,14 @@ void run() {
             ULONGLONG retryLocal = 0;
             Route route;
             ULONGLONG recheck = 0;
+            ULONGLONG silentSince = 0;
+            ULONGLONG nextAppScan = 0;
             std::wstring previousApp = L"spotify.exe";
             while (!stopping) {
+                if (GetTickCount64() >= nextAppScan) {
+                    scanAudioApps(*devices.Get());
+                    nextAppScan = GetTickCount64() + 1500;
+                }
                 Mix mix;
                 bool useLocal;
                 std::wstring app;
@@ -478,6 +637,7 @@ void run() {
                     }
                 }
                 if (useLocal && mix.mode != Mode::Silent) {
+                    silentSince = 0;
                     if (autoRouter.hasRouted()) {
                         autoRouter.restoreAll();
                         setRouteInfo("restored app to its original Windows output");
@@ -507,7 +667,22 @@ void run() {
                     playback = Status::Idle;
                 }
                 previousApp = app;
-                if (mix.mode == Mode::Silent) { Sleep(25); continue; }
+                if (mix.mode == Mode::Silent) {
+                    if (autoRouter.hasRouted()) {
+                        const ULONGLONG nowMs = GetTickCount64();
+                        if (!silentSince) silentSince = nowMs;
+                        else if (nowMs - silentSince >= 3000) {
+                            autoRouter.restoreAll();
+                            setRouteInfo("restored app to its original Windows output");
+                            silentSince = 0;
+                        }
+                    } else {
+                        silentSince = 0;
+                    }
+                    Sleep(25);
+                    continue;
+                }
+                silentSince = 0;
                 if (GetTickCount64() >= recheck) {
                     const auto found = findRoute(*devices.Get(), app, sink, route);
                     if (!found.valid()) {
@@ -519,6 +694,7 @@ void run() {
                             if (findDefaultAppToRoute(*devices.Get(), app, defId, candPid, candExe) &&
                                 autoRouter.pickIdleSink(*devices.Get(), defId, sink, idleSink) &&
                                 autoRouter.routeProcess(candPid, candExe, idleSink)) {
+                                ensureExitHooks();
                                 autoMoved = true;
                                 setRouteInfo("auto-routed " + utf8FromWide(candExe) + " -> " + utf8FromWide(idleSink.name));
                             }
@@ -567,6 +743,8 @@ void start() {
 void stop() {
     stopping = true;
     if (worker.joinable()) worker.join();
+    removeWindowHook();
+    audio_route::restoreAllGlobal();
     set({}, nullptr);
     playback = Status::Idle;
 }
@@ -716,9 +894,18 @@ void restoreAutoRoute() {
     autoRouteRestoreReq.store(true, std::memory_order_relaxed);
 }
 
+void restoreAutoRouteImmediate() {
+    audio_route::restoreAllGlobal();
+}
+
 std::string autoRouteInfo() {
     const std::lock_guard<std::mutex> guard(routeInfoLock);
     return routeInfoText;
+}
+
+std::vector<AudioApp> runningApps() {
+    const std::lock_guard<std::mutex> guard(appsLock);
+    return detectedApps;
 }
 void setLocal(Mix mix) {
     const std::lock_guard<std::mutex> guard(requestLock);

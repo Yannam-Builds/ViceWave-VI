@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,69 @@ struct SavedApp {
     std::wstring prevMultimedia;
     std::wstring routedName;
 };
+
+namespace detail {
+inline std::mutex& globalLock() {
+    static std::mutex m;
+    return m;
+}
+inline std::map<DWORD, SavedApp>& globalMoved() {
+    static std::map<DWORD, SavedApp> m;
+    return m;
+}
+inline bool writePersistedFresh(DWORD pid, ERole role, const std::wstring& devStr, void* policy,
+                                HRESULT (STDMETHODCALLTYPE* setFn)(void*, DWORD, EDataFlow, ERole, HSTRING)) {
+    if (!policy || !setFn) return false;
+    if (devStr.empty())
+        return SUCCEEDED(setFn(policy, pid, eRender, role, nullptr));
+    HSTRING hs = nullptr;
+    if (FAILED(WindowsCreateString(devStr.c_str(), static_cast<UINT32>(devStr.size()), &hs))) return false;
+    const HRESULT hr = setFn(policy, pid, eRender, role, hs);
+    WindowsDeleteString(hs);
+    return SUCCEEDED(hr);
+}
+}  // namespace detail
+
+// Thread-safe emergency restore callable from WM_CLOSE, SetConsoleCtrlHandler, atexit, or shutdown.
+// Initializes WinRT AudioPolicyConfig on the calling thread and restores every app currently moved by ViceWave.
+inline bool restoreAllGlobal() {
+    std::map<DWORD, SavedApp> snapshot;
+    {
+        std::lock_guard<std::mutex> guard(detail::globalLock());
+        if (detail::globalMoved().empty()) return false;
+        snapshot.swap(detail::globalMoved());
+    }
+    const HRESULT roHr = RoInitialize(RO_INIT_MULTITHREADED);
+    const bool roInit = SUCCEEDED(roHr);
+    static const IID kWin11 = {0xab3d4648, 0xe242, 0x459f, {0xb0, 0x2f, 0x54, 0x1c, 0x70, 0x30, 0x63, 0x24}};
+    static const IID kWin10 = {0x2a59116d, 0x6c4f, 0x45e0, {0xa7, 0x4f, 0x70, 0x7e, 0x3d, 0xef, 0x77, 0x27}};
+    HSTRING cls = nullptr;
+    const wchar_t* name = L"Windows.Media.Internal.AudioPolicyConfig";
+    bool restoredAny = false;
+    if (SUCCEEDED(WindowsCreateString(name, static_cast<UINT32>(wcslen(name)), &cls))) {
+        IInspectable* insp = nullptr;
+        if (SUCCEEDED(RoGetActivationFactory(cls, __uuidof(IInspectable), reinterpret_cast<void**>(&insp))) && insp) {
+            void* raw = nullptr;
+            if (FAILED(insp->QueryInterface(kWin11, &raw)))
+                insp->QueryInterface(kWin10, &raw);
+            if (raw) {
+                void** vt = *reinterpret_cast<void***>(raw);
+                using SetFn = HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, EDataFlow, ERole, HSTRING);
+                auto setFn = reinterpret_cast<SetFn>(vt[25]);
+                for (const auto& kv : snapshot) {
+                    const bool ok0 = detail::writePersistedFresh(kv.first, eConsole, kv.second.prevConsole, raw, setFn);
+                    const bool ok1 = detail::writePersistedFresh(kv.first, eMultimedia, kv.second.prevMultimedia, raw, setFn);
+                    if (ok0 || ok1) restoredAny = true;
+                }
+                static_cast<IUnknown*>(raw)->Release();
+            }
+            insp->Release();
+        }
+        WindowsDeleteString(cls);
+    }
+    if (roInit) RoUninitialize();
+    return restoredAny;
+}
 
 class Router {
     using SetFn = HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, EDataFlow, ERole, HSTRING);
@@ -196,6 +260,10 @@ public:
         const bool ok0 = writePersisted(pid, eConsole, devStr);
         const bool ok1 = writePersisted(pid, eMultimedia, devStr);
         if (!ok0 && !ok1) return false;
+        {
+            std::lock_guard<std::mutex> guard(detail::globalLock());
+            detail::globalMoved()[pid] = saved;
+        }
         moved[pid] = std::move(saved);
         return true;
     }
@@ -208,6 +276,8 @@ public:
             writePersisted(pid, eMultimedia, it->second.prevMultimedia);
         }
         moved.erase(it);
+        std::lock_guard<std::mutex> guard(detail::globalLock());
+        detail::globalMoved().erase(pid);
     }
 
     void restoreAll() {
@@ -218,6 +288,8 @@ public:
             }
         }
         moved.clear();
+        std::lock_guard<std::mutex> guard(detail::globalLock());
+        detail::globalMoved().clear();
     }
 
     std::wstring currentTargetName() const {
