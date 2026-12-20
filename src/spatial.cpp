@@ -180,7 +180,7 @@ void setRouteInfo(const std::string& text) {
 
 int mediaPlayerPriority(const std::wstring& exe) {
     static const wchar_t* const kPreferred[] = {
-        L"spotifast.exe", L"spotify.exe", L"tidal.exe",
+        L"spotifast.exe", L"spotify.exe", L"tidalplayer.exe", L"tidal.exe",
         L"chrome.exe", L"msedge.exe", L"firefox.exe", L"brave.exe", L"opera.exe", L"vivaldi.exe",
         L"vlc.exe", L"foobar2000.exe", L"musicbee.exe", L"mpv.exe", L"aimp.exe", L"winamp.exe"
     };
@@ -246,6 +246,14 @@ std::wstring deviceId(IMMDevice& device) {
 // The app to capture: one named process (Spotify, Spotifast) or, with app empty, any app playing on an
 // output other than the default one. In "any" mode Windows system sounds and the game itself are skipped,
 // and the app already being captured is kept while it still plays there.
+bool appExeMatches(const std::wstring& exe, const std::wstring& target) {
+    if (_wcsicmp(exe.c_str(), target.c_str()) == 0) return true;
+    // TIDAL desktop plays audio from a child process named TIDALPlayer.exe.
+    if (_wcsicmp(target.c_str(), L"tidal.exe") == 0 && _wcsicmp(exe.c_str(), L"tidalplayer.exe") == 0) return true;
+    if (_wcsicmp(target.c_str(), L"tidalplayer.exe") == 0 && _wcsicmp(exe.c_str(), L"tidal.exe") == 0) return true;
+    return false;
+}
+
 Route findRoute(IMMDeviceEnumerator& devices, const std::wstring& app, const std::wstring& sink, const Route& current) {
     ComPtr<IMMDevice> output;
     ComPtr<IMMDeviceCollection> collection;
@@ -289,7 +297,7 @@ Route findRoute(IMMDeviceEnumerator& devices, const std::wstring& app, const std
                 continue;
             }
             const auto exe = pathForProcess(pid);
-            if (_wcsicmp(exe.c_str(), app.c_str()) != 0) continue;
+            if (!appExeMatches(exe, app)) continue;
             if ((!sink.empty() && id != sink) || id == route.output || (route.pid && (route.pid != pid || route.sink != id))) return {};
             route.pid = pid;
             route.sink = id;
@@ -331,7 +339,7 @@ bool findDefaultAppToRoute(IMMDeviceEnumerator& devices, const std::wstring& app
         const auto exe = pathForProcess(pid);
         if (exe.empty()) continue;
         if (!any) {
-            if (_wcsicmp(exe.c_str(), app.c_str()) != 0) continue;
+            if (!appExeMatches(exe, app)) continue;
             outPid = pid;
             outExe = exe;
             return true;
@@ -355,7 +363,7 @@ std::wstring friendlyAppLabel(const std::wstring& exe) {
     if (_wcsicmp(exe.c_str(), L"vivaldi.exe") == 0) return L"Vivaldi";
     if (_wcsicmp(exe.c_str(), L"spotify.exe") == 0) return L"Spotify";
     if (_wcsicmp(exe.c_str(), L"spotifast.exe") == 0) return L"Spotifast";
-    if (_wcsicmp(exe.c_str(), L"tidal.exe") == 0) return L"TIDAL";
+    if (_wcsicmp(exe.c_str(), L"tidal.exe") == 0 || _wcsicmp(exe.c_str(), L"tidalplayer.exe") == 0) return L"TIDAL";
     if (_wcsicmp(exe.c_str(), L"vlc.exe") == 0) return L"VLC";
     if (_wcsicmp(exe.c_str(), L"discord.exe") == 0) return L"Discord";
     if (_wcsicmp(exe.c_str(), L"applemusic.exe") == 0) return L"Apple Music";

@@ -44,8 +44,8 @@ Get **ViceWave v1.7.0** from the [v1.7 Release Page](https://github.com/Yannam-B
 
 | Installer | Direct Download | VirusTotal | Best For |
 |---|---|---|---|
-| **GUI Windows Installer (`.msi`)** *(Recommended)* | [ViceWave-1.7.0-Setup.msi](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.7/ViceWave-1.7.0-Setup.msi) (19.2 MB) | [0 / 62](https://www.virustotal.com/gui/file/dde69a1ec773fd02de886ee77499bb38e2fc657a87e1f4c5581016cf40d8d48d) | Zero Node.js or runtime needed, bilingual **English / Español** GUI (`ViceWaveStudio`), one-click Kerosene or Standalone setup |
-| **Portable `.bat` Installer (`.zip`)** | [ViceWave-1.7.0-win64.zip](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.7/ViceWave-1.7.0-win64.zip) (20.3 MB) | [0 / 67](https://www.virustotal.com/gui/file/ba9cf227d56c709c43750db40316c6b4265def98e91847bcad1450541cf068a5) | Classic `Install ViceWave.bat` or manual drag-and-drop install |
+| **GUI Windows Installer (`.msi`)** *(Recommended)* | [ViceWave-1.7.0-Setup.msi](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.7/ViceWave-1.7.0-Setup.msi) (19.2 MB) | [0 / 38](https://www.virustotal.com/gui/file/b94e4f71e3a671a4aa8a5782184f3a498af4695a3b9ddf9fe1bdf06fdccb04e1) | Zero Node.js or runtime needed, bilingual **English / Español** GUI (`ViceWaveStudio`), one-click Kerosene or Standalone setup |
+| **Portable `.bat` Installer (`.zip`)** | [ViceWave-1.7.0-win64.zip](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.7/ViceWave-1.7.0-win64.zip) (20.3 MB) | [0 / 67](https://www.virustotal.com/gui/file/54ca9f45b05b713c9bc1398609ea08ac7e77daa6a6fef19ebbefce4cf3ca2f68) | Classic `Install ViceWave.bat` or manual drag-and-drop install |
 
 ### Option 1: GUI `.msi` Installer (Recommended)
 
@@ -79,11 +79,11 @@ By hand you don't get the patched radio-wheel icon (setup changes one game UI fi
 
 | File | SHA-256 |
 |---|---|
-| `ViceWave-1.7.0-Setup.msi` | `dde69a1ec773fd02de886ee77499bb38e2fc657a87e1f4c5581016cf40d8d48d` |
-| `ViceWave-1.7.0-win64.zip` | `ba9cf227d56c709c43750db40316c6b4265def98e91847bcad1450541cf068a5` |
-| `SpotifyRadio.asi` (Kerosene Edition) | `20beebecc60c233a008c5320f877d413a17d2901d2778ac7614a32ed40aeec04` |
-| `ViceWaveStandalone.asi` (Standalone Edition) | `c53ab2102e9857ecdc30e7277e83854bce8a43eb10f373d2d4aaee339c216495` |
-| `ViceWaveStudio.exe` | `9e9a0ad1fd8aade8c14d464490651b39508d1cb56ca1d7672b9eabeab16ae533` |
+| `ViceWave-1.7.0-Setup.msi` | `b94e4f71e3a671a4aa8a5782184f3a498af4695a3b9ddf9fe1bdf06fdccb04e1` |
+| `ViceWave-1.7.0-win64.zip` | `54ca9f45b05b713c9bc1398609ea08ac7e77daa6a6fef19ebbefce4cf3ca2f68` |
+| `SpotifyRadio.asi` (Kerosene Edition) | `9f93dd9011c950e779955f95a58df74b00ae7f77a72b148f1868518d2a2dd0fa` |
+| `ViceWaveStandalone.asi` (Standalone Edition) | `dbf9c2694deac31bef2d235182b6110a8e643363f6b2980f3d4f308df19ce5c9` |
+| `ViceWaveStudio.exe` | `2fcb569751c6a20db50e4f1af3c55f23bfc103da8c4de8006cfdb94d3122ac0c` |
 | `custom-index.lsix` (Game Mixer packet index) | `168c7aa6f509d99be57b4357eda9532d20d39670937266fb7b17df131b10963c` |
 
 Verify in PowerShell with `Get-FileHash <file>` and compare against `SHA256SUMS.txt` on the release.
