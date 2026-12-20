@@ -2,6 +2,7 @@
 // Direct2D on a DirectComposition swap chain; it renders only while something moves and sleeps otherwise.
 // The add-on fills a State on its tick and calls update(); a thread of ViceFX's own does the rest.
 #pragma once
+#include <cmath>
 #include <string>
 #include <vector>
 #include "wheel_panel.h"
@@ -9,12 +10,44 @@
 
 namespace vicefx {
 
+enum class EditorKind : int { Toggle = 0, Choice = 1, Slider = 2 };
+
+struct EditorItem {
+    std::wstring label;
+    std::wstring value;
+    EditorKind kind = EditorKind::Toggle;
+    bool on = false;
+    float fraction = 0.f;
+    bool operator==(const EditorItem& o) const {
+        return label == o.label && value == o.value && kind == o.kind && on == o.on &&
+               std::abs(fraction - o.fraction) < 0.0005f;
+    }
+};
+
+struct EditorState {
+    bool open = false;
+    int tab = 0;
+    int selected = 0;
+    int pulseDir = 0;
+    unsigned int pulseSeq = 0;
+    std::vector<std::wstring> tabs;
+    std::vector<EditorItem> items;
+    std::wstring subtitle;
+    std::wstring hint;
+    bool operator==(const EditorState& o) const {
+        return open == o.open && tab == o.tab && selected == o.selected &&
+               pulseDir == o.pulseDir && pulseSeq == o.pulseSeq &&
+               tabs == o.tabs && items == o.items && subtitle == o.subtitle && hint == o.hint;
+    }
+};
+
 struct State {
     bool wheelActive = false, showWheel = false, showSeek = false, seekMetadata = false;
     seek_strip::Prompts seekPrompts = seek_strip::Prompts::None;
     int seekDirection = 0;
     float seekY = 29.f;
     wheel_panel::Panel wheel;
+    EditorState editor;
     bool show = false;       // the card belongs on screen now
     bool expanded = true;    // full card; false rests as the pill
     bool playing = false;

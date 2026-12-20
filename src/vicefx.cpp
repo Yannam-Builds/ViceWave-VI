@@ -42,6 +42,8 @@ namespace vicefx {
 namespace {
 
 constexpr float margin = 24, width = 408, height = 160;  // the window, in card units; the card is 360 x 112 inside it
+constexpr float editorPad = 20, editorPanelW = 376, editorPanelH = 472;
+constexpr float editorWinW = editorPanelW + 2 * editorPad, editorWinH = editorPanelH + 2 * editorPad;
 constexpr float pi = 3.14159265359f;
 constexpr double never = std::numeric_limits<double>::infinity();
 
@@ -154,14 +156,14 @@ HWND findGame(HWND own) {
 }
 
 class Renderer {
-    HWND hwnd = nullptr, game = nullptr, seekWindow = nullptr;
-    ComPtr<IDXGISwapChain1> seekSwap;
-    ComPtr<IDCompositionTarget> seekWindowTarget;
-    ComPtr<IDCompositionVisual> seekVisual;
-    ComPtr<ID2D1Bitmap1> seekBitmap;
-    bool seekShown = false;
-    float seekScale = 1.f;
-    UINT seekWidth = 0, seekHeight = 0;
+    HWND hwnd = nullptr, game = nullptr, seekWindow = nullptr, editorWindow = nullptr;
+    ComPtr<IDXGISwapChain1> seekSwap, editorSwap;
+    ComPtr<IDCompositionTarget> seekWindowTarget, editorWindowTarget;
+    ComPtr<IDCompositionVisual> seekVisual, editorVisual;
+    ComPtr<ID2D1Bitmap1> seekBitmap, editorBitmap;
+    bool seekShown = false, editorShown = false;
+    float seekScale = 1.f, editorScale = 1.f;
+    UINT seekWidth = 0, seekHeight = 0, editorWidth = 0, editorHeight = 0;
     HANDLE timer = nullptr;
     float scale = 1;  // pixels per card unit
     UINT pxW = 0, pxH = 0;
@@ -192,6 +194,8 @@ class Renderer {
     bool hasTrack = false;
     State st;
     Spring morph, entry, trackFx{1, 0, 1}, artPop{1, 0, 1}, buttonPop{1, 0, 1}, pauseFx, viz, volumeFx, volumeFill{1, 0, 1};
+    Spring editorEntry, editorRowY, editorTabX, editorTabW{76, 0, 76}, editorTabSlide, editorPulse;
+    std::array<Spring, 12> editorItemAnim{};
     std::array<Spring, 16> bars{};
     double lastStep = 0, lastFrame = -never, lastProgress = -never, trackTime = 0, start = 0;
 
@@ -270,6 +274,68 @@ class Renderer {
             UINT(current.bottom - current.top) != height)
             SetWindowPos(seekWindow, nullptr, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
         seekVisibility(true);
+    }
+
+    void editorVisibility(bool show) {
+        if (editorShown == show) return;
+        editorShown = show;
+        if (editorWindow) ShowWindow(editorWindow, show ? SW_SHOWNOACTIVATE : SW_HIDE);
+        if (show) dirty = true;
+    }
+
+    bool editorOnScreen() const {
+        return st.editor.open || editorEntry.active() || editorEntry.x > .005f;
+    }
+
+    void placeEditor(bool gameVisible) {
+        if (!editorOnScreen() || !gameVisible) { editorVisibility(false); return; }
+        RECT client{};
+        POINT origin{};
+        if (!GetClientRect(game, &client) || !ClientToScreen(game, &origin)) { editorVisibility(false); return; }
+        if (!editorWindow) editorWindow = makePopup(L"ViceWave live editor");
+        if (reinterpret_cast<HWND>(GetWindowLongPtrW(editorWindow, GWLP_HWNDPARENT)) != game)
+            SetWindowLongPtrW(editorWindow, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(game));
+        const float h = float(client.bottom), w = float(client.right);
+        const float s = std::clamp(std::min({h / 1080.f, (w * .46f) / editorWinW, (h * .88f) / editorWinH}), .55f, 2.5f);
+        const auto bw = UINT(std::ceil(editorWinW * s));
+        const auto bh = UINT(std::ceil(editorWinH * s));
+        if (!editorSwap || editorWidth != bw || editorHeight != bh || std::abs(s - editorScale) > .001f) {
+            editorBitmap.Reset();
+            if (editorSwap) {
+                immediate->ClearState();
+                immediate->Flush();
+                check(editorSwap->ResizeBuffers(0, bw, bh, DXGI_FORMAT_UNKNOWN, 0), "Resize editor swap chain");
+            } else {
+                ComPtr<IDXGIFactory2> dxFactory;
+                check(swap->GetParent(IID_PPV_ARGS(&dxFactory)), "Editor DXGI factory");
+                DXGI_SWAP_CHAIN_DESC1 desc{};
+                check(swap->GetDesc1(&desc), "Editor swap chain settings");
+                desc.Width = bw;
+                desc.Height = bh;
+                check(dxFactory->CreateSwapChainForComposition(d3d.Get(), &desc, nullptr, &editorSwap), "Create editor swap chain");
+                check(comp->CreateTargetForHwnd(editorWindow, TRUE, &editorWindowTarget), "Create editor window target");
+                check(comp->CreateVisual(&editorVisual), "Create editor visual");
+                check(editorVisual->SetContent(editorSwap.Get()), "Bind editor swap chain");
+                check(editorWindowTarget->SetRoot(editorVisual.Get()), "Set editor composition root");
+                check(comp->Commit(), "Commit editor");
+            }
+            ComPtr<IDXGISurface> surface;
+            check(editorSwap->GetBuffer(0, IID_PPV_ARGS(&surface)), "Editor back buffer");
+            const auto flags = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+            const auto props = bitmapProps(flags, 96 * s);
+            check(dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &editorBitmap), "Bind editor bitmap");
+            editorWidth = bw;
+            editorHeight = bh;
+            editorScale = s;
+            dirty = true;
+        }
+        const int x = origin.x + int(22 * s);
+        const int y = origin.y + int(std::max(14.f * s, (h - bh) * .12f));
+        RECT cur{};
+        GetWindowRect(editorWindow, &cur);
+        if (cur.left != x || cur.top != y || UINT(cur.right - cur.left) != bw || UINT(cur.bottom - cur.top) != bh)
+            SetWindowPos(editorWindow, nullptr, x, y, bw, bh, SWP_NOACTIVATE | SWP_NOZORDER);
+        editorVisibility(true);
     }
 
     // Same rules as the classic card: scaled by the game's height and Card Size, placed by Card X / Y in the free space.
@@ -392,6 +458,12 @@ class Renderer {
         seekVisual.Reset();
         seekWindowTarget.Reset();
         seekSwap.Reset();
+        if (editorVisual) editorVisual->SetContent(nullptr);
+        if (editorWindowTarget) editorWindowTarget->SetRoot(nullptr);
+        editorBitmap.Reset();
+        editorVisual.Reset();
+        editorWindowTarget.Reset();
+        editorSwap.Reset();
         if (visual) visual->SetContent(nullptr);
         if (windowTarget) windowTarget->SetRoot(nullptr);
         if (comp) comp->Commit();
@@ -660,7 +732,43 @@ class Renderer {
         if (next.showVolume && !st.showVolume) volumeFill.reset(next.previousVolume);
         volumeFill.target = next.volume;
         volumeFx.target = next.showVolume ? 1.f : 0.f;
+        const bool prevEdOpen = st.editor.open;
+        const int prevEdTab = st.editor.tab;
+        const unsigned int prevEdPulse = st.editor.pulseSeq;
         st = next;
+        editorEntry.target = st.editor.open ? 1.f : 0.f;
+        if (st.editor.open) {
+            const int tabCount = (std::max)(1, static_cast<int>(st.editor.tabs.size()));
+            const float tabSpan = (editorPanelW - 32.f) / float(tabCount);
+            const float targetTabX = 16.f + tabSpan * float(std::clamp(st.editor.tab, 0, tabCount - 1));
+            const float targetTabW = tabSpan;
+            const bool snap = !prevEdOpen || st.editor.tab != prevEdTab;
+            if (!prevEdOpen) {
+                editorTabX.reset(targetTabX);
+                editorTabW.reset(targetTabW);
+                editorTabSlide.reset(0.f);
+            } else {
+                editorTabX.target = targetTabX;
+                editorTabW.target = targetTabW;
+                if (st.editor.tab != prevEdTab) {
+                    editorTabSlide.reset(st.editor.tab > prevEdTab ? 14.f : -14.f);
+                    editorTabSlide.target = 0.f;
+                }
+            }
+            if (snap) editorRowY.reset(float(st.editor.selected));
+            else editorRowY.target = float(st.editor.selected);
+            const size_t n = (std::min)(st.editor.items.size(), editorItemAnim.size());
+            for (size_t i = 0; i < n; ++i) {
+                const auto& it = st.editor.items[i];
+                const float v = it.kind == EditorKind::Toggle ? (it.on ? 1.f : 0.f) : unit(it.fraction);
+                if (snap) editorItemAnim[i].reset(v);
+                else editorItemAnim[i].target = v;
+            }
+            if (prevEdOpen && st.editor.tab == prevEdTab && st.editor.pulseSeq != prevEdPulse && st.editor.pulseDir != 0) {
+                editorPulse.reset(float(st.editor.pulseDir) * 3.8f);
+                editorPulse.target = 0.f;
+            }
+        }
         if (first || key != tracks[current].key) {
             if (first) {
                 prepare(tracks[current], st);
@@ -910,6 +1018,221 @@ class Renderer {
         return result;
     }
 
+    HRESULT drawEditor() {
+        dc->SetTarget(editorBitmap.Get());
+        dc->SetDpi(96 * editorScale, 96 * editorScale);
+        dc->BeginDraw();
+        dc->SetTransform(Matrix3x2F::Identity());
+        dc->Clear(ColorF(0, 0.f));
+
+        const float e = unit(editorEntry.x);
+        if (e > .005f) {
+            const float px = editorPad, py = editorPad, pw = editorPanelW, ph = editorPanelH;
+            const float slideX = (1.f - e) * -18.f;
+            const float sc = 0.968f + 0.032f * e;
+            const auto cx = px + pw * .5f, cy = py + ph * .5f;
+            dc->SetTransform(Matrix3x2F::Scale(sc, sc, Point2F(cx, cy)) * Matrix3x2F::Translation(slideX, 0.f));
+            dc->PushLayer(LayerParameters1(InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                Matrix3x2F::Identity(), e, nullptr), wholeLayer.Get());
+
+            const auto accentBase = (st.dynamicTheme && hasTrack) ? liveAccent(1.f) : color(0xff2e88, 1.f);
+            const auto accentSoft = ColorF(mix(1.f, accentBase.r, .72f), mix(1.f, accentBase.g, .72f),
+                mix(1.f, accentBase.b, .72f), 1.f);
+            const auto panel = RectF(px, py, px + pw, py + ph);
+
+            // Layered soft shadow matching the animated player card
+            for (int i = 5; i >= 0; --i) {
+                const float ex = float(i) * 2.2f;
+                fill(RectF(panel.left - ex, panel.top - ex + 4.f, panel.right + ex, panel.bottom + ex + 4.f),
+                    16.f + ex, color(0x06030d, .06f));
+            }
+            // Frosted twilight obsidian canvas + whisper of live blurred cover art
+            fill(panel, 16.f, color(0x0f0918, .92f));
+            if (st.dynamicTheme && hasTrack && tracks[current].blurBrush)
+                image(tracks[current].blurBrush.Get(), true, panel, 16.f, .16f);
+            fill(panel, 16.f, color(0x0d0815, .72f));
+
+            // Subtle ambient accent wash along the top header
+            {
+                D2D1_GRADIENT_STOP stops[2] = {
+                    {0.f, ColorF(accentBase.r, accentBase.g, accentBase.b, .16f)},
+                    {1.f, ColorF(accentBase.r, accentBase.g, accentBase.b, 0.f)}
+                };
+                ComPtr<ID2D1GradientStopCollection> coll;
+                ComPtr<ID2D1LinearGradientBrush> grad;
+                if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &coll)) &&
+                    SUCCEEDED(dc->CreateLinearGradientBrush(
+                        LinearGradientBrushProperties(Point2F(px, py), Point2F(px, py + 86.f)), coll.Get(), &grad))) {
+                    dc->FillRoundedRectangle(rounded(panel, 16.f), grad.Get());
+                }
+            }
+            // Crisp hairline border
+            ink->SetColor(ColorF(mix(1.f, accentBase.r, .28f), mix(1.f, accentBase.g, .28f),
+                mix(1.f, accentBase.b, .28f), .18f));
+            dc->DrawRoundedRectangle(rounded(RectF(px + .5f, py + .5f, px + pw - .5f, py + ph - .5f), 15.5f),
+                ink.Get(), 1.f);
+
+            // Header: circular mini art / sunset orb + ViceWave title + live status
+            const auto orb = RectF(px + 18.f, py + 15.f, px + 44.f, py + 41.f);
+            if (hasTrack && tracks[current].artBrush) {
+                cover(tracks[current], orb, 13.f, .96f);
+            } else {
+                fill(orb, 13.f, ColorF(accentBase.r, accentBase.g, accentBase.b, .92f));
+                fill(RectF(orb.left + 5.f, orb.top + 5.f, orb.right - 5.f, orb.bottom - 5.f), 8.f, color(0xffb549, .55f));
+            }
+            ink->SetColor(color(0xffffff, .20f));
+            dc->DrawRoundedRectangle(rounded(orb, 13.f), ink.Get(), 1.f);
+
+            ink->SetColor(color(0xf6f2fa, .98f));
+            titleFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            dc->DrawText(L"ViceWave", 8, titleFont.Get(), RectF(px + 54.f, py + 17.f, px + 210.f, py + 40.f),
+                ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+
+            if (!st.editor.subtitle.empty()) {
+                const bool isSaved = st.editor.subtitle == L"Saved";
+                ink->SetColor(isSaved ? color(0x4be09a, .95f) : color(0xa899b8, .85f));
+                smallFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                dc->DrawText(st.editor.subtitle.data(), UINT32(st.editor.subtitle.size()), smallFont.Get(),
+                    RectF(px + 200.f, py + 20.f, px + pw - 18.f, py + 38.f), ink.Get(), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                smallFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            }
+
+            // Tab bar with gliding accent pill
+            const float tabTop = py + 52.f, tabH = 30.f;
+            const int tabCount = (std::max)(1, static_cast<int>(st.editor.tabs.size()));
+            const float tabSpan = (pw - 32.f) / float(tabCount);
+            pillFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            for (int t = 0; t < tabCount && t < static_cast<int>(st.editor.tabs.size()); ++t) {
+                const float tx = px + 16.f + tabSpan * float(t);
+                const bool active = t == st.editor.tab;
+                ink->SetColor(active ? color(0xf6f2fa, .98f) : color(0xa899b8, .72f));
+                dc->DrawText(st.editor.tabs[t].data(), UINT32(st.editor.tabs[t].size()), pillFont.Get(),
+                    RectF(tx, tabTop + 4.f, tx + tabSpan, tabTop + tabH), ink.Get(),
+                    D2D1_DRAW_TEXT_OPTIONS_NO_SNAP | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            pillFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            // Subtle tab divider + gliding glowing underline
+            fill(RectF(px + 16.f, tabTop + tabH, px + pw - 16.f, tabTop + tabH + 1.f), .5f, color(0xffffff, .08f));
+            const float indL = px + editorTabX.x + 8.f;
+            const float indR = px + editorTabX.x + editorTabW.x - 8.f;
+            fill(RectF(indL, tabTop + tabH - 1.5f, indR, tabTop + tabH + 1.5f), 1.5f,
+                ColorF(accentBase.r, accentBase.g, accentBase.b, .96f));
+            fill(RectF(indL + 4.f, tabTop + tabH - 4.f, indR - 4.f, tabTop + tabH + 4.f), 4.f,
+                ColorF(accentBase.r, accentBase.g, accentBase.b, .20f));
+
+            // Rows region (clipped, smoothly slid on tab switch)
+            const float listTop = tabTop + tabH + 10.f;
+            const float rowH = 40.f;
+            const float footerY = py + ph - 36.f;
+            dc->PushAxisAlignedClip(RectF(px + 8.f, listTop - 2.f, px + pw - 8.f, footerY - 4.f),
+                D2D1_ANTIALIAS_MODE_ALIASED);
+
+            // Gliding selection highlight capsule
+            if (!st.editor.items.empty()) {
+                const float selY = listTop + editorRowY.x * rowH;
+                const auto selRect = RectF(px + 12.f, selY + 2.f, px + pw - 12.f, selY + rowH - 2.f);
+                fill(selRect, 10.f, ColorF(accentBase.r, accentBase.g, accentBase.b, .14f));
+                ink->SetColor(ColorF(accentBase.r, accentBase.g, accentBase.b, .34f));
+                dc->DrawRoundedRectangle(rounded(RectF(selRect.left + .5f, selRect.top + .5f,
+                    selRect.right - .5f, selRect.bottom - .5f), 9.5f), ink.Get(), 1.f);
+                // Crisp 3px left accent indicator bar
+                fill(RectF(selRect.left + 4.f, selRect.top + 8.f, selRect.left + 7.f, selRect.bottom - 8.f), 1.5f,
+                    ColorF(accentSoft.r, accentSoft.g, accentSoft.b, .96f));
+            }
+
+            const float contentShift = editorTabSlide.x;
+            const size_t count = (std::min)(st.editor.items.size(), editorItemAnim.size());
+            for (size_t i = 0; i < count; ++i) {
+                const auto& it = st.editor.items[i];
+                const bool sel = static_cast<int>(i) == st.editor.selected;
+                const float ry = listTop + float(i) * rowH;
+                const float lx = px + 24.f + contentShift;
+                const float rx = px + pw - 22.f + contentShift;
+                const float anim = unit(editorItemAnim[i].x);
+
+                // Row label
+                ink->SetColor(sel ? color(0xf6f2fa, .98f) : color(0xc0b3cf, .86f));
+                auto* lblFont = sel ? pillFont.Get() : bodyFont.Get();
+                lblFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                dc->DrawText(it.label.data(), UINT32(it.label.size()), lblFont,
+                    RectF(lx, ry + 11.f, lx + 168.f, ry + rowH - 6.f), ink.Get(),
+                    D2D1_DRAW_TEXT_OPTIONS_NO_SNAP | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+                if (it.kind == EditorKind::Toggle) {
+                    // Animated capsule switch
+                    const float swW = 34.f, swH = 18.f;
+                    const float swL = rx - swW, swT = ry + (rowH - swH) * .5f;
+                    const auto trackCol = ColorF(
+                        mix(.24f, accentBase.r, anim),
+                        mix(.20f, accentBase.g, anim),
+                        mix(.30f, accentBase.b, anim),
+                        mix(.68f, .95f, anim));
+                    fill(RectF(swL, swT, swL + swW, swT + swH), swH * .5f, trackCol);
+                    const float knobD = 14.f;
+                    const float knobX = mix(swL + 2.f, swL + swW - knobD - 2.f, anim);
+                    const float knobY = swT + 2.f;
+                    fill(RectF(knobX, knobY, knobX + knobD, knobY + knobD), knobD * .5f, color(0xffffff, .97f));
+                } else if (it.kind == EditorKind::Slider) {
+                    // Sleek inline slider track + glowing thumb + right-aligned tabular readout
+                    const float valW = 46.f;
+                    const float trW = 92.f;
+                    const float trR = rx - valW - 8.f;
+                    const float trL = trR - trW;
+                    const float trY = ry + rowH * .5f;
+                    const float fillX = mix(trL, trR, anim);
+                    fill(RectF(trL, trY - 2.f, trR, trY + 2.f), 2.f, color(0xffffff, .16f));
+                    if (anim > .005f)
+                        fill(RectF(trL, trY - 2.f, fillX, trY + 2.f), 2.f,
+                            ColorF(accentBase.r, accentBase.g, accentBase.b, .95f));
+                    if (sel)
+                        fill(RectF(fillX - 8.f, trY - 8.f, fillX + 8.f, trY + 8.f), 8.f,
+                            ColorF(accentBase.r, accentBase.g, accentBase.b, .26f));
+                    const float rThumb = sel ? 5.2f : 4.2f;
+                    fill(RectF(fillX - rThumb, trY - rThumb, fillX + rThumb, trY + rThumb), rThumb,
+                        color(0xffffff, sel ? .98f : .88f));
+
+                    ink->SetColor(sel ? color(0xf6f2fa, .96f) : color(0xb2a3c4, .85f));
+                    smallFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    dc->DrawText(it.value.data(), UINT32(it.value.size()), smallFont.Get(),
+                        RectF(rx - valW, ry + 12.f, rx, ry + rowH - 8.f), ink.Get(),
+                        D2D1_DRAW_TEXT_OPTIONS_NO_SNAP | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    smallFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                } else {
+                    // Choice value with subtle accent chevrons when selected
+                    const float nudge = sel ? editorPulse.x : 0.f;
+                    const std::wstring shownVal = sel ? (L"\u2039  " + it.value + L"  \u203a") : it.value;
+                    ink->SetColor(sel ? ColorF(accentSoft.r, accentSoft.g, accentSoft.b, .98f) : color(0xb8a8c8, .85f));
+                    auto* valFont = sel ? pillFont.Get() : bodyFont.Get();
+                    valFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    dc->DrawText(shownVal.data(), UINT32(shownVal.size()), valFont,
+                        RectF(px + 165.f + nudge, ry + 11.f, rx + nudge, ry + rowH - 6.f), ink.Get(),
+                        D2D1_DRAW_TEXT_OPTIONS_NO_SNAP | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    valFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                }
+            }
+            dc->PopAxisAlignedClip();
+
+            // Clean footer divider + single shortcut hint line
+            fill(RectF(px + 16.f, footerY, px + pw - 16.f, footerY + 1.f), .5f, color(0xffffff, .08f));
+            if (!st.editor.hint.empty()) {
+                ink->SetColor(color(0x9a8ab0, .86f));
+                smallFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                dc->DrawText(st.editor.hint.data(), UINT32(st.editor.hint.size()), smallFont.Get(),
+                    RectF(px + 14.f, footerY + 9.f, px + pw - 14.f, py + ph - 6.f), ink.Get(),
+                    D2D1_DRAW_TEXT_OPTIONS_NO_SNAP | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                smallFont->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            }
+
+            dc->PopLayer();
+            dc->SetTransform(Matrix3x2F::Identity());
+        }
+
+        const HRESULT hr = dc->EndDraw();
+        dc->SetTarget(target.Get());
+        dc->SetDpi(96 * scale, 96 * scale);
+        return hr;
+    }
+
     HRESULT draw(double now) noexcept {
         dc->BeginDraw();
         dc->Clear(ColorF(0, 0.f));
@@ -1037,6 +1360,10 @@ class Renderer {
         morph.step(dt, 265, 30); entry.step(dt, 255, 27); trackFx.step(dt, 205, 30);
         artPop.step(dt, 310, 16); buttonPop.step(dt, 350, 18); pauseFx.step(dt, 280, 29); viz.step(dt, 225, 30);
         volumeFx.step(dt, 400, 40); volumeFill.step(dt, 300, 30);
+        editorEntry.step(dt, 275, 28); editorRowY.step(dt, 430, 33);
+        editorTabX.step(dt, 390, 31); editorTabW.step(dt, 390, 31);
+        editorTabSlide.step(dt, 340, 30); editorPulse.step(dt, 420, 26);
+        for (auto& s : editorItemAnim) s.step(dt, 360, 30);
         if (st.visualizer || viz.active() || viz.x > 0) {
             // The bars follow the music's loudness; each bar sways on its own so they read like a spectrum.
             const double t = now - start;
@@ -1048,8 +1375,15 @@ class Renderer {
             }
         }
     }
+    bool editorAnimating() const {
+        if (editorEntry.active() || editorRowY.active() || editorTabX.active() || editorTabW.active() ||
+            editorTabSlide.active() || editorPulse.active()) return true;
+        for (const auto& s : editorItemAnim) if (s.active()) return true;
+        return false;
+    }
     bool onScreen() const { return st.showWheel || (!st.wheelActive && (st.show || entry.active() || entry.x > 0)); }
     std::pair<bool, double> motion(double now) const {
+        if (editorShown && editorAnimating()) return {true, never};
         // The volume bar under the seek strip animates on its own, with the card hidden behind the wheel.
         if (seekShown && (volumeFx.active() || (volumeFx.x > .001f && volumeFill.active()))) return {true, never};
         if (st.showWheel) return {false, never};
@@ -1081,6 +1415,7 @@ public:
     ~Renderer() {
         releaseGraphics();
         if (timer) CloseHandle(timer);
+        if (editorWindow) DestroyWindow(editorWindow);
         if (seekWindow) DestroyWindow(seekWindow);
         if (hwnd) DestroyWindow(hwnd);
         UnregisterClassW(L"ViceFXCard", self());
@@ -1117,17 +1452,18 @@ public:
                     if (g_hasState) { next = g_pending; g_hasState = false; fresh = true; }
                 }
                 if (fresh) apply(next);
-                if (now >= nextPlace || fresh || (st.showSeek && !seekSwap)) {
+                if (now >= nextPlace || fresh || (st.showSeek && !seekSwap) || (editorOnScreen() && !editorSwap)) {
                     nextPlace = now + .1;
                     const bool where = place();
                     setShown(where && onScreen() && hasTrack);
                     placeSeek(where);
+                    placeEditor(where);
                 }
             } catch (const GraphicsError& e) {
                 if (graphicsUp && lostDevice(e.code)) { scheduleRecovery(e.code, e.what()); continue; }
                 throw;
             }
-            if (!shown && !seekShown) { waitUntil(std::min(nextPlace, now + .25)); continue; }
+            if (!shown && !seekShown && !editorShown) { waitUntil(std::min(nextPlace, now + .25)); continue; }
             const auto state = motion(now);
             const double progressAt = st.playing && st.duration > 0 ? lastProgress + .25 : never;
             const double animationAt = state.first ? now : now + state.second;
@@ -1149,6 +1485,14 @@ public:
                         if (FAILED(presented)) hr = presented;
                     }
                 }
+                if (editorShown && (SUCCEEDED(hr) || hr == DXGI_ERROR_WAS_STILL_DRAWING)) {
+                    const HRESULT result = drawEditor();
+                    if (FAILED(result)) hr = result;
+                    else {
+                        const HRESULT presented = editorSwap->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+                        if (FAILED(presented)) hr = presented;
+                    }
+                }
                 if (FAILED(hr) && hr != DXGI_ERROR_WAS_STILL_DRAWING) {
                     if (lostDevice(hr)) { scheduleRecovery(hr, "Present"); continue; }
                     say("present stopped (0x%08lx)", static_cast<unsigned long>(hr));
@@ -1159,6 +1503,7 @@ public:
                 dirty = hr == DXGI_ERROR_WAS_STILL_DRAWING;
                 // Fully gone: hide the window so the compositor has nothing to blend.
                 if (!st.showWheel && !st.show && !entry.active() && entry.x <= 0) setShown(false);
+                if (!st.editor.open && !editorEntry.active() && editorEntry.x <= .005f) editorVisibility(false);
             } else {
                 waitUntil((std::min)({renderAt, nextPlace}));
             }
