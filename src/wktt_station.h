@@ -38,20 +38,52 @@ bool matches(std::uintptr_t address, const std::uint8_t (&signature)[N]) {
     return read(address, bytes) && std::memcmp(bytes, signature, N) == 0;
 }
 
-inline bool supported(std::uintptr_t base) {
+inline bool isDetour(std::uintptr_t address) {
+    std::uint8_t b[6]{};
+    if (!read(address, b)) return false;
+    // Standard x64 inline detours placed by runners/loaders (e.g. LARP_LOCK_SHARD / SysDependency futex):
+    // E9 rel32, EB rel8, FF 25 [rip+disp32], 48/49 B8..BF imm64 (mov reg64, imm64; jmp reg), 68 imm32 (push; ret).
+    return b[0] == 0xe9 || b[0] == 0xeb || (b[0] == 0xff && b[1] == 0x25) ||
+        ((b[0] == 0x48 || b[0] == 0x49) && b[1] >= 0xb8 && b[1] <= 0xbf) || b[0] == 0x68;
+}
+
+template<std::size_t N, std::size_t M>
+bool matchesOrHooked(std::uintptr_t address, const std::uint8_t (&prologue)[N],
+                     std::size_t bodyOffset, const std::uint8_t (&body)[M]) {
+    return matches(address, prologue) || (isDetour(address) && matches(address + bodyOffset, body));
+}
+
+inline std::uint32_t supportedMask(std::uintptr_t base) {
     constexpr std::uint8_t allocBytes[]{0xba,0x10,0,0,0,0xe9,0x36,0x50,0xe0,0xff};
+    constexpr std::uint8_t allocBody[]{0x48,0x83,0xec,0x28,0xe8,0x57,0,0,0,0x34,0x01,0x48,0x83,0xc4,0x28,0xc3};
     constexpr std::uint8_t ctorBytes[]{0x41,0x56,0x56,0x57,0x53,0x48,0x83,0xec,0x38,0xc5,0xf8,0x29,0x74,0x24,0x20,0x48,0x89,0xd7,0x48,0x89,0xce,0xe8};
+    constexpr std::uint8_t ctorBody[]{0x00,0xe8,0xea,0x43,0xab,0xfe,0x48,0x8d,0x8e,0x88,0x01,0,0,0xe8,0xde,0x09};
     constexpr std::uint8_t initBytes[]{0x41,0x57,0x41,0x56,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0x80,0,0,0};
+    constexpr std::uint8_t initBody[]{0x64,0x02,0x75,0x08,0x48,0x89,0xce,0x48,0x89,0xf2,0x89,0xc1,0x48,0xc1,0xe8,0x20};
     constexpr std::uint8_t lockBytes[]{0x41,0x57,0x41,0x56,0x56,0x57,0x55,0x53,0x48,0x83,0xec,0x28,0x8b,0x69,0x1c,0x48};
+    constexpr std::uint8_t lockBody[]{0x00,0x8b,0xb8,0x54,0x14,0,0,0x83,0xff,0xff,0x0f,0x84,0x83,0,0,0};
     constexpr std::uint8_t unlockBytes[]{0x48,0x8b,0x01,0xff,0x49,0x10,0x75,0x2a,0x49,0xb8,0,0,0,0,0xff,0xff};
+    constexpr std::uint8_t unlockBody[]{0x4d,0x09,0xc1,0xf0,0x4c,0x0f,0xb1,0x09,0x48,0x39,0xc2,0x75,0xec,0xf7,0xc2,0xfe};
     constexpr std::uint8_t countBytes[]{0x48,0x8b,0x05,0x61,0x4a,0xf5,0x05,0x8b,0x80,0x64,0x09,0,0,0xc3};
     constexpr std::uint8_t lookupBytes[]{0x39,0x91,0x40,0x08,0,0,0x76,0x08,0x89,0xd0,0x48,0x8b,0x44,0xc1,0x40,0xc3,0x31,0xc0,0xc3};
     constexpr std::uint8_t appendBytes[]{0x48,0x63,0x87,0x40,0x08,0,0,0x8d,0x48,0x01,0x89,0x8f,0x40,0x08,0,0,0x4c,0x89,0x64,0xc7,0x40};
-    return base && getGameVersion() == 1794606036 && nativeExists(nameNative) &&
-        matches(base + allocate, allocBytes) && matches(base + construct, ctorBytes) &&
-        matches(base + initialize, initBytes) && matches(base + lockEnter, lockBytes) &&
-        matches(base + lockLeave, unlockBytes) && matches(base + 0x4c08390, countBytes) &&
-        matches(base + 0x5335960, lookupBytes) && matches(base + 0x19843c9, appendBytes);
+    std::uint32_t mask = 0;
+    if (!base) return 0x001u;
+    if (getGameVersion() != 1794606036) mask |= 0x002u;
+    if (!nativeExists(nameNative)) mask |= 0x004u;
+    if (!matchesOrHooked(base + allocate, allocBytes, 0x20, allocBody)) mask |= 0x008u;
+    if (!matchesOrHooked(base + construct, ctorBytes, 0x20, ctorBody)) mask |= 0x010u;
+    if (!matchesOrHooked(base + initialize, initBytes, 0x20, initBody)) mask |= 0x020u;
+    if (!matchesOrHooked(base + lockEnter, lockBytes, 0x20, lockBody)) mask |= 0x040u;
+    if (!matchesOrHooked(base + lockLeave, unlockBytes, 0x18, unlockBody)) mask |= 0x080u;
+    if (!matches(base + 0x4c08390, countBytes)) mask |= 0x100u;
+    if (!matches(base + 0x5335960, lookupBytes)) mask |= 0x200u;
+    if (!matches(base + 0x19843c9, appendBytes)) mask |= 0x400u;
+    return mask;
+}
+
+inline bool supported(std::uintptr_t base) {
+    return supportedMask(base) == 0;
 }
 
 inline bool ownershipSupported(std::uintptr_t base) {
@@ -80,7 +112,8 @@ public:
         if (published) return Result::Ready;
         if (!base) {
             base = reinterpret_cast<std::uintptr_t>(getGameBase());
-            if (!supported(base)) return reject("unsupported-build");
+            seenMask = supportedMask(base);
+            if (seenMask != 0) return reject("unsupported-build");
         }
         // Saves and VISE radio mods can shift WKTT's wheel index. Find it dynamically across unlocked stations.
         const int unlockedNow = AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS();
@@ -130,6 +163,7 @@ public:
     int seenUnlocked = -1;          // what the game reported on the last try, for the log
     int seenSlot = -1;
     std::uint32_t seenTotal = 0;
+    std::uint32_t seenMask = 0;
     const char* rejectReason = nullptr;
     // What the carrier search saw: the Vault station's index (-1: none), its track-list count, and whether WKTT's list is independent.
     int vaultIndex = -1, vaultMatches = 0;

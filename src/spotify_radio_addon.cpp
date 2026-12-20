@@ -1021,7 +1021,10 @@ void rules() {
             catch (...) {}
             if (!useCarrier && !g_carrierReported) {
                 g_carrierReported = true;
-                logInfo("vicewave: game mixer: custom-index.lsix missing or unreadable; using Windows audio output");
+                char line[180];
+                snprintf(line, sizeof line, "vicewave: game mixer: %s; using Windows audio output",
+                    game_radio::attachError ? game_radio::attachError : "attach failed");
+                logInfo(line);
             }
         }
         const auto result = g_station.prepare(tuned, useCarrier);
@@ -1070,9 +1073,9 @@ void rules() {
                 snprintf(line, sizeof line, "vicewave: WKTT replaced at slot %d (unlocked %d, total %u)",
                     g_station.activeSlot(), g_station.seenUnlocked, g_station.seenTotal);
             } else {
-                snprintf(line, sizeof line, "vicewave: this game build's WKTT registry was not recognized (%s; slot %d, unlocked %d, total %u)",
+                snprintf(line, sizeof line, "vicewave: this game build's WKTT registry was not recognized (%s; mask 0x%X, slot %d, unlocked %d, total %u)",
                     g_station.rejectReason ? g_station.rejectReason : "unknown",
-                    g_station.seenSlot, g_station.seenUnlocked, g_station.seenTotal);
+                    g_station.seenMask, g_station.seenSlot, g_station.seenUnlocked, g_station.seenTotal);
             }
             logInfo(line);
             if (!g_stationReady) toast("ViceWave: WKTT takeover unavailable on this build.");

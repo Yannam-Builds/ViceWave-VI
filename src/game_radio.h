@@ -481,18 +481,26 @@ inline void restoreSlot(uintptr_t address, void* mine, void* original) {
     VirtualProtect(reinterpret_cast<void*>(address), sizeof(void*), protection, &previous);
 }
 
+inline const char* attachError = nullptr;
+
 // Loads the packet index and takes both decoder slots. Missing/invalid index fails cleanly before WKTT gets
 // the carrier track list, so ViceWave falls back to Windows output without the Vault show ever playing.
 inline bool attach(const std::wstring& indexFile) {
     if (hooked) return true;
+    attachError = nullptr;
     const auto base = reinterpret_cast<uintptr_t>(getGameBase());
-    if (!wktt::supported(base) || !loadIndex(indexFile)) return false;
+    if (!wktt::supported(base)) { attachError = "unsupported build"; return false; }
+    if (!loadIndex(indexFile)) { attachError = "custom-index.lsix missing or unreadable"; return false; }
     HMODULE self = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-        reinterpret_cast<LPCWSTR>(&decoded), &self)) return false;
-    if (!swapSlot(base + enqueueSlot, reinterpret_cast<void*>(&queued), originalEnqueue)) return false;
+        reinterpret_cast<LPCWSTR>(&decoded), &self)) { attachError = "module pin failed"; return false; }
+    if (!swapSlot(base + enqueueSlot, reinterpret_cast<void*>(&queued), originalEnqueue)) {
+        attachError = "XApu enqueue import slot mismatch";
+        return false;
+    }
     if (!swapSlot(base + dequeueSlot, reinterpret_cast<void*>(&decoded), originalDequeue)) {
         restoreSlot(base + enqueueSlot, reinterpret_cast<void*>(&queued), reinterpret_cast<void*>(originalEnqueue));
+        attachError = "XApu dequeue import slot mismatch";
         return false;
     }
     hooked = true;
