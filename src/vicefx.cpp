@@ -42,7 +42,7 @@ namespace vicefx {
 namespace {
 
 constexpr float margin = 24, width = 408, height = 160;  // the window, in card units; the card is 360 x 112 inside it
-constexpr float editorPad = 20, editorPanelW = 376, editorPanelH = 472;
+constexpr float editorPad = 20, editorPanelW = 376, editorPanelH = 508;
 constexpr float editorWinW = editorPanelW + 2 * editorPad, editorWinH = editorPanelH + 2 * editorPad;
 constexpr float pi = 3.14159265359f;
 constexpr double never = std::numeric_limits<double>::infinity();
@@ -732,6 +732,7 @@ class Renderer {
         if (next.showVolume && !st.showVolume) volumeFill.reset(next.previousVolume);
         volumeFill.target = next.volume;
         volumeFx.target = next.showVolume ? 1.f : 0.f;
+        const bool prevShowWheel = st.showWheel;
         const bool prevEdOpen = st.editor.open;
         const int prevEdTab = st.editor.tab;
         const unsigned int prevEdPulse = st.editor.pulseSeq;
@@ -795,6 +796,7 @@ class Renderer {
         }
         const float pause = st.playing ? 0.f : 1.f;
         if (pauseFx.target != pause) { pauseFx.target = pause; buttonPop.reset(.90f); buttonPop.v = 2.1f; buttonPop.target = 1; }
+        if (prevShowWheel && !st.showWheel) entry.reset(0.f);
         entry.target = st.show ? 1.f : 0.f;
         morph.target = st.expanded ? 0.f : 1.f;
         viz.target = st.visualizer ? 1.f : 0.f;

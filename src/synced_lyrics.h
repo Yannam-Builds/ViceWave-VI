@@ -45,6 +45,8 @@ inline std::vector<Line> parse(std::string contents) {
     return lyrics;
 }
 
+// Language preference: 0 = Original (matches title / avoids fan translations), 1 = English, 2 = Español, 3 = Any
+void setLanguage(int lang);
 void request(const std::wstring& dataDir, const std::string& title, const std::string& artist,
     const std::string& album, int duration);
 std::string lineAt(double seconds);

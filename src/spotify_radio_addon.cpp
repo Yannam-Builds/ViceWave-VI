@@ -81,6 +81,9 @@ int g_seekStep = 10, g_volumeStep = 5, g_holdMs = 1200, g_controlPreset = 0;
 bool g_holdControls = false;
 float g_lyricsX = 50.f, g_lyricsY = 82.f;
 int g_lyricsSize = 21;
+int g_lyricsLang = 0;  // 0=Original, 1=English, 2=Spanish, 3=Any
+const char* const kLyricsLangs[] = {"Original", "English", "Spanish", "Any"};
+double g_lastSeekAt = -10.0;
 const char* const kControlPresets[] = {"Both", "Automatic", "Xbox", "PlayStation", "Keyboard"};
 bool g_lastPad = false;
 std::wstring g_removeTrack;
@@ -603,6 +606,7 @@ void pushCard() {
         s.seekPrompts = g_controlPreset == 2 ? seek_strip::Prompts::Xbox :
                         g_controlPreset == 3 ? seek_strip::Prompts::PlayStation : seek_strip::Prompts::Both;
     if (showWheel) s.wheel = wheelPanelState();
+    const bool stablePaused = st.status == media::PAUSED && (g_clock - g_lastSeekAt > 0.9);
     s.show = g_style == 1 && !wheelActive &&
         (preview ||
 #ifdef VICEWAVE_STANDALONE
@@ -610,12 +614,14 @@ void pushCard() {
 #endif
          (listening && safeNow() && (g_card >= 2 || (g_card == 1 && recent))));
 #ifdef VICEWAVE_STANDALONE
-    s.expanded = !standaloneEditorPillPreview() && (preview || standaloneEditorCardPreview() || g_card == 1 || g_card == 2 || st.status == media::PAUSED ||
-        (g_card == 3 && (g_clock < g_pillAt || showingVolume())));
+    s.expanded = wheelActive ? g_fxLast.expanded :
+        (!standaloneEditorPillPreview() && (preview || standaloneEditorCardPreview() || g_card == 1 || g_card == 2 || stablePaused ||
+        (g_card == 3 && (g_clock < g_pillAt || showingVolume()))));
     s.editor = standaloneEditorState();
 #else
-    s.expanded = preview || g_card == 1 || g_card == 2 || st.status == media::PAUSED ||
-        (g_card == 3 && (g_clock < g_pillAt || showingVolume()));
+    s.expanded = wheelActive ? g_fxLast.expanded :
+        (preview || g_card == 1 || g_card == 2 || stablePaused ||
+        (g_card == 3 && (g_clock < g_pillAt || showingVolume())));
 #endif
     s.showVolume = showingVolume();
     s.volume = g_volumeTo / 100.f;
@@ -748,6 +754,7 @@ constexpr WheelBinding kWheelBindings[] = {
 
 void seekTrack(int seconds) {
     if (!g_st.seekable) return;
+    g_lastSeekAt = g_clock;
     if (localSource()) player::seekBy(seconds);
     else media::seekBy(seconds);
 }
@@ -876,6 +883,7 @@ void readWheel() {
     const bool backward = (keys & seekBackKey) || (triggerSeek && pad.lt >= 48);
     const bool forward = (keys & seekForwardKey) || (triggerSeek && pad.rt >= 48);
     g_seekDirection = backward == forward || !g_st.seekable ? 0 : backward ? -1 : 1;
+    if (g_seekDirection != 0) g_lastSeekAt = g_clock;
     if (triggerSeek) {
         wheelSeek(pad.lt, now, leftRepeat, -1);
         wheelSeek(pad.rt, now, rightRepeat, 1);
@@ -1794,6 +1802,7 @@ void KEROSENE_CALL onWheelPanel(void*, int32_t enabled) { g_wheelPanel = enabled
 void KEROSENE_CALL onWheelTrack(void*, int32_t enabled) { native_listening::showTrack = enabled != 0; }
 void KEROSENE_CALL onWheelSeek(void*, int32_t enabled) { g_wheelSeek = enabled != 0; }
 void KEROSENE_CALL onOnlineLyrics(void*, int32_t enabled) { g_onlineLyrics = enabled != 0; if (!enabled) lyrics::clear(); }
+void KEROSENE_CALL onLyricsLang(void*, int32_t lang) { g_lyricsLang = std::clamp(lang, 0, 3); lyrics::setLanguage(g_lyricsLang); lyrics::clear(); }
 void KEROSENE_CALL onLyrics(void*, int32_t enabled) { g_showLyrics = enabled != 0; }
 void KEROSENE_CALL onKeyboard(void*, int32_t enabled) { g_keyboard = enabled != 0; }
 void selectSourceOffset(int direction) {
@@ -2017,6 +2026,8 @@ void writeDefaultStandaloneIni(const std::wstring& path) {
         "[Lyrics]\r\n"
         "SyncedLyrics=0\r\n"
         "FindLyricsOnline=0\r\n"
+        "; LyricsLanguage: 0=Original, 1=English, 2=Spanish, 3=Any\r\n"
+        "LyricsLanguage=0\r\n"
         "LyricsX=50\r\n"
         "LyricsY=82\r\n"
         "LyricsSize=21\r\n"
@@ -2099,6 +2110,7 @@ void loadStandaloneConfig(bool initial) {
 
     onLyrics(nullptr, gi(L"Lyrics", L"SyncedLyrics", 0));
     onOnlineLyrics(nullptr, gi(L"Lyrics", L"FindLyricsOnline", 0));
+    onLyricsLang(nullptr, gi(L"Lyrics", L"LyricsLanguage", 0));
     g_lyricsX = std::clamp(gf(L"Lyrics", L"LyricsX", 50.f), 10.f, 90.f);
     g_lyricsY = std::clamp(gf(L"Lyrics", L"LyricsY", 82.f), 10.f, 95.f);
     onLyricsSize(nullptr, gi(L"Lyrics", L"LyricsSize", 21));
@@ -2176,6 +2188,8 @@ void saveStandaloneConfig() {
         "[Lyrics]\r\n"
         "SyncedLyrics=%d\r\n"
         "FindLyricsOnline=%d\r\n"
+        "; LyricsLanguage: 0=Original, 1=English, 2=Spanish, 3=Any\r\n"
+        "LyricsLanguage=%d\r\n"
         "LyricsX=%.1f\r\n"
         "LyricsY=%.1f\r\n"
         "LyricsSize=%d\r\n"
@@ -2211,7 +2225,7 @@ void saveStandaloneConfig() {
         g_enabled ? 1 : 0, g_mode, g_source, g_pauseExit ? 1 : 0,
         g_nativeAudio ? 1 : 0, g_autoRoute ? 1 : 0, routeAppUtf8.c_str(), g_level,
         g_card, g_style, g_dynamicTheme ? 1 : 0, g_shrink, g_cardX, g_cardY, g_size, g_viz ? 1 : 0,
-        g_showLyrics ? 1 : 0, g_onlineLyrics ? 1 : 0, g_lyricsX, g_lyricsY, g_lyricsSize,
+        g_showLyrics ? 1 : 0, g_onlineLyrics ? 1 : 0, g_lyricsLang, g_lyricsX, g_lyricsY, g_lyricsSize,
         g_controlPreset, g_wheelPanel ? 1 : 0, native_listening::showTrack.load() ? 1 : 0,
         g_seekStrip ? 1 : 0, g_seekStripY, g_wheelSeek ? 1 : 0, g_seekStep,
         g_stickShortcuts ? 1 : 0, g_keyboard ? 1 : 0, g_volumeStep, g_pauseUnfocused ? 1 : 0,
@@ -2261,7 +2275,7 @@ int editorTabCount(int tab) {
     switch (tab) {
         case 0: return 7;
         case 1: return 8;
-        case 2: return 8;
+        case 2: return 9;
         case 3: return 8;
         default: return 0;
     }
@@ -2269,7 +2283,7 @@ int editorTabCount(int tab) {
 
 bool editorRowIsSlider(int tab, int row) {
     if (tab == 1) return row == 2 || row == 3 || row == 4;
-    if (tab == 2) return row == 2 || row == 3 || row == 4 || row == 7;
+    if (tab == 2) return row == 3 || row == 4 || row == 5 || row == 8;
     if (tab == 3) return row == 1 || row == 5;
     return false;
 }
@@ -2304,25 +2318,26 @@ void editorAdjust(int dir, bool fast) {
         }
     } else if (tab == 1) {
         switch (row) {
-            case 0: onCard(nullptr, wrap(g_card, dir, 4)); preview(); break;
-            case 1: onStyle(nullptr, g_style == 0 ? 1 : 0); break;
-            case 2: g_cardX = snapHalf(g_cardX + dir * stepFine, 0.f, 100.f); preview(); break;
-            case 3: g_cardY = snapHalf(g_cardY + dir * stepFine, 0.f, 100.f); preview(); break;
-            case 4: g_size = snapHalf(g_size + dir * stepFine, 60.f, 150.f); preview(); break;
+            case 0: onCard(nullptr, wrap(g_card, dir, 4)); g_editor.pillPreviewUntil = 0; preview(); break;
+            case 1: onStyle(nullptr, g_style == 0 ? 1 : 0); g_editor.pillPreviewUntil = 0; break;
+            case 2: g_cardX = snapHalf(g_cardX + dir * stepFine, 0.f, 100.f); g_editor.pillPreviewUntil = 0; preview(); break;
+            case 3: g_cardY = snapHalf(g_cardY + dir * stepFine, 0.f, 100.f); g_editor.pillPreviewUntil = 0; preview(); break;
+            case 4: g_size = snapHalf(g_size + dir * stepFine, 60.f, 150.f); g_editor.pillPreviewUntil = 0; preview(); break;
             case 5: onShrink(nullptr, wrap(g_shrink, dir, 9)); g_editor.pillPreviewUntil = g_clock + 2.2; break;
-            case 6: onDynamicTheme(nullptr, g_dynamicTheme ? 0 : 1); break;
-            case 7: onViz(nullptr, g_viz ? 0 : 1); preview(); break;
+            case 6: onDynamicTheme(nullptr, g_dynamicTheme ? 0 : 1); g_editor.pillPreviewUntil = 0; break;
+            case 7: onViz(nullptr, g_viz ? 0 : 1); g_editor.pillPreviewUntil = 0; preview(); break;
         }
     } else if (tab == 2) {
         switch (row) {
             case 0: onLyrics(nullptr, g_showLyrics ? 0 : 1); break;
             case 1: onOnlineLyrics(nullptr, g_onlineLyrics ? 0 : 1); break;
-            case 2: g_lyricsX = snapHalf(g_lyricsX + dir * stepFine, 10.f, 90.f); break;
-            case 3: g_lyricsY = snapHalf(g_lyricsY + dir * stepFine, 10.f, 95.f); break;
-            case 4: onLyricsSize(nullptr, std::clamp(g_lyricsSize + dir * stepInt, 12, 38)); break;
-            case 5: onControlPreset(nullptr, wrap(g_controlPreset, dir, 5)); break;
-            case 6: onSeekStrip(nullptr, g_seekStrip ? 0 : 1); break;
-            case 7: g_seekStripY = snapHalf(g_seekStripY + dir * stepSeek, 18.f, 50.f); g_editor.seekPreviewUntil = g_clock + 2.5; break;
+            case 2: onLyricsLang(nullptr, wrap(g_lyricsLang, dir, 4)); break;
+            case 3: g_lyricsX = snapHalf(g_lyricsX + dir * stepFine, 10.f, 90.f); break;
+            case 4: g_lyricsY = snapHalf(g_lyricsY + dir * stepFine, 10.f, 95.f); break;
+            case 5: onLyricsSize(nullptr, std::clamp(g_lyricsSize + dir * stepInt, 12, 38)); break;
+            case 6: onControlPreset(nullptr, wrap(g_controlPreset, dir, 5)); break;
+            case 7: onSeekStrip(nullptr, g_seekStrip ? 0 : 1); break;
+            case 8: g_seekStripY = snapHalf(g_seekStripY + dir * stepSeek, 18.f, 50.f); g_editor.seekPreviewUntil = g_clock + 2.5; break;
         }
     } else if (tab == 3) {
         switch (row) {
@@ -2603,8 +2618,10 @@ vicefx::EditorState standaloneEditorState() {
         addToggle(L"Album Accent", g_dynamicTheme);
         addToggle(L"Visualizer", g_viz);
     } else if (s.tab == 2) {
+        static const wchar_t* kLangW[4] = {L"Original", L"English", L"Espa\u00f1ol", L"Any"};
         addToggle(L"Synced Lyrics", g_showLyrics);
         addToggle(L"Online Lyrics", g_onlineLyrics);
+        addChoice(L"Lyrics Lang", kLangW[std::clamp(g_lyricsLang, 0, 3)]);
         addSliderPct(L"Lyrics X", g_lyricsX, 10.f, 90.f);
         addSliderPct(L"Lyrics Y", g_lyricsY, 10.f, 95.f);
         addSliderInt(L"Lyrics Size", g_lyricsSize, 12, 38, L"px");
@@ -2816,6 +2833,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     // ---- Lyrics ----
     carryOver(keep(api->add_toggle(c, lyricsPage, "Synced Lyrics", "Show timed lyrics from a matching .lrc file or the online lookup.", 0, onLyrics, nullptr)), "Lyrics", "Synced Lyrics", onLyrics, kToggle);
     carryOver(keep(api->add_toggle(c, lyricsPage, "Find Lyrics Online", "Look up lyrics on LRCLIB (sends the track's title, artist and length) when a song has no .lrc file.", 0, onOnlineLyrics, nullptr)), "Lyrics", "Find Lyrics Online", onOnlineLyrics, kToggle);
+    keep(api->add_list(c, lyricsPage, "Lyrics Language", "Prefer Original (matches title and skips fan translations), English, Spanish, or Any.", kLyricsLangs, 4, 0, onLyricsLang, nullptr));
     carryOver(keep(api->add_int(c, lyricsPage, "Lyrics X", "Lyrics position from the left edge.", 50, 10, 90, 1, "%d%%", onLyricsX, nullptr)), "Lyrics", "Lyrics X", onLyricsX, kInt);
     carryOver(keep(api->add_int(c, lyricsPage, "Lyrics Y", "Lyrics position from the top edge.", 82, 10, 95, 1, "%d%%", onLyricsY, nullptr)), "Lyrics", "Lyrics Y", onLyricsY, kInt);
     carryOver(keep(api->add_int(c, lyricsPage, "Lyrics Size", "Lyrics text size.", 21, 12, 38, 1, "%d", onLyricsSize, nullptr)), "Lyrics", "Lyrics Size", onLyricsSize, kInt);

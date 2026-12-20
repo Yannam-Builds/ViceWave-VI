@@ -3,6 +3,7 @@
 #include <winhttp.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Data.Json.h>
+#include <atomic>
 #include <condition_variable>
 #include <cmath>
 #include <cstdint>
@@ -21,11 +22,14 @@ struct Track {
     std::wstring directory;
     std::string title, artist, album;
     int duration = 0;
+    int language = 0;  // 0=Original, 1=English, 2=Spanish, 3=Any
     bool operator==(const Track& other) const {
         return directory == other.directory && title == other.title && artist == other.artist &&
-            album == other.album && duration == other.duration;
+            album == other.album && duration == other.duration && language == other.language;
     }
 };
+
+std::atomic<int> preferredLang{0};
 
 std::mutex lock;
 std::condition_variable changed;
@@ -85,38 +89,160 @@ std::string fetch(const std::wstring& query) {
     return response;
 }
 
+std::string lower(std::string text);
+
+struct LangScore {
+    int enHits = 0;
+    int esHits = 0;
+    bool taggedTranslation = false;
+};
+
+LangScore analyzeLyrics(const std::string& text, const std::string& meta) {
+    LangScore s;
+    const std::string lowMeta = lower(meta);
+    if (lowMeta.find("traduc") != std::string::npos || lowMeta.find("español") != std::string::npos ||
+        lowMeta.find("espanol") != std::string::npos || lowMeta.find("spanish") != std::string::npos ||
+        lowMeta.find("subtitul") != std::string::npos)
+        s.taggedTranslation = true;
+
+    // Strip LRC timestamps and scan words + Spanish diacritics
+    std::string body;
+    body.reserve(text.size());
+    bool inBracket = false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c == '[') { inBracket = true; continue; }
+        if (c == ']') { inBracket = false; body += ' '; continue; }
+        if (inBracket) continue;
+        // Detect UTF-8 Spanish punctuation/letters: ¿ (C2 BF), ¡ (C2 A1), ñ (C3 B1 / C3 91), á é í ó ú
+        if (c == 0xC2 && i + 1 < text.size()) {
+            const unsigned char c2 = static_cast<unsigned char>(text[i + 1]);
+            if (c2 == 0xBF || c2 == 0xA1) s.esHits += 4;
+        } else if (c == 0xC3 && i + 1 < text.size()) {
+            const unsigned char c2 = static_cast<unsigned char>(text[i + 1]);
+            if (c2 == 0xB1 || c2 == 0x91) s.esHits += 4;
+            else if (c2 == 0xA1 || c2 == 0xA9 || c2 == 0xAD || c2 == 0xB3 || c2 == 0xBA) s.esHits += 1;
+        }
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '\'')
+            body += (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : char(c);
+        else
+            body += ' ';
+    }
+
+    auto countWord = [&](const char* w) {
+        int n = 0;
+        const size_t wl = strlen(w);
+        size_t pos = 0;
+        while ((pos = body.find(w, pos)) != std::string::npos) {
+            const bool leftOk = pos == 0 || body[pos - 1] == ' ';
+            const bool rightOk = pos + wl == body.size() || body[pos + wl] == ' ';
+            if (leftOk && rightOk) ++n;
+            pos += wl;
+        }
+        return n;
+    };
+
+    for (const char* w : {"the", "you", "and", "that", "with", "this", "your", "have", "just", "know",
+                          "don't", "what", "when", "like", "never", "gonna", "wanna", "we're", "i'm", "it's"})
+        s.enHits += countWord(w);
+    for (const char* w : {"que", "para", "como", "pero", "cuando", "todo", "esta", "estoy", "eres", "quiero",
+                          "siempre", "nunca", "corazon", "por", "con", "una", "los", "las", "del", "donde", "tengo"})
+        s.esHits += countWord(w);
+    return s;
+}
+
+bool titleLooksSpanish(const std::string& title) {
+    const LangScore t = analyzeLyrics(title, "");
+    return t.esHits >= 2 && t.esHits > t.enHits;
+}
+
+int scoreCandidate(const std::string& lrc, const std::string& meta, int lang, bool titleIsEs, double durDiff) {
+    int score = 100 - static_cast<int>(std::min(durDiff, 10.0) * 5.0);
+    if (lang == 3) return score;  // Any
+    const LangScore ls = analyzeLyrics(lrc, meta);
+    const int effective = (lang == 0) ? (titleIsEs ? 2 : 1) : lang;
+    if (effective == 1) {  // Prefer English / non-Spanish-translation
+        if (ls.enHits > ls.esHits) score += 60;
+        else if (ls.esHits > ls.enHits + 3) score -= 120;
+        if (ls.taggedTranslation) score -= 150;
+    } else if (effective == 2) {  // Prefer Spanish
+        if (ls.esHits > ls.enHits) score += 80;
+        else if (ls.enHits > ls.esHits + 3) score -= 80;
+        if (ls.taggedTranslation) score += 30;
+    }
+    return score;
+}
+
+bool isUnwantedTranslation(const std::string& lrc, const std::string& meta, int lang, bool titleIsEs) {
+    if (lang == 3) return false;
+    const int effective = (lang == 0) ? (titleIsEs ? 2 : 1) : lang;
+    const LangScore ls = analyzeLyrics(lrc, meta);
+    if (effective == 1) return ls.taggedTranslation || (ls.esHits >= 6 && ls.esHits > ls.enHits * 2);
+    if (effective == 2) return ls.enHits >= 6 && ls.enHits > ls.esHits * 2;
+    return false;
+}
+
 std::string syncedOf(const winrt::Windows::Data::Json::JsonObject& entry) {
     using winrt::Windows::Data::Json::JsonValueType;
     if (!entry.HasKey(L"syncedLyrics") || entry.GetNamedValue(L"syncedLyrics").ValueType() != JsonValueType::String) return {};
     return winrt::to_string(entry.GetNamedString(L"syncedLyrics"));
 }
 
-// /api/get: one exact record.
-std::string getExact(const std::string& title, const std::string& artist, const std::string& album, int duration) {
+std::string metaOf(const winrt::Windows::Data::Json::JsonObject& entry) {
+    using winrt::Windows::Data::Json::JsonValueType;
+    std::string out;
+    for (const wchar_t* key : {L"trackName", L"albumName", L"artistName"}) {
+        if (entry.HasKey(key) && entry.GetNamedValue(key).ValueType() == JsonValueType::String)
+            out += winrt::to_string(entry.GetNamedString(key)) + " ";
+    }
+    return out;
+}
+
+// /api/get: one exact record (rejected if it's a wrong-language translation so /api/search can find the right one).
+std::string getExact(const std::string& title, const std::string& artist, const std::string& album, int duration,
+                     int lang, bool titleIsEs, std::string& fallbackOut) {
     if (title.empty() || artist.empty()) return {};
     const auto query = L"/api/get?track_name=" + encoded(title) + L"&artist_name=" + encoded(artist) +
         (album.empty() ? L"" : L"&album_name=" + encoded(album)) +
         (duration > 0 && duration <= 3600 ? L"&duration=" + std::to_wstring(duration) : L"");
     const auto body = fetch(query);
     if (body.empty()) return {};
-    try { return syncedOf(winrt::Windows::Data::Json::JsonObject::Parse(winrt::to_hstring(body))); }
-    catch (...) { return {}; }
+    try {
+        const auto obj = winrt::Windows::Data::Json::JsonObject::Parse(winrt::to_hstring(body));
+        const auto lrc = syncedOf(obj);
+        if (lrc.empty()) return {};
+        if (isUnwantedTranslation(lrc, metaOf(obj), lang, titleIsEs)) {
+            if (fallbackOut.empty()) fallbackOut = lrc;
+            return {};
+        }
+        return lrc;
+    } catch (...) { return {}; }
 }
 
-// /api/search: the first result with synced lyrics whose length is within 3 s of the song (any length if unknown).
-std::string search(const std::wstring& query, int duration) {
+// /api/search: scores all synced results within 3 s of the song and picks the best match for the chosen language.
+std::string search(const std::wstring& query, int duration, int lang, bool titleIsEs) {
     const auto body = fetch(L"/api/search?" + query);
     if (body.empty()) return {};
     try {
         const auto results = winrt::Windows::Data::Json::JsonArray::Parse(winrt::to_hstring(body));
+        std::string best;
+        int bestScore = -100000;
         for (const auto& value : results) {
             const auto entry = value.GetObject();
             const double length = entry.HasKey(L"duration") &&
                 entry.GetNamedValue(L"duration").ValueType() == winrt::Windows::Data::Json::JsonValueType::Number
                 ? entry.GetNamedNumber(L"duration") : 0;
-            if (duration > 0 && length > 0 && std::abs(length - duration) > 3) continue;
-            if (auto lyrics = syncedOf(entry); !lyrics.empty()) return lyrics;
+            const double diff = (duration > 0 && length > 0) ? std::abs(length - duration) : 0.0;
+            if (duration > 0 && length > 0 && diff > 4.0) continue;
+            const auto lrc = syncedOf(entry);
+            if (lrc.empty()) continue;
+            const int sc = scoreCandidate(lrc, metaOf(entry), lang, titleIsEs, diff);
+            if (sc > bestScore) {
+                bestScore = sc;
+                best = lrc;
+            }
         }
+        return best;
     } catch (...) {}
     return {};
 }
@@ -161,8 +287,12 @@ std::string cleanArtist(const std::string& artist) {
 }
 
 std::string download(const Track& track) {
+    const int lang = track.language;
+    const bool titleIsEs = titleLooksSpanish(track.title);
+    std::string fallback;
+
     // 1. Exactly as tagged (what Spotify, Spotifast and tidy files give).
-    if (auto found = getExact(track.title, track.artist, track.album, track.duration); !found.empty()) {
+    if (auto found = getExact(track.title, track.artist, track.album, track.duration, lang, titleIsEs, fallback); !found.empty()) {
         setStatus("lyrics: found exact match");
         return found;
     }
@@ -172,11 +302,11 @@ std::string download(const Track& track) {
         const auto left = cleanArtist(cleanTitle(track.title.substr(0, dash)));
         const auto right = cleanTitle(track.title.substr(dash + 3));
         if (!left.empty() && !right.empty()) {
-            if (auto found = getExact(right, left, "", track.duration); !found.empty()) {
+            if (auto found = getExact(right, left, "", track.duration, lang, titleIsEs, fallback); !found.empty()) {
                 setStatus("lyrics: found from the title's artist and song");
                 return found;
             }
-            if (auto found = search(L"track_name=" + encoded(right) + L"&artist_name=" + encoded(left), track.duration);
+            if (auto found = search(L"track_name=" + encoded(right) + L"&artist_name=" + encoded(left), track.duration, lang, titleIsEs);
                 !found.empty()) {
                 setStatus("lyrics: found by search (title's artist and song)");
                 return found;
@@ -186,32 +316,38 @@ std::string download(const Track& track) {
         }
     }
     if (!title.empty() && !artist.empty() && (title != track.title || artist != track.artist)) {
-        if (auto found = getExact(title, artist, "", track.duration); !found.empty()) {
+        if (auto found = getExact(title, artist, "", track.duration, lang, titleIsEs, fallback); !found.empty()) {
             setStatus("lyrics: found with a cleaned title");
             return found;
         }
     }
-    // 3. LRCLIB's search: by fields, then free text.
+    // 3. LRCLIB's search: by fields, then free text (ranked by preferred language).
     if (!title.empty() && !artist.empty())
-        if (auto found = search(L"track_name=" + encoded(title) + L"&artist_name=" + encoded(artist), track.duration);
+        if (auto found = search(L"track_name=" + encoded(title) + L"&artist_name=" + encoded(artist), track.duration, lang, titleIsEs);
             !found.empty()) {
             setStatus("lyrics: found by search");
             return found;
         }
     if (!title.empty())
-        if (auto found = search(L"q=" + encoded(artist.empty() ? title : artist + " " + title), track.duration);
+        if (auto found = search(L"q=" + encoded(artist.empty() ? title : artist + " " + title), track.duration, lang, titleIsEs);
             !found.empty()) {
             setStatus("lyrics: found by text search");
             return found;
         }
+    if (!fallback.empty()) {
+        setStatus("lyrics: using fallback match");
+        return fallback;
+    }
     setStatus("lyrics: none on LRCLIB for \"" + (title.empty() ? track.title : title) + "\" by \"" + artist + "\"");
     return {};
 }
 
 std::wstring cacheName(const Track& track) {
-    // This is a local cache identifier for metadata, not a security check.
+    // Versioned with language so changing Lyrics Language or upgrading bypasses stale translated caches.
     uint64_t id = 14695981039346656037ull;
-    for (unsigned char c : track.title + '\n' + track.artist + '\n' + track.album + '\n' + std::to_string(track.duration))
+    const std::string key = track.title + '\n' + track.artist + '\n' + track.album + '\n' +
+        std::to_string(track.duration) + "\nv2lang=" + std::to_string(track.language);
+    for (unsigned char c : key)
         id = (id ^ c) * 1099511628211ull;
     return track.directory + L"\\" + std::to_wstring(id) + L".lrc";
 }
@@ -263,10 +399,14 @@ void run() {
 
 } // namespace
 
+void setLanguage(int lang) {
+    preferredLang.store(std::clamp(lang, 0, 3), std::memory_order_relaxed);
+}
+
 void request(const std::wstring& dataDir, const std::string& title, const std::string& artist,
     const std::string& album, int duration) {
     if (dataDir.empty() || title.empty()) { clear(); return; }   // no artist tag: found by title search
-    Track track{dataDir + L"\\lyrics", title, artist, album, duration};
+    Track track{dataDir + L"\\lyrics", title, artist, album, duration, preferredLang.load(std::memory_order_relaxed)};
     const std::lock_guard<std::mutex> guard(lock);
     if (track == current) return;
     if (!thread.joinable()) {
