@@ -8,11 +8,9 @@
 
 namespace wktt {
 
-constexpr std::uint32_t slot = 20;
 constexpr std::uint32_t key = 0x8aa15692;
 constexpr std::uint32_t vault = 0x914c61b6;
-constexpr std::uint32_t stationCount = 141;
-constexpr std::uint32_t unlockedCount = 22;
+constexpr std::uint32_t maxStations = 256;
 constexpr std::uintptr_t managerGlobal = 0xab5cdf8;
 constexpr std::uintptr_t gameLock = 0xaad44e0;
 constexpr std::uintptr_t lockEnter = 0x4b40, lockLeave = 0x4d9dab0;
@@ -82,38 +80,57 @@ public:
         if (published) return Result::Ready;
         if (!base) {
             base = reinterpret_cast<std::uintptr_t>(getGameBase());
-            if (!supported(base)) return reject();
+            if (!supported(base)) return reject("unsupported-build");
         }
-        if (selected == static_cast<int>(slot)) return Result::Waiting;
-        // Saves unlock stations as the story goes (22 late on). WKTT only has to be one of them.
+        // Saves and VISE radio mods can shift WKTT's wheel index. Find it dynamically across unlocked stations.
         const int unlockedNow = AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS();
         seenUnlocked = unlockedNow;
-        if (unlockedNow <= static_cast<int>(slot) || unlockedNow > static_cast<int>(stationCount)) return Result::Waiting;
-        if (static_cast<std::uint32_t>(AUDIO::GET_RADIO_STATION_NAME(slot)) != key) return reject();
+        if (unlockedNow <= 0 || unlockedNow > static_cast<int>(maxStations)) return Result::Waiting;
+        int foundSlot = -1;
+        for (int i = 0; i < unlockedNow; ++i) {
+            if (static_cast<std::uint32_t>(AUDIO::GET_RADIO_STATION_NAME(i)) == key) {
+                foundSlot = i;
+                break;
+            }
+        }
+        seenSlot = foundSlot;
+        if (foundSlot < 0) return Result::Waiting;
+        if (selected == foundSlot) return Result::Waiting;
 
         Lock guard(base);
         std::uintptr_t current = 0;
         std::uint32_t total = 0, unlocked = 0;
         if (!read(base + managerGlobal, current) || !current ||
             !read(current + totalOffset, total) || !read(current + unlockedOffset, unlocked) ||
-            total != stationCount || unlocked != static_cast<std::uint32_t>(unlockedNow)) {
+            total <= static_cast<std::uint32_t>(foundSlot) || total > maxStations ||
+            unlocked != static_cast<std::uint32_t>(unlockedNow)) {
             seenTotal = total;
             return Result::Waiting;
         }
-        std::array<std::uintptr_t, stationCount> stations{};
-        if (!read(current + tableOffset, stations)) return reject();
-        if (replacement && (current != manager || stations[slot] != original)) return reject();
-        if (!replacement && !build(current, stations, useCarrier, unlocked)) return reject();
-        tableEntry(manager) = replacement;
+        seenTotal = total;
+        std::array<std::uintptr_t, maxStations> stations{};
+        const std::size_t tableBytes = static_cast<std::size_t>(total) * sizeof(std::uintptr_t);
+        SIZE_T got = 0;
+        if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(current + tableOffset),
+                stations.data(), tableBytes, &got) || got != tableBytes)
+            return reject("table-read");
+        if (replacement && (current != manager || wkttSlot != foundSlot || stations[foundSlot] != original))
+            return reject("replacement-mismatch");
+        if (!replacement && !build(current, stations, total, static_cast<std::uint32_t>(foundSlot), useCarrier, unlocked))
+            return reject(rejectReason ? rejectReason : "build-failed");
+        tableEntry(manager, static_cast<std::uint32_t>(wkttSlot)) = replacement;
         published = true;
         return Result::Ready;
     }
 
+    int activeSlot() const { return wkttSlot; }
     bool hasCarrier() const { return published && carrier; }
     bool hasOwnedTrackList() const { return published && carrier && ownedTrackList; }
     bool canTrackStreams() const { return published && carrier && streamLookupReady; }
     int seenUnlocked = -1;          // what the game reported on the last try, for the log
+    int seenSlot = -1;
     std::uint32_t seenTotal = 0;
+    const char* rejectReason = nullptr;
     // What the carrier search saw: the Vault station's index (-1: none), its track-list count, and whether WKTT's list is independent.
     int vaultIndex = -1, vaultMatches = 0;
     std::uint32_t vaultCount = 0, vaultFlags = 0;
@@ -224,20 +241,21 @@ public:
     }
 
     void restore() {
-        if (!published) return;
+        if (!published || wkttSlot < 0) return;
         Lock guard(base);
         std::uintptr_t current = 0, actual = 0;
+        const auto slotIndex = static_cast<std::uint32_t>(wkttSlot);
         if (read(base + managerGlobal, current) && current == manager &&
-            read(current + tableOffset + slot * sizeof(std::uintptr_t), actual) && actual == replacement)
-            tableEntry(manager) = original;
+            read(current + tableOffset + slotIndex * sizeof(std::uintptr_t), actual) && actual == replacement)
+            tableEntry(manager, slotIndex) = original;
         published = false;
     }
 
 private:
     using Descriptor = std::array<std::uint8_t, 80>;
 
-    static std::uintptr_t& tableEntry(std::uintptr_t manager) {
-        return reinterpret_cast<std::uintptr_t*>(manager + tableOffset)[slot];
+    static std::uintptr_t& tableEntry(std::uintptr_t manager, std::uint32_t slotIndex) {
+        return reinterpret_cast<std::uintptr_t*>(manager + tableOffset)[slotIndex];
     }
 
     static std::uint32_t field(const Descriptor& data, std::size_t at) {
@@ -250,40 +268,58 @@ private:
         std::memcpy(data.data() + at, &value, sizeof(value));
     }
 
-    bool build(std::uintptr_t current, const std::array<std::uintptr_t, stationCount>& stations, bool useCarrier,
-               std::uint32_t unlocked) {
+    bool build(std::uintptr_t current, const std::array<std::uintptr_t, maxStations>& stations, std::uint32_t total,
+               std::uint32_t foundSlot, bool useCarrier, std::uint32_t unlocked) {
+        std::uintptr_t wkttAddr = 0;
+        Descriptor wkttData{};
+        if (!stations[foundSlot] || !read(stations[foundSlot] + metadataOffset, wkttAddr) || !read(wkttAddr, wkttData) ||
+            wkttData[0] != 0x10 || field(wkttData, 8) != key) {
+            rejectReason = "wktt-entry-invalid";
+            return false;
+        }
+        const std::uint32_t order = field(wkttData, 12);
+        if (!order) {
+            rejectReason = "wktt-order-zero";
+            return false;
+        }
+
         Descriptor empty{};
-        std::uint32_t order = 0;
         struct TrackListHeader { std::uintptr_t entries; std::uint32_t count, flags; std::uintptr_t state; };
         static_assert(sizeof(TrackListHeader) == 24);
         TrackListHeader vaultTracks{};
         std::uintptr_t vaultDescAddr = 0;
         std::uint32_t vaultDescCount = 0;
         bool foundEmpty = false;
-        for (std::size_t i = 0; i < stations.size(); ++i) {
+        for (std::uint32_t i = 0; i < total; ++i) {
             std::uintptr_t address = 0;
             Descriptor data{};
-            if (!stations[i] || !read(stations[i] + metadataOffset, address) || !read(address, data) ||
-                data[0] != 0x10 || (field(data, 8) == key) != (i == slot))
+            // Skip unrelated or mod-added stations whose metadata differs from stock 0x10 descriptors.
+            if (!stations[i] || !read(stations[i] + metadataOffset, address) || !read(address, data) || data[0] != 0x10)
+                continue;
+            const std::uint32_t stationKey = field(data, 8);
+            if (stationKey == key && i != foundSlot) {
+                rejectReason = "duplicate-wktt";
                 return false;
+            }
             const auto category = field(data, 1) & 0x3c;
-            if (i < unlocked && category) return false;
-            if (i == slot) order = field(data, 12);
-            if (field(data, 8) == vault) {
+            if (stationKey == vault) {
                 ++vaultMatches;
                 if (vaultIndex < 0) vaultIndex = static_cast<int>(i);
+                if (useCarrier && (!vaultDescAddr || i >= unlocked)) {
+                    read(stations[i] + 0x3b8, vaultTracks);
+                    vaultDescAddr = address;
+                    vaultDescCount = field(data, 0x3c);
+                }
             }
-            if (useCarrier && i >= unlocked && field(data, 8) == vault) {
-                read(stations[i] + 0x3b8, vaultTracks);
-                vaultDescAddr = address;
-                vaultDescCount = field(data, 0x3c);
-            }
-            if (field(data, 8) == 0xc774fde1 && category == 0x10 && field(data, 0x3c) == 0) {
+            if (!foundEmpty && stationKey == 0xc774fde1 && category == 0x10 && field(data, 0x3c) == 0) {
                 empty = data;
                 foundEmpty = true;
             }
         }
-        if (!foundEmpty || order != 22000) return false;
+        if (!foundEmpty) {
+            rejectReason = "empty-not-found";
+            return false;
+        }
 
         // Read Vault's descriptor track-list table (+0x3c count, +0x40 inline entries of 12 bytes each) so
         // station::initialize (0x242ecb0) allocates WKTT's own independent TrackList via AddTrackList (0x14d88e0)
@@ -301,10 +337,14 @@ private:
         const std::size_t descSize = (std::max)(sizeof(Descriptor), std::size_t(0x40) + listCount * listEntryBytes);
         auto* rawDesc = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, descSize,
             MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        if (!rawDesc) return false;
+        if (!rawDesc) {
+            rejectReason = "desc-alloc-failed";
+            return false;
+        }
         void* station = reinterpret_cast<void* (*)(std::size_t)>(base + allocate)(0x660);
         if (!station) {
             VirtualFree(rawDesc, 0, MEM_RELEASE);
+            rejectReason = "station-alloc-failed";
             return false;
         }
         Descriptor header = empty;
@@ -330,20 +370,23 @@ private:
             ownedTrackList = true;
             streamLookupReady = ownershipSupported(base);
         }
+        wkttSlot = static_cast<int>(foundSlot);
         manager = current;
-        original = stations[slot];
+        original = stations[foundSlot];
         replacement = reinterpret_cast<std::uintptr_t>(station);
         // Receivers can still reference this descriptor after tuning away.
         // Leave the game-owned station and its descriptor alive until exit.
         return true;
     }
 
-    Result reject() {
+    Result reject(const char* reason) {
+        rejectReason = reason;
         failed = true;
         return Result::Unsupported;
     }
 
     std::uintptr_t base = 0, manager = 0, original = 0, replacement = 0;
+    int wkttSlot = -1;
     bool published = false, failed = false, carrier = false, ownedTrackList = false, streamLookupReady = false;
 };
 

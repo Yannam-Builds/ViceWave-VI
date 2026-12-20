@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { inspect, installAddon, findOldAddons, backupOldAddons, restoreOldAddons } from '../installer/installer-menu.mjs';
+import { discover, inspect, installAddon, findOldAddons, backupOldAddons, restoreOldAddons } from '../installer/installer-menu.mjs';
+import { keroseneTarget } from '../installer/installer-extras.mjs';
 import { uninstallPlan, uninstall, buildReport, iconFiles } from '../installer/installer-tools.mjs';
 
 test('installs, updates, backs up the old add-on and refuses duplicate adapters', t => {
@@ -88,4 +89,84 @@ test('uninstall removes the add-on, restores the icon, and the log report lists 
     assert.equal(fs.readFileSync(archive, 'utf8'), 'original');
     assert.ok(!fs.existsSync(backup));
     assert.match(buildReport(game, mods), /NOT INSTALLED/);
+});
+
+test('discovers and handles LARP, LarpMoreBetter (VISE), SHADDER, and Kelvaroq (VISE) layouts', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vicewave-runners-'));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    function binary(file, dll, marker = 0) {
+        fs.mkdirSync(path.dirname(file), {recursive: true});
+        const bytes = Buffer.alloc(128);
+        bytes.writeUInt16LE(0x5a4d, 0);
+        bytes.writeUInt32LE(64, 60);
+        bytes.writeUInt32LE(0x4550, 64);
+        bytes.writeUInt16LE(0x8664, 68);
+        bytes.writeUInt16LE(dll ? 0x2000 : 0, 86);
+        bytes[127] = marker;
+        fs.writeFileSync(file, bytes);
+    }
+    const game = path.join(dir, 'game');
+    binary(path.join(game, 'game_scarlett_master.exe'), false);
+
+    // 1. SHADDER: engine\shadder-v10-engine.exe + engine\mods\
+    const shadder = path.join(dir, 'SHADDER');
+    const shadderMods = path.join(shadder, 'engine', 'mods');
+    binary(path.join(shadder, 'Shadder.exe'), false);
+    binary(path.join(shadder, 'engine', 'shadder-v10-engine.exe'), false);
+    binary(path.join(shadderMods, 'ViceHook.dll'), true);
+    binary(path.join(shadderMods, 'Kerosene.asi'), true);
+    assert.deepEqual(discover(game, shadder).mods, [shadderMods]);
+    assert.equal(keroseneTarget(shadder).modsDir, shadderMods);
+    assert.equal(keroseneTarget(path.join(shadder, 'engine')).modsDir, shadderMods);
+
+    // 2. Classic LARP (non-VISE): bin\larp.exe + bin\mods\
+    const larp = path.join(dir, 'LARP');
+    const larpMods = path.join(larp, 'bin', 'mods');
+    binary(path.join(larp, 'bin', 'larp.exe'), false);
+    binary(path.join(larpMods, 'ViceHook.dll'), true);
+    binary(path.join(larpMods, 'Kerosene.asi'), true);
+    assert.deepEqual(discover(game, larp).mods, [larpMods]);
+    const larpTarget = keroseneTarget(larp);
+    assert.equal(larpTarget.mode, 'larp-bat');
+    assert.equal(larpTarget.variant, 'larp');
+
+    // 3. LarpMoreBetter (VISE): bin\ViceHook.dll + bin\plugins\Kerosene.asi
+    const lmb = path.join(dir, 'LarpMoreBetter');
+    const lmbPlugins = path.join(lmb, 'bin', 'plugins');
+    binary(path.join(lmb, 'larp-launcher.exe'), false);
+    binary(path.join(lmb, 'bin', 'larp.exe'), false);
+    binary(path.join(lmb, 'bin', 'ViceHook.dll'), true);
+    fs.writeFileSync(path.join(lmb, 'bin', 'vise.ini'), 'plugins_dir=plugins\n');
+    binary(path.join(lmbPlugins, 'Kerosene.asi'), true);
+    assert.deepEqual(discover(game, lmb).mods, [lmbPlugins]);
+    assert.equal(inspect(game, path.join(lmb, 'bin', 'ViceHook.dll')).mods, lmbPlugins);
+    assert.equal(keroseneTarget(lmb).mode, 'vise-plugins');
+    assert.equal(keroseneTarget(lmb).modsDir, lmbPlugins);
+
+    // 4. Kelvaroq (VISE): vise-kelvaroq\ViceHook.dll + vise-kelvaroq\plugins\Kerosene.asi + old adapter + vise.log
+    const kelv = path.join(dir, 'Kelvaroq');
+    const kelvPlugins = path.join(kelv, 'vise-kelvaroq', 'plugins');
+    binary(path.join(kelv, 'bin', 'native', 'kelvaroq-engine.exe'), false);
+    binary(path.join(kelv, 'vise-kelvaroq', 'ViceHook.dll'), true);
+    fs.writeFileSync(path.join(kelv, 'vise-kelvaroq', 'vise.ini'), 'plugins_dir=plugins\n');
+    fs.writeFileSync(path.join(kelv, 'vise-kelvaroq', 'vise.log'), '[INFO] loaded plain ASI Kerosene.asi\n[INFO] vicewave: WKTT replaced at slot 20\n');
+    binary(path.join(kelvPlugins, 'Kerosene.asi'), true);
+    assert.deepEqual(discover(game, kelv).mods, [kelvPlugins]);
+    assert.equal(keroseneTarget(kelv).mode, 'vise-plugins');
+    assert.equal(keroseneTarget(kelv).modsDir, kelvPlugins);
+
+    // Old adapter inside plugins\ must not be double-counted when target itself is plugins\.
+    binary(path.join(kelvPlugins, 'SpotifyRadioAmbient.asi'), true);
+    fs.writeFileSync(path.join(kelvPlugins, 'SpotifyRadioMetadata.exe'), 'x');
+    const oldKelv = findOldAddons(kelvPlugins);
+    assert.equal(oldKelv.length, 2);
+    const bkKelv = backupOldAddons(kelvPlugins, oldKelv);
+    assert.deepEqual(findOldAddons(kelvPlugins), []);
+    restoreOldAddons(bkKelv, kelvPlugins);
+    assert.equal(findOldAddons(kelvPlugins).length, 2);
+
+    // Diagnostic report picks up vise.log from parent of plugins\.
+    const kelvReport = buildReport(game, kelvPlugins);
+    assert.match(kelvReport, /vise\.log/);
+    assert.match(kelvReport, /vicewave: WKTT replaced at slot 20/);
 });

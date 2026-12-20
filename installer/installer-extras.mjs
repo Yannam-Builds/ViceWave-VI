@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
-export const recommendedKerosene = '0.14.0-alpha';
+export const recommendedKerosene = '0.14.1-alpha';
 
 // <build>\ViceWaveTools, beside the mods folder: kept out of mods\ so no loader or asset overlay looks at it.
 export function toolsFolder(mods) {
@@ -16,14 +16,38 @@ export function toolsFolder(mods) {
 
 // ---- the game must be closed --------------------------------------------------------------------------------------
 
+function runnerExes(folder) {
+    const dirs = [
+        folder,
+        path.join(folder, 'bin'),
+        path.join(folder, 'bin', 'native'),
+        path.join(folder, 'engine'),
+    ];
+    const hasEngine = fs.existsSync(path.join(folder, 'engine', 'shadder-v10-engine.exe'));
+    const hasKelvaroqEngine = fs.existsSync(path.join(folder, 'bin', 'native', 'kelvaroq-engine.exe'));
+    const exes = new Set();
+    for (const dir of dirs) {
+        let entries;
+        try { entries = fs.readdirSync(dir); } catch { continue; }
+        for (const raw of entries) {
+            const name = raw.toLowerCase();
+            if (!name.endsWith('.exe')) continue;
+            if (/launcher|watch|cli|nvprofile|desktop/.test(name)) continue;
+            if (hasEngine && dir === folder && name === 'shadder.exe') continue;
+            if (hasKelvaroqEngine && name === 'kelvaroq.exe') continue;
+            exes.add(name);
+        }
+    }
+    return [...exes];
+}
+
 export function runningFrom(folder) {
-    let exes;
-    try { exes = fs.readdirSync(folder).filter(name => name.toLowerCase().endsWith('.exe')).map(name => name.toLowerCase()); }
-    catch { return []; }
+    const exes = runnerExes(folder);
+    if (!exes.length) return [];
     let list = '';
     try { list = execFileSync('tasklist.exe', ['/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true }); } catch { return []; }
     const running = new Set(list.split(/\r?\n/).map(line => (line.split('","')[0] || '').replace(/^"/, '').toLowerCase()));
-    return exes.filter(name => running.has(name) && !name.includes('launcher'));
+    return exes.filter(name => running.has(name));
 }
 
 // ---- Kerosene -----------------------------------------------------------------------------------------------------
@@ -48,20 +72,77 @@ export function olderThan(version, than) {
 }
 
 const keroseneAssets = {
-    larp: '96670568da388bc843266c3d0da31a5c756065734b75f6f12d9f8e829375ec5a',
-    'victory-darner': 'd914787520445b3dfd4941c6a31f159e79517fc7c10b1bd60131d6ee5e0e9fca',
+    larp: 'cdd5b6b7faf4a0910d88f38998e672f046ccd4d1078aecd63ff1d76476922c6d',
+    'victory-darner': 'f358337d6b7fde7eedaf416b7ac21fe901acece8d6493a6601d00a7c497d0c7a',
 };
+
+function hasViseBridge(dir) {
+    return fs.existsSync(path.join(dir, 'ViceHook.dll')) &&
+        (fs.existsSync(path.join(dir, 'vise.ini')) || fs.existsSync(path.join(dir, 'vise_core.dll')) ||
+         fs.existsSync(path.join(dir, 'plugins')));
+}
 
 export function keroseneTarget(input) {
     const candidate = path.resolve(input);
     let build = fs.statSync(candidate).isFile() ? path.dirname(candidate) : candidate;
-    if (path.basename(build).toLowerCase() === 'mods') build = path.dirname(build);
+    const leaf = path.basename(build).toLowerCase();
+    if (leaf === 'mods' || leaf === 'plugins') build = path.dirname(build);
+
+    // VISE runners (LarpMoreBetter, Kelvaroq, VODKA with VISE) keep ViceHook.dll beside plugins\ and load Kerosene.asi from plugins\.
+    for (const dir of [build, path.join(build, 'bin'), path.join(build, 'engine'), path.join(build, 'vise-kelvaroq')]) {
+        if (hasViseBridge(dir)) {
+            return { build, variant: 'victory-darner', mode: 'vise-plugins', modsDir: path.join(dir, 'plugins') };
+        }
+    }
+
+    // SHADDER keeps its engine and mods folder under engine\.
+    const engineDir = path.join(build, 'engine');
     const names = fs.readdirSync(build).map(name => name.toLowerCase());
-    const victory = names.some(name => /^(victory|darner|foxhound|ocean[ _-]?drive).*\.exe$/.test(name));
-    return { build, variant: victory ? 'victory-darner' : 'larp' };
+    if (path.basename(build).toLowerCase() === 'engine' && names.some(name => /^shadder.*\.exe$/.test(name))) {
+        return { build, variant: 'victory-darner', mode: 'direct-mods', modsDir: path.join(build, 'mods') };
+    }
+    const engineNames = fs.existsSync(engineDir) ? fs.readdirSync(engineDir).map(name => name.toLowerCase()) : [];
+    if (names.some(name => /^shadder.*\.exe$/.test(name)) || engineNames.some(name => /^shadder.*\.exe$/.test(name))) {
+        return { build, variant: 'victory-darner', mode: 'direct-mods', modsDir: path.join(engineDir, 'mods') };
+    }
+
+    // LARP / LarpMoreBetter (non-VISE): official larp zip handles bin\xinput1_4.dll + bin\mods\.
+    const binDir = path.join(build, 'bin');
+    const binNames = fs.existsSync(binDir) ? fs.readdirSync(binDir).map(name => name.toLowerCase()) : [];
+    if (binNames.some(name => /^larp.*\.exe$/.test(name))) {
+        return { build, variant: 'larp', mode: 'larp-bat', modsDir: path.join(binDir, 'mods') };
+    }
+    if (path.basename(build).toLowerCase() === 'bin' && names.some(name => /^larp.*\.exe$/.test(name))) {
+        const root = path.dirname(build);
+        return { build: root, variant: 'larp', mode: 'larp-bat', modsDir: path.join(build, 'mods') };
+    }
+
+    // VIctory / Darner / Foxhound / Ocean Drive use %LOCALAPPDATA%\victory or %LOCALAPPDATA%\darner.
+    const darner = names.some(name => /^darner.*\.exe$/.test(name));
+    const victory = names.some(name => /^(victory|foxhound|ocean[ _-]?drive).*\.exe$/.test(name));
+    if (darner || victory) {
+        return { build, variant: 'victory-darner', mode: 'vd-bat', vdTarget: darner ? 'darner' : 'victory' };
+    }
+
+    // VODKA, Kelvaroq standalone, and other local-mods builds.
+    return { build, variant: 'victory-darner', mode: 'direct-mods', modsDir: path.join(build, 'mods') };
 }
 
-export async function installKerosene({ build, variant }) {
+function copyKeroseneFiles(payloadMods, targetDir, includeViceHook) {
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.copyFileSync(path.join(payloadMods, 'Kerosene.asi'), path.join(targetDir, 'Kerosene.asi'));
+    if (includeViceHook) {
+        fs.copyFileSync(path.join(payloadMods, 'ViceHook.dll'), path.join(targetDir, 'ViceHook.dll'));
+    }
+    const srcData = path.join(payloadMods, 'Kerosene');
+    const dstData = path.join(targetDir, 'Kerosene');
+    if (fs.existsSync(srcData)) {
+        fs.cpSync(srcData, dstData, { recursive: true, force: true });
+    }
+}
+
+export async function installKerosene(target) {
+    const { build, variant, mode = 'larp-bat', modsDir, vdTarget } = target;
     const name = 'Kerosene-' + recommendedKerosene + '-' + variant + '.zip';
     const url = 'https://github.com/ACDevkit/Kerosene/releases/download/v' + recommendedKerosene + '/' + name;
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ViceWave-Kerosene-'));
@@ -76,11 +157,19 @@ export async function installKerosene({ build, variant }) {
         execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
             'Expand-Archive -LiteralPath $env:VW_ZIP -DestinationPath $env:VW_DEST -ErrorAction Stop'],
             { env: { ...process.env, VW_ZIP: zip, VW_DEST: payload }, stdio: 'inherit' });
+        const payloadMods = path.join(payload, 'mods');
+        if (!fs.statSync(path.join(payloadMods, 'Kerosene.asi'), { throwIfNoEntry: false })?.isFile())
+            throw new Error('The Kerosene release did not contain Kerosene.asi.');
+        if (mode === 'vise-plugins' || mode === 'direct-mods') {
+            copyKeroseneFiles(payloadMods, modsDir || path.join(build, 'mods'), mode === 'direct-mods');
+            return;
+        }
         if (!fs.statSync(path.join(payload, 'install.bat'), { throwIfNoEntry: false })?.isFile())
             throw new Error('The Kerosene release did not contain its installer.');
+        const arg = mode === 'vd-bat' ? (vdTarget || 'victory') : build;
         const result = spawnSync(process.env.ComSpec || 'cmd.exe',
             ['/d', '/v:on', '/c', 'install.bat "!VW_BUILD!" /y /nopause'],
-            { cwd: payload, env: { ...process.env, VW_BUILD: build }, stdio: 'inherit', windowsVerbatimArguments: true });
+            { cwd: payload, env: { ...process.env, VW_BUILD: arg }, stdio: 'inherit', windowsVerbatimArguments: true });
         if (result.error || result.status !== 0) throw new Error('Kerosene setup did not finish. Check its output above.');
     } finally {
         fs.rmSync(work, { recursive: true, force: true });

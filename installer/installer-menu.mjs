@@ -34,7 +34,7 @@ export async function chooseFolders(ui, answer, saved = loadPaths()) {
         return value || fallback;
     };
     const game = await ask('Game folder', saved.game);
-    const build = await ask('Build folder (VODKA, SHADDER, etc.)', saved.build);
+    const build = await ask('Build folder (VODKA, LARP, LarpMoreBetter, SHADDER, Kelvaroq, etc.)', saved.build);
     return resolveFolders(ui, answer, game, build);
 }
 
@@ -92,14 +92,34 @@ function findGame(input) {
     return game;
 }
 
-function checkMods(mods) {
-    for (const name of requiredPlugins) checkBinary(path.join(mods, name), true);
+function viceHookFor(mods) {
+    const direct = path.join(mods, 'ViceHook.dll');
+    if (fs.existsSync(direct)) return direct;
+    // VISE runners (LarpMoreBetter, Kelvaroq, VODKA VISE) place ViceHook.dll in the parent folder beside plugins\.
+    if (path.basename(mods).toLowerCase() === 'plugins') {
+        const parent = path.join(path.dirname(mods), 'ViceHook.dll');
+        if (fs.existsSync(parent)) return parent;
+    }
+    return null;
 }
 
-// Older station adapters (and their helpers) in mods\ or, for VISE runners, plugins\.
+function checkMods(mods) {
+    const vh = viceHookFor(mods);
+    if (!vh) throw new Error('Could not find ViceHook.dll for ' + mods);
+    checkBinary(vh, true);
+    checkBinary(path.join(mods, 'Kerosene.asi'), true);
+}
+
+// Older station adapters (and their helpers) in mods\ and/or plugins\ beside the runner.
 export function findOldAddons(mods) {
     const found = [];
-    for (const folder of [mods, path.resolve(mods, '..', 'plugins')]) {
+    const seen = new Set();
+    const folders = [mods, path.resolve(mods, '..', 'mods'), path.resolve(mods, '..', 'plugins')];
+    for (const raw of folders) {
+        const folder = path.resolve(raw);
+        const key = folder.toLowerCase();
+        if (seen.has(key) || !fs.existsSync(folder)) continue;
+        seen.add(key);
         const adapters = competitors.filter(name => fs.existsSync(path.join(folder, name)));
         if (!adapters.length) continue;
         for (const name of [...adapters, ...companions])
@@ -141,9 +161,13 @@ export function restoreOldAddons(root, mods) {
 
 export function inspect(gameFolder, viceHook) {
     const game = findGame(gameFolder);
-    const mods = folderOf(viceHook, name => name === 'vicehook.dll');
-    if (path.basename(mods).toLowerCase() !== 'mods')
-        throw new Error('Select ViceHook.dll inside the runner\'s mods folder.');
+    const dir = folderOf(viceHook, name => name === 'vicehook.dll');
+    let mods = dir;
+    if (path.basename(dir).toLowerCase() !== 'mods') {
+        const visePlugins = path.join(dir, 'plugins');
+        if (fs.existsSync(path.join(visePlugins, 'Kerosene.asi'))) mods = checkedDir(visePlugins);
+        else throw new Error('Select ViceHook.dll inside the runner\'s mods folder.');
+    }
     checkMods(mods);
     const old = findOldAddons(mods);
     if (old.length) throw new Error('Disable the existing station adapter before continuing: ' + old[0]);
@@ -153,16 +177,33 @@ export function inspect(gameFolder, viceHook) {
 export function discover(gameInput, buildInput) {
     const game = findGame(gameInput);
     const build = folderOf(buildInput, name => name.endsWith('.exe'));
-    const direct = path.basename(build).toLowerCase() === 'mods';
-    const locations = direct ? [build] : [path.join(build, 'mods'), path.join(build, 'bin', 'mods')];
-    const candidates = locations.filter(dir => requiredPlugins.every(name => fs.existsSync(path.join(dir, name))));
+    const leaf = path.basename(build).toLowerCase();
+    const direct = leaf === 'mods' || leaf === 'plugins';
+    const rawLocations = direct ? [build] : [
+        path.join(build, 'mods'),
+        path.join(build, 'plugins'),
+        path.join(build, 'bin', 'mods'),
+        path.join(build, 'bin', 'plugins'),
+        path.join(build, 'engine', 'mods'),
+        path.join(build, 'engine', 'plugins'),
+        path.join(build, 'vise-kelvaroq', 'plugins'),
+        path.join(build, 'vise-kelvaroq', 'mods'),
+    ];
+    const seen = new Set();
+    const locations = rawLocations.filter(dir => {
+        const key = path.resolve(dir).toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+    const candidates = locations.filter(dir => fs.existsSync(path.join(dir, 'Kerosene.asi')) && Boolean(viceHookFor(dir)));
     if (!candidates.length) {
         throw new Error('Could not find ViceHook.dll and Kerosene.asi together. Checked ' +
-            locations.join(' and ') + '. Install both in the build first.');
+            locations.join(', ') + '. Install both in the build first.');
     }
     const mods = candidates.map(dir => {
         checkedDir(dir);
-        for (const name of requiredPlugins) checkBinary(path.join(dir, name), true);
+        checkMods(dir);
         return dir;
     });
     return { game, mods };
@@ -312,7 +353,7 @@ async function main() {
             if (extras.runningFrom(target.build).length)
                 throw new Error('Close the selected game build before installing Kerosene.');
             ui.section('Kerosene and ViceHook');
-            ui.row('Install into', target.build);
+            ui.row('Install into', target.modsDir || target.build);
             ui.row('Official release', extras.recommendedKerosene + ' (' + target.variant + ')');
             if (!/^y(?:es)?$/i.test(await answer('Download and install Kerosene and ViceHook? [y/N]'))) return;
             prompts.pause();
@@ -339,7 +380,7 @@ async function main() {
             ui.section('Kerosene update');
             ui.row('Installed', keroseneHas);
             ui.row('Recommended', extras.recommendedKerosene);
-            ui.note('Use update.bat in your Kerosene folder or visit https://github.com/ACDevkit/Kerosene/releases/tag/v0.14.0-alpha.');
+            ui.note('Use update.bat in your Kerosene folder or visit https://github.com/ACDevkit/Kerosene/releases/tag/v' + extras.recommendedKerosene + '.');
         }
         const appearance = stationAppearance(mods);
         if (stationOnly) {

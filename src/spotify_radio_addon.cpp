@@ -209,7 +209,8 @@ Radio readRadio() {
     r.index = AUDIO::GET_PLAYER_RADIO_STATION_INDEX();
     r.off = r.index < 0 || r.index > 254;
     r.onDemand = r.index == kOnDemandIndex;
-    r.spotify = g_stationReady && r.index == wktt::slot &&
+    const int wkttIdx = g_station.activeSlot();
+    r.spotify = g_stationReady && wkttIdx >= 0 && r.index == wkttIdx &&
         static_cast<std::uint32_t>(AUDIO::GET_RADIO_STATION_NAME(r.index)) == wktt::key;
     if (r.spotify) r.powered = receiverPowered(r.inCar);
     return r;
@@ -1033,18 +1034,21 @@ void rules() {
             waitLogged = true;
             char line[220];
             snprintf(line, sizeof line, "vicewave: WKTT takeover still waiting: the game reports %d unlocked stations%s, radio on station %d (255: off)",
-                g_station.seenUnlocked, g_station.seenUnlocked >= 0 && g_station.seenUnlocked <= static_cast<int>(wktt::slot) ?
-                " and WKTT (station 21) isn't unlocked in this save yet" : "", tuned);
+                g_station.seenUnlocked, g_station.seenSlot < 0 ?
+                " and WKTT isn't unlocked in this save yet" : "", tuned);
             logInfo(line);
         }
         game_radio::set(g_station.hasCarrier(), false, 0);
         g_stationReady = result == wktt::Station::Result::Ready;
-        if (result == wktt::Station::Result::Waiting && tuned == static_cast<int>(wktt::slot) &&
+        const bool tunedStockWktt = tuned >= 0 && tuned < 255 &&
+            static_cast<std::uint32_t>(AUDIO::GET_RADIO_STATION_NAME(tuned)) == wktt::key;
+        if (result == wktt::Station::Result::Waiting && tunedStockWktt &&
             g_clock - g_retuneAt >= 0.5 &&
             PED::IS_PED_IN_ANY_VEHICLE(PLAYER::PLAYER_PED_ID(), FALSE, FALSE, FALSE) && nativeExists(kChangeEntityRadio)) {
             g_retuneAt = g_clock;
             const Entity car = PED::GET_VEHICLE_PED_IS_USING(PLAYER::PLAYER_PED_ID(), FALSE);
-            const auto tempStation = static_cast<Hash>(AUDIO::GET_RADIO_STATION_NAME(0));
+            Hash tempStation = static_cast<Hash>(AUDIO::GET_RADIO_STATION_NAME(0));
+            if (tempStation == wktt::key) tempStation = static_cast<Hash>(AUDIO::GET_RADIO_STATION_NAME(1));
             if (car.valid() && tempStation && tempStation != wktt::key) {
                 const bool first = !g_retuneCar.valid();
                 if (vh::invoke<BOOL>(kChangeEntityRadio, car, tempStation, FALSE, FALSE)) {
@@ -1061,8 +1065,16 @@ void rules() {
         }
         if (result != wktt::Station::Result::Waiting) {
             g_stationReported = true;
-            logInfo(g_stationReady ? "vicewave: WKTT replaced at slot 20" :
-                "vicewave: this game build's WKTT registry was not recognized");
+            char line[220];
+            if (g_stationReady) {
+                snprintf(line, sizeof line, "vicewave: WKTT replaced at slot %d (unlocked %d, total %u)",
+                    g_station.activeSlot(), g_station.seenUnlocked, g_station.seenTotal);
+            } else {
+                snprintf(line, sizeof line, "vicewave: this game build's WKTT registry was not recognized (%s; slot %d, unlocked %d, total %u)",
+                    g_station.rejectReason ? g_station.rejectReason : "unknown",
+                    g_station.seenSlot, g_station.seenUnlocked, g_station.seenTotal);
+            }
+            logInfo(line);
             if (!g_stationReady) toast("ViceWave: WKTT takeover unavailable on this build.");
             else if (useCarrier) {
                 if (g_station.hasCarrier()) {

@@ -52,12 +52,16 @@ std::wstring lower(std::wstring s) {
     return s;
 }
 
-// Never control the game itself (larp, or the Xbox executable it runs), whatever it registers as.
+// Never control the game itself (any runner, or the Xbox executable it runs), whatever it registers as.
 bool ignoreSession(const std::wstring& id) {
     return id.find(L"larp") != std::wstring::npos || id.find(L"game_scarlett") != std::wstring::npos ||
            id.find(L"victory") != std::wstring::npos || id.find(L"darner") != std::wstring::npos ||
            id.find(L"vodka") != std::wstring::npos || id.find(L"shadder") != std::wstring::npos ||
-           id.find(L"tequila") != std::wstring::npos || id.find(L"applemusic") != std::wstring::npos;
+           id.find(L"kelvaroq") != std::wstring::npos || id.find(L"foxhound") != std::wstring::npos ||
+           id.find(L"oceandrive") != std::wstring::npos || id.find(L"ocean_drive") != std::wstring::npos ||
+           id.find(L"tequila") != std::wstring::npos || id.find(L"xel") != std::wstring::npos ||
+           id.find(L"viper") != std::wstring::npos || id.find(L"vise") != std::wstring::npos ||
+           id.find(L"applemusic") != std::wstring::npos;
 }
 
 int kindOf(const std::wstring& id) {

@@ -100,17 +100,36 @@ export function buildReport(game, mods, now = new Date()) {
     add('Radio icon: ' + icon, 'Icon backup: ' + (fs.existsSync(backup) ? 'present' : 'none'), '');
     add('Music apps running: ' + (runningPlayers().join(', ') || 'none (Spotify / Spotifast not open)'), '');
 
-    add('== mods folder', ...listing(mods), '');
-    add('== plugins folder', ...listing(path.resolve(mods, '..', 'plugins')), '');
+    const modsDir = path.resolve(mods, '..', 'mods');
+    const pluginsDir = path.resolve(mods, '..', 'plugins');
+    add('== target folder (' + path.basename(mods) + ')', ...listing(mods), '');
+    for (const [label, dir] of [['mods', modsDir], ['plugins', pluginsDir]]) {
+        if (dir.toLowerCase() !== path.resolve(mods).toLowerCase())
+            add('== ' + label + ' folder', ...listing(dir), '');
+    }
 
-    const logFile = path.join(mods, 'ViceHook.log');
-    if (fs.existsSync(logFile)) {
-        const log = fs.readFileSync(logFile, 'utf8').split(/\r?\n/);
-        const wanted = /vicewave|spotify radio|spotify-radio|\[Kerosene\] addon|plugin .* loaded|error|fail|crash/i;
-        add('== ViceHook.log: ViceWave, add-on and error lines (' + log.length + ' lines in total)');
-        add(...log.filter(line => wanted.test(line)).slice(-600).map(line => '  ' + line), '');
-        add('== ViceHook.log: last 150 lines', ...log.slice(-150).map(line => '  ' + line));
-    } else add('== ViceHook.log not found in the mods folder (start the game once first)');
+    const logCandidates = [
+        path.join(mods, 'ViceHook.log'),
+        path.resolve(mods, '..', 'ViceHook.log'),
+        path.resolve(mods, '..', 'vise.log'),
+    ];
+    const seenLogs = new Set();
+    const foundLogs = logCandidates.filter(file => {
+        const key = file.toLowerCase();
+        if (seenLogs.has(key)) return false;
+        seenLogs.add(key);
+        return fs.existsSync(file);
+    });
+    if (foundLogs.length) {
+        const wanted = /vicewave|spotify radio|spotify-radio|\[Kerosene\]|plugin .* loaded|loaded plain ASI|ViceHook|error|fail|crash/i;
+        for (const logFile of foundLogs) {
+            const name = path.basename(logFile);
+            const log = fs.readFileSync(logFile, 'utf8').split(/\r?\n/);
+            add('== ' + name + ' (' + logFile + '): ViceWave, add-on and error lines (' + log.length + ' lines in total)');
+            add(...log.filter(line => wanted.test(line)).slice(-600).map(line => '  ' + line), '');
+            add('== ' + name + ': last 150 lines', ...log.slice(-150).map(line => '  ' + line), '');
+        }
+    } else add('== ViceHook.log / vise.log not found (start the game once first)');
     return lines.join('\r\n') + '\r\n';
 }
 
