@@ -45,6 +45,7 @@ Get **ViceWave v1.7.1** from the [v1.7.1 Release Page](https://github.com/Yannam
 | Installer | Direct Download | VirusTotal | Best For |
 |---|---|---|---|
 | **GUI Windows Installer (`.msi`)** *(Recommended)* | [ViceWave-1.7.1-Setup.msi](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.7.1/ViceWave-1.7.1-Setup.msi) (19.2 MB) | [0 / 61](https://www.virustotal.com/gui/file/32e357de55353a0cc07543247487350c6947901b4fe005ca96d4996b22c500bb) | Zero Node.js or runtime needed, all-new dark frameless **English / Español** wizard (`ViceWave Setup`), auto-detected PC builds, Install / Update / Uninstall & built-in auto-updater |
+| **Kerosene Workshop / Direct Addon (`.zip`)** | [ViceWave-1.7.1-Kerosene-Workshop.zip](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.7.1/ViceWave-1.7.1-Kerosene-Workshop.zip) (19.6 MB) | [0 / 67](https://www.virustotal.com/gui/file/4785b15ffe44331d444f7710e2b132cfd9ac254285ea3095b785b88e5d8cc484) | Clean Kerosene API 1.3 Workshop package (`SpotifyRadio.asi` + `custom-index.dat` + `ViceWaveStation`, no `.bat`/`.msi`) for `kerosene.gg/workshop` & Kerosene's addon installer |
 | **Portable `.bat` Installer (`.zip`)** | [ViceWave-1.7.1-win64.zip](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.7.1/ViceWave-1.7.1-win64.zip) (20.3 MB) | [0 / 66](https://www.virustotal.com/gui/file/276baeba63b88bc677a02be871dfd30290494ef12ab5ee6479cd7f4fcb877af1) | Classic `Install ViceWave.bat` or manual drag-and-drop install |
 
 ### Option 1: GUI `.msi` Installer (Recommended)
@@ -80,6 +81,7 @@ By hand you don't get the patched radio-wheel icon (setup changes one game UI fi
 | File | SHA-256 |
 |---|---|
 | `ViceWave-1.7.1-Setup.msi` | `32e357de55353a0cc07543247487350c6947901b4fe005ca96d4996b22c500bb` |
+| `ViceWave-1.7.1-Kerosene-Workshop.zip` | `4785b15ffe44331d444f7710e2b132cfd9ac254285ea3095b785b88e5d8cc484` |
 | `ViceWave-1.7.1-win64.zip` | `276baeba63b88bc677a02be871dfd30290494ef12ab5ee6479cd7f4fcb877af1` |
 | `SpotifyRadio.asi` (Kerosene Edition) | `3977f258e40ab165b48b96b8962b3148b0c9cc2feecdc5632263fcdca61dd430` |
 | `ViceWaveStandalone.asi` (Standalone Edition) | `4b49309abe58ef91edb38b828b6c244f1bf2b7b3b8dc23cd998487ff87288238` |
