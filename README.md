@@ -40,26 +40,26 @@ Ten seconds of driving with Vice Spotify on. Click it for the full clip (1:24, 7
 
 ## Download and install
 
-Get **ViceWave v1.7.0** from the [v1.7 Release Page](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.7). Both installers include **Kerosene Edition** (`SpotifyRadio.asi`) and **Standalone Edition — No Kerosene** (`ViceWaveStandalone.asi`):
+Get **ViceWave v1.7.1** from the [v1.7.1 Release Page](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v1.7.1). Both installers include **Kerosene Edition** (`SpotifyRadio.asi`) and **Standalone Edition — No Kerosene** (`ViceWaveStandalone.asi`):
 
 | Installer | Direct Download | VirusTotal | Best For |
 |---|---|---|---|
-| **GUI Windows Installer (`.msi`)** *(Recommended)* | [ViceWave-1.7.0-Setup.msi](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.7/ViceWave-1.7.0-Setup.msi) (19.2 MB) | [0 / 38](https://www.virustotal.com/gui/file/b94e4f71e3a671a4aa8a5782184f3a498af4695a3b9ddf9fe1bdf06fdccb04e1) | Zero Node.js or runtime needed, bilingual **English / Español** GUI (`ViceWaveStudio`), one-click Kerosene or Standalone setup |
-| **Portable `.bat` Installer (`.zip`)** | [ViceWave-1.7.0-win64.zip](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.7/ViceWave-1.7.0-win64.zip) (20.3 MB) | [0 / 67](https://www.virustotal.com/gui/file/54ca9f45b05b713c9bc1398609ea08ac7e77daa6a6fef19ebbefce4cf3ca2f68) | Classic `Install ViceWave.bat` or manual drag-and-drop install |
+| **GUI Windows Installer (`.msi`)** *(Recommended)* | [ViceWave-1.7.1-Setup.msi](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.7.1/ViceWave-1.7.1-Setup.msi) (19.2 MB) | [0 / 61](https://www.virustotal.com/gui/file/32e357de55353a0cc07543247487350c6947901b4fe005ca96d4996b22c500bb) | Zero Node.js or runtime needed, all-new dark frameless **English / Español** wizard (`ViceWave Setup`), auto-detected PC builds, Install / Update / Uninstall & built-in auto-updater |
+| **Portable `.bat` Installer (`.zip`)** | [ViceWave-1.7.1-win64.zip](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v1.7.1/ViceWave-1.7.1-win64.zip) (20.3 MB) | [0 / 66](https://www.virustotal.com/gui/file/276baeba63b88bc677a02be871dfd30290494ef12ab5ee6479cd7f4fcb877af1) | Classic `Install ViceWave.bat` or manual drag-and-drop install |
 
 ### Option 1: GUI `.msi` Installer (Recommended)
 
-1. Close the game and run **`ViceWave-1.7.0-Setup.msi`** *(if Windows SmartScreen shows "Unknown publisher" on the unsigned `.msi`, click **More info -> Run anyway**)*.
-2. **ViceWave Setup** launches automatically on Finish (switch between **English** and **Español** in the bottom-left).
-3. Choose **Kerosene Edition** (`SpotifyRadio.asi`) or **Standalone (No Kerosene)** (`ViceWaveStandalone.asi`).
-4. Select your game folder and emulator folder (or click **Scan** to auto-detect **VODKA**, **LARP**, **LARP More Better (VISE)**, **SHADDER**, **Kelvaroq (VISE)**, **ZonX**, **VIctory**, **Darner**, **Foxhound**, or **Ocean Drive**), then click **Install ViceWave**.
+1. Close the game and run **`ViceWave-1.7.1-Setup.msi`** *(if Windows SmartScreen shows "Unknown publisher" on the unsigned `.msi`, click **More info -> Run anyway**)*.
+2. **ViceWave Setup** launches automatically on Finish (switch between **English** and **Español** in the top-right).
+3. Select your detected build under **On this PC** (auto-detects **VODKA**, **LARP**, **LARP More Better (VISE)**, **SHADDER**, **Kelvaroq (VISE)**, **ZonX**, **VIctory**, **Darner**, **Foxhound**, and **Ocean Drive**), or click **Browse folder...**.
+4. Click **Install ViceWave** (or **Update, switch edition, or uninstall** / **Customize station & settings** to manage existing installs).
 5. Launch the game and tune to **Vice Spotify**:
    - **Standalone Edition:** Press **`Ctrl + F7`** (keyboard) or **`RB + D-Pad Down`** (controller) to open the animated in-game live editor.
    - **Kerosene Edition:** Open **Kerosene > Addons > ViceWave** and switch on **Enabled**.
 
 ### Option 2: Classic `.bat` Installer (`.zip`)
 
-1. Close the game, extract **`ViceWave-1.7.0-win64.zip`**, and run **Install ViceWave.bat**.
+1. Close the game, extract **`ViceWave-1.7.1-win64.zip`**, and run **Install ViceWave.bat**.
 2. Paste or drag your game folder and emulator folder; setup auto-detects `mods\` or VISE `plugins\`, backs up old radio add-ons, installs ViceWave + Game Mixer packet index, and patches the WKTT radio icon with a backup.
 
 ViceRPF isn't needed.
@@ -79,11 +79,11 @@ By hand you don't get the patched radio-wheel icon (setup changes one game UI fi
 
 | File | SHA-256 |
 |---|---|
-| `ViceWave-1.7.0-Setup.msi` | `b94e4f71e3a671a4aa8a5782184f3a498af4695a3b9ddf9fe1bdf06fdccb04e1` |
-| `ViceWave-1.7.0-win64.zip` | `54ca9f45b05b713c9bc1398609ea08ac7e77daa6a6fef19ebbefce4cf3ca2f68` |
-| `SpotifyRadio.asi` (Kerosene Edition) | `9f93dd9011c950e779955f95a58df74b00ae7f77a72b148f1868518d2a2dd0fa` |
-| `ViceWaveStandalone.asi` (Standalone Edition) | `dbf9c2694deac31bef2d235182b6110a8e643363f6b2980f3d4f308df19ce5c9` |
-| `ViceWaveStudio.exe` | `2fcb569751c6a20db50e4f1af3c55f23bfc103da8c4de8006cfdb94d3122ac0c` |
+| `ViceWave-1.7.1-Setup.msi` | `32e357de55353a0cc07543247487350c6947901b4fe005ca96d4996b22c500bb` |
+| `ViceWave-1.7.1-win64.zip` | `276baeba63b88bc677a02be871dfd30290494ef12ab5ee6479cd7f4fcb877af1` |
+| `SpotifyRadio.asi` (Kerosene Edition) | `3977f258e40ab165b48b96b8962b3148b0c9cc2feecdc5632263fcdca61dd430` |
+| `ViceWaveStandalone.asi` (Standalone Edition) | `4b49309abe58ef91edb38b828b6c244f1bf2b7b3b8dc23cd998487ff87288238` |
+| `ViceWaveStudio.exe` | `4fc6da418d29b212f56c5cc60c678a374507bee06f95fa321fb4f52876eb0724` |
 | `custom-index.lsix` (Game Mixer packet index) | `168c7aa6f509d99be57b4357eda9532d20d39670937266fb7b17df131b10963c` |
 
 Verify in PowerShell with `Get-FileHash <file>` and compare against `SHA256SUMS.txt` on the release.

@@ -5,7 +5,7 @@ rem with inc\natives.h.
 setlocal
 cd /d "%~dp0"
 setlocal EnableDelayedExpansion
-echo(!CMDCMDLINE!| "%SystemRoot%\System32\findstr.exe" /I /C:"/c \"" >nul && (endlocal & set "PAUSE_AT_END=1") || endlocal
+echo(!CMDCMDLINE!| "%SystemRoot%\System32\findstr.exe" /I /C:"/c " >nul && (endlocal & set "PAUSE_AT_END=1") || endlocal
 rem The compiler: from an x64 Native Tools prompt, or found with vswhere like Kerosene's own build.bat.
 where cl >nul 2>&1 && goto have_cl
 set "VCVARS="
