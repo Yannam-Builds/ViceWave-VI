@@ -50,7 +50,7 @@ ViceWave itself is GPL-3.0 (LICENSE). Both editions are included:
   - Standalone Edition: payload\ViceWaveStandalone.asi (no Kerosene required, live ViceWave.ini)
 
 Optional external tools installed separately:
-  Kerosene with ViceHook: https://github.com/ACDevkit/Kerosene/releases/tag/v0.14.1-alpha
+  Kerosene with ViceHook: https://github.com/ACDevkit/Kerosene/releases/tag/v0.14.2-alpha
   yt-dlp: https://github.com/yt-dlp/yt-dlp/releases
   FFmpeg: https://ffmpeg.org/download.html
 

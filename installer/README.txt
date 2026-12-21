@@ -10,7 +10,7 @@ Install (or update from an older version)
    LARP More Better, SHADDER, Kelvaroq, VIctory, Darner, Foxhound, Ocean
    Drive, or their .exe / mods / plugins folder). Setup automatically
    detects your runner layout (ViceHook mods\ or VISE plugins\), installs
-   missing Kerosene 0.14.1-alpha from the official release, and checks
+   missing Kerosene 0.14.2-alpha from the official release, and checks
    FFmpeg and yt-dlp through WinGet.
 4. Review the detected build and target folder, then confirm. Setup backs
    up any conflicting old radio add-on, patches the WKTT wheel icon with a

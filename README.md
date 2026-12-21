@@ -239,7 +239,7 @@ Items tagged **EXP** in the menu are untested or only partly tested. Switch them
 
 ## What's new in 1.6
 
-- **Multi-runner support + auto-detecting setup**: VODKA, LARP, LARP More Better (both ViceHook `bin\mods` and VISE `bin\plugins`), SHADDER (`engine\mods`), Kelvaroq (both VISE `vise-kelvaroq\plugins` and standalone `mods`), plus VIctory, Darner, Foxhound, and Ocean Drive. Paste or drag your build folder (or runner `.exe`) into `Install ViceWave.bat` and setup detects the exact layout, installs Kerosene `0.14.1-alpha` into the right spot, and patches cleanly.
+- **Multi-runner support + auto-detecting setup**: VODKA, LARP, LARP More Better (both ViceHook `bin\mods` and VISE `bin\plugins`), SHADDER (`engine\mods`), Kelvaroq (both VISE `vise-kelvaroq\plugins` and standalone `mods`), plus VIctory, Darner, Foxhound, and Ocean Drive. Paste or drag your build folder (or runner `.exe`) into `Install ViceWave.bat` and setup detects the exact layout, installs Kerosene `0.14.2-alpha` into the right spot, and patches cleanly.
 - **Dynamic WKTT detection + runner detour support**: dynamically locates WKTT across unlocked stations (fixing saves and VISE custom-radio setups where slot order shifts) and accepts runner inline detours on the game's lock functions (`LARP_LOCK_SHARD` / `SysDependency futex` on LARP More Better, SHADDER, and `vodka-rdna`).
 - **Zero-config Windows per-app auto-routing**: **Auto-Route App Audio** (on by default) automatically moves your playing music app to a silent Windows output while Vice Spotify plays and restores it on pause or exit.
 - **Dynamic album-art accent theming**: the animated player card and radio wheel seek strip smoothly tint to match the current track's album cover.
@@ -274,7 +274,7 @@ Items tagged **EXP** in the menu are untested or only partly tested. Switch them
 ## Requirements
 
 - Windows 10 or 11, x64. WinGet installs missing Windows tools, or you can install the prerequisites separately.
-- A runner with ViceHook and [Kerosene](https://github.com/ACDevkit/Kerosene) 0.14.1-alpha (setup can install it).
+- A runner with ViceHook and [Kerosene](https://github.com/ACDevkit/Kerosene) 0.14.2-alpha (setup can install it).
 - Any app that shows in Windows' media controls: Spotify, Spotifast, a browser tab, VLC.
 
 Tested on VODKA, LARP More Better (VISE), SHADDER, and Kelvaroq (VISE) with Kerosene and ViceHook/VISE. Other Kerosene builds (LARP, VIctory, Darner, Foxhound, Ocean Drive) are auto-detected too. ViceWave checks the game code it reads before using it, and turns a feature off rather than guessing when something doesn't match. If something misbehaves, run **Make ViceWave Log.bat** and attach the file it saves to an issue.

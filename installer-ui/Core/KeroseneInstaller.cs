@@ -22,9 +22,9 @@ namespace ViceWaveStudio.Core
 
     public static class KeroseneInstaller
     {
-        public const string RecommendedVersion = "0.14.1-alpha";
-        private const string ShaLarp = "cdd5b6b7faf4a0910d88f38998e672f046ccd4d1078aecd63ff1d76476922c6d";
-        private const string ShaVictoryDarner = "f358337d6b7fde7eedaf416b7ac21fe901acece8d6493a6601d00a7c497d0c7a";
+        public const string RecommendedVersion = "0.14.2-alpha";
+        private const string ShaLarp = "66e75693733d5f0900007d3d38be8c2af951f5146ad56c8ba6ebf31615f22456";
+        private const string ShaVictoryDarner = "795374e9c9d84b3a0470026432a3198b2f6694ad4a0e81983f935cd711bd38cf";
 
         private static bool HasViseBridge(string dir) =>
             File.Exists(Path.Combine(dir, "ViceHook.dll")) &&
