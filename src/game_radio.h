@@ -1,6 +1,6 @@
 #pragma once
 
-// GTA VI 1.0.2.1: ViceWave heard through the game's own audio.
+// VC 1.0.2.1: ViceWave heard through the game's own audio.
 //
 // WKTT's replacement station builds its own independent TrackList carrying the Vault's long show
 // (wktt_station.h), so the game streams a real 48 kHz stereo Opus recording on Vice Spotify.

@@ -1,6 +1,6 @@
 # Road to ViceWave 2.0
 
-Goal: everything GTA6 Custom Radio 1.9.2 does, as a Kerosene add-on, written from scratch. Their repository has
+Goal: everything version 1.9.2 of the reference custom radio mod does, as a Kerosene add-on, written from scratch. Their repository has
 no licence, so we read it to learn what the game does and write our own code; nothing is copied. Third-party
 libraries with their own licences (MinHook, stb_vorbis, dr_libs) may be bundled with their licence files.
 

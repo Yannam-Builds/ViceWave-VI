@@ -280,7 +280,7 @@ std::string lower(std::string text) {
     return text;
 }
 
-// A downloaded video's title without its extras: "(Official Video)", "[Lyrics]", "[From GTA VI: The Album]",
+// A downloaded video's title without its extras: "(Official Video)", "[Lyrics]", "[From the soundtrack]",
 // "feat. X". Every bracketed part goes; the plain search below still finds songs whose real name has brackets.
 std::string cleanTitle(const std::string& title) {
     std::string out;
