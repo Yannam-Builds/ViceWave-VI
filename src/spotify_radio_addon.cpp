@@ -1094,14 +1094,18 @@ void rules() {
         const int tuned = AUDIO::GET_PLAYER_RADIO_STATION_INDEX();
         bool useCarrier = false;
         if (g_nativeAudio && !g_libraryData.empty()) {
-            std::wstring indexPath = g_libraryData + L"\\custom-index.lsix";
-            if (GetFileAttributesW(indexPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-                const auto folder = online_import::addonFolder();
-                if (!folder.empty()) {
-                    const std::wstring fallback = folder + L"Kerosene\\addons\\local.pranav.spotify-radio\\custom-index.lsix";
-                    if (GetFileAttributesW(fallback.c_str()) != INVALID_FILE_ATTRIBUTES) indexPath = fallback;
-                }
+            std::wstring indexPath;
+            const auto folder = online_import::addonFolder();
+            const std::wstring candidates[] = {
+                g_libraryData + L"\\custom-index.dat",
+                g_libraryData + L"\\custom-index.lsix",
+                folder.empty() ? std::wstring{} : folder + L"Kerosene\\addons\\local.pranav.spotify-radio\\custom-index.dat",
+                folder.empty() ? std::wstring{} : folder + L"Kerosene\\addons\\local.pranav.spotify-radio\\custom-index.lsix"
+            };
+            for (const auto& c : candidates) {
+                if (!c.empty() && GetFileAttributesW(c.c_str()) != INVALID_FILE_ATTRIBUTES) { indexPath = c; break; }
             }
+            if (indexPath.empty()) indexPath = g_libraryData + L"\\custom-index.dat";
             try { useCarrier = game_radio::attach(indexPath); }
             catch (...) {}
             if (!useCarrier && !g_carrierReported) {
@@ -1630,7 +1634,9 @@ void loadStationName() {
     const auto folder = online_import::addonFolder();
     if (folder.empty()) return;
     FILE* file = nullptr;
-    if (_wfopen_s(&file, (folder + L"ViceWaveStation\\station.ini").c_str(), L"rb") != 0) return;
+    if (_wfopen_s(&file, (folder + L"ViceWaveStation\\station.ini").c_str(), L"rb") != 0 &&
+        _wfopen_s(&file, (folder + L"Kerosene\\addons\\local.pranav.spotify-radio\\ViceWaveStation\\station.ini").c_str(), L"rb") != 0)
+        return;
     char line[256];
     while (fgets(line, sizeof line, file)) {
         char* key = line;
@@ -2814,6 +2820,29 @@ BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID reserved) {
     return TRUE;
 }
 #else
+#ifndef KEROSENE_ADDON_MANIFEST
+typedef struct KeroseneAddonManifestV1 {
+    uint32_t magic;
+    uint32_t size;
+    uint32_t abi_major, abi_minor;
+    char id[64 + 1];
+    char name[96 + 1];
+    char version[32 + 1];
+} KeroseneAddonManifestV1;
+#define KEROSENE_MANIFEST_MAGIC 0x314D414Bu
+#define KEROSENE_ADDON_MANIFEST(id, name, version, abi_minor_) \
+    extern "C" KEROSENE_EXPORT const KeroseneAddonManifestV1 kerosene_addon_manifest = { \
+        KEROSENE_MANIFEST_MAGIC, sizeof(KeroseneAddonManifestV1), KEROSENE_ADDON_ABI_MAJOR, (abi_minor_), id, name, version}
+#endif
+#ifndef KEROSENE_ADDON_REQUIRES
+enum { KEROSENE_MAX_REQUIRE = 128 };
+#define KEROSENE_ADDON_REQUIRES(...) \
+    extern "C" KEROSENE_EXPORT const char kerosene_addon_requires[][KEROSENE_MAX_REQUIRE] = {__VA_ARGS__, ""}
+#endif
+
+KEROSENE_ADDON_MANIFEST("local.pranav.spotify-radio", "ViceWave", "1.7.1", 1);
+KEROSENE_ADDON_REQUIRES("kerosene >= 0.13.5");
+
 extern "C" {
 KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* out) {
     out->abi_major = KEROSENE_ADDON_ABI_MAJOR;
