@@ -1,0 +1,25 @@
+#pragma once
+// ViceWave as an app on the in-game phone: the tile, the buttons while it is open, and its screen (phone_ui.h) handed to
+// ViceHook. Needs ViceHook 0.26.0 (phoneAppAdd, phoneScreenShow, phoneFocusedApp and the phone_select event); on an
+// older one start() says so and nothing else happens. Everything is called from the script thread.
+#include "phone_ui.h"
+
+namespace phone_app {
+
+using LogFn = void (*)(const char* line);
+
+struct Input {
+    unsigned short buttons = 0;   // getPadState's
+    bool keyboard = false;        // the game window is in front
+};
+
+bool start(LogFn log);            // false: this ViceHook or game build can't have a phone app
+void stop();
+void tick(unsigned long long now, const Input& input);
+bool open();                      // the app is on the phone's screen
+bool wantsModel(unsigned long long now);   // time for a fresh setModel (often while open, else never)
+void setModel(phone_ui::Model model);
+void openFolder(const std::wstring& path);       // on the page that picks the music folder
+bool take(phone_ui::Action& action);       // the next thing the player asked for
+
+}  // namespace phone_app

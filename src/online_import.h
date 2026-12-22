@@ -10,8 +10,11 @@ namespace online_import {
 // One explicit download at a time. The child process does all network and conversion work.
 inline HANDLE job = nullptr, process = nullptr;
 inline const char* message = "Idle";
+inline bool succeeded = false;        // how the last one ended
 inline const char* failure = "Import failed.";
 inline char detail[200] = "";        // the failure in words, from the tool's last ERROR line
+inline bool wholeList = false;        // the one running, or the last one, was a playlist
+inline int saved = 0, missed = 0;     // of a playlist's songs, once it has ended
 inline std::wstring logPath;          // %TEMP%\ViceWave-import.log: the tool's whole output, kept for the last run
 
 inline bool supportedUrl(const std::wstring& url) {
@@ -24,7 +27,7 @@ inline bool supportedUrl(const std::wstring& url) {
     if (slash == std::wstring::npos || slash + 1 == url.size()) return false;
     const auto host = url.substr(std::size(scheme) - 1, slash - (std::size(scheme) - 1));
     for (const wchar_t* allowed : {L"www.youtube.com", L"youtube.com", L"music.youtube.com",
-             L"youtu.be"})
+             L"m.youtube.com", L"youtu.be"})
         if (_wcsicmp(host.c_str(), allowed) == 0) return true;
     return false;
 }
@@ -183,6 +186,8 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
              std::wstring(L"--no-overwrites"), std::wstring(L"--windows-filenames"),
              std::wstring(L"--socket-timeout"), std::wstring(L"15"), std::wstring(L"--retries"), std::wstring(L"3"),
              std::wstring(L"--fragment-retries"), std::wstring(L"3"), std::wstring(L"--newline"),
+             std::wstring(L"--encoding"), std::wstring(L"utf-8"), std::wstring(L"--progress-template"),
+             std::wstring(L"download:VW|%(progress._percent_str)s\t%(info.playlist_autonumber)s\t%(info.n_entries)s\t%(info.playlist_title)s\t%(info.title)s"),
              std::wstring(L"--extract-audio"), std::wstring(L"--audio-format"), std::wstring(L"mp3"),
              std::wstring(L"--embed-metadata"), std::wstring(L"--max-filesize"), std::wstring(L"100M"),
              std::wstring(L"--ffmpeg-location"), ffmpeg, std::wstring(L"--paths"), output,
@@ -192,6 +197,7 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
         argument(command, L"--yes-playlist");
         argument(command, L"--playlist-end");
         argument(command, std::to_wstring(playlistLimit));
+        argument(command, L"--ignore-errors");     // one song that is gone doesn't end the rest
     } else argument(command, L"--no-playlist");
     const auto node = executable(L"node.exe");
     if (!node.empty()) {
@@ -248,6 +254,7 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
     argument(command, L"--");
     argument(command, url);
 
+    wholeList = playlistLimit > 0;
     launch(downloader, command, folder, "Downloading...", "Import failed. Check the URL and update yt-dlp if needed.");
 }
 
@@ -294,7 +301,31 @@ inline void startServer(const wchar_t* kind, const std::wstring& data, const std
     }
     std::wstring command;
     for (const auto& value : {node, script, std::wstring(kind), config, folder}) argument(command, value);
+    wholeList = false;
     launch(node, command, folder, "Synchronizing server library...", "Server import failed. Check the connection and private configuration.");
+}
+
+// How a playlist's songs went, from the tool's whole output: each has a part of its own there.
+inline void tally(const std::string& text) {
+    saved = missed = 0;
+    constexpr char item[] = "Downloading item ";
+    for (size_t at = text.find(item); at != std::string::npos;) {
+        const size_t next = text.find(item, at + sizeof item);
+        const auto part = text.substr(at, next == std::string::npos ? next : next - at);
+        const bool bad = part.find("ERROR:") != std::string::npos || part.find("File is larger than max-filesize") != std::string::npos;
+        ++(bad ? missed : saved);
+        at = next;
+    }
+}
+inline void countList() {
+    saved = missed = 0;
+    FILE* fp = nullptr;
+    if (logPath.empty() || _wfopen_s(&fp, logPath.c_str(), L"rb") || !fp) return;
+    std::string text;
+    char buffer[16384];
+    for (size_t n; text.size() < (32u << 20) && (n = fread(buffer, 1, sizeof buffer, fp)) > 0;) text.append(buffer, n);
+    fclose(fp);
+    tally(text);
 }
 
 // The last "ERROR:" line of the tool's log, in words a player can act on.
@@ -333,7 +364,10 @@ inline bool poll() {
     DWORD code = 1;
     GetExitCodeProcess(process, &code);
     closeHandles();
-    if (code == 0) message = "Import finished. The library will rescan.";
+    if (wholeList) countList();
+    // A playlist with a few songs gone ends as an error, but the others are there.
+    succeeded = code == 0 || (wholeList && saved > 0);
+    if (succeeded) message = "Import finished. The library will rescan.";
     else {
         explainFailure();
         message = detail[0] ? detail : failure;

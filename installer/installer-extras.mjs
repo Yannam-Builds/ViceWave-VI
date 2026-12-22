@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
-export const recommendedKerosene = '0.14.2-alpha';
+export const recommendedKerosene = '0.14.5-alpha';
 
 // <build>\ViceWaveTools, beside the mods folder: kept out of mods\ so no loader or asset overlay looks at it.
 export function toolsFolder(mods) {
@@ -72,8 +72,8 @@ export function olderThan(version, than) {
 }
 
 const keroseneAssets = {
-    larp: '66e75693733d5f0900007d3d38be8c2af951f5146ad56c8ba6ebf31615f22456',
-    'victory-darner': '795374e9c9d84b3a0470026432a3198b2f6694ad4a0e81983f935cd711bd38cf',
+    larp: '499cdbd3e5a0d3d32eba5689a3531c4bdc996dbf641d42320f0de3c4d23463ea',
+    'victory-darner': 'ce689909c35354b866cee9a7a6c0a6d971aae7e514cb49cc9e73d9bf37ecb961',
 };
 
 function hasViseBridge(dir) {

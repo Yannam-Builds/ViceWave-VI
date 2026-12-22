@@ -30,6 +30,7 @@
 #include <vector>
 #include "player.h"
 #include "loudness.h"
+#include "song_info.h"
 #include "synced_lyrics.h"
 
 #define STB_VORBIS_HEADER_ONLY
@@ -332,6 +333,7 @@ struct Song {
     Mood mood = Mood::Normal;
     double seconds = 0;
     unsigned long long size = 0, modified = 0;
+    bool tagged = false;          // the file names itself
 };
 
 Mood moodFromPath(const std::wstring& root, const std::wstring& full) {
@@ -372,8 +374,26 @@ const char* moodLabel(Mood m) {
     }
 }
 
+// What YouTube says about an imported song, where the file itself has no tags.
+void nameFromYouTube(Song& s, const song_info::Known& known) {
+    if (s.tagged || known.title.empty()) return;
+    const auto n = song_info::split(song_info::toWide(known.title), song_info::toWide(known.author));
+    s.title = utf8(n.title);
+    s.artist = utf8(n.artist);
+    if (s.album.empty()) s.album = utf8(n.album);
+}
+
 // "Artist - Title.mp3" when the file has no tags
 void nameFromFile(Song& s) {
+    s.tagged = !s.title.empty();
+    if (!s.tagged && !song_info::videoId(s.path).empty()) {
+        std::wstring name = s.path.substr(s.path.find_last_of(L"\\/") + 1);
+        const auto n = song_info::split(name.substr(0, name.find_last_of(L'.')), L"");
+        s.title = utf8(n.title);
+        if (s.artist.empty()) s.artist = utf8(n.artist);
+        if (s.album.empty()) s.album = utf8(n.album);
+        return;
+    }
     std::wstring base = s.path.substr(s.path.find_last_of(L"\\/") + 1);
     const auto dot = base.find_last_of(L'.');
     if (dot != std::wstring::npos) base.resize(dot);
@@ -467,7 +487,7 @@ public:
     Settings cfg;
     std::mutex lock;                  // everything below
     std::condition_variable wake;
-    std::thread worker, measurer;
+    std::thread worker, measurer, finder;
     bool quit = false;
 
     std::vector<Song> songs;
@@ -491,6 +511,8 @@ public:
     size_t xfadeDone = 0, xfadeTotal = 0;
     Mood requestedMood = Mood::Normal, activeMood = Mood::Normal;
     int moodCounts[5]{};
+    std::set<int> scope;                  // when not empty, the queue holds only these songs (an album or artist picked)
+    std::shared_ptr<const std::vector<SongInfo>> listed;   // library()'s snapshot, dropped when the songs change
     std::mutex ringLock;                  // held only for the microsecond ring copy, never during decode/disk I/O
     std::vector<short> ring = std::vector<short>(kRingFrames * 2);
     std::atomic<unsigned long long> written{0}, consumed{0};   // frames
@@ -515,11 +537,13 @@ public:
         return moodCounts[1] > 0 || moodCounts[2] > 0 || moodCounts[3] > 0 || moodCounts[4] > 0;
     }
     Mood effectiveMood() const {
+        if (!scope.empty()) return Mood::Normal;   // your own pick wins over the mood folders
         if (!cfg.dynamicMood || requestedMood == Mood::Normal) return Mood::Normal;
         return moodCounts[static_cast<int>(requestedMood)] > 0 ? requestedMood : Mood::Normal;
     }
     bool matchesActiveMood(const Song& s) const {
         if (s.path.empty()) return false;
+        if (!scope.empty()) return scope.count(int(&s - songs.data())) > 0;
         return activeMood == Mood::Normal || s.mood == activeMood;
     }
     void clearNext() {
@@ -539,7 +563,8 @@ public:
         order.clear();
         for (int i = 0; i < int(songs.size()); ++i)
             if (matchesActiveMood(songs[i])) order.push_back(i);
-        if (order.empty()) {   // safety fallback if mood folder emptied
+        if (order.empty()) {   // safety fallback if the mood folder or the picked songs are gone
+            scope.clear();
             activeMood = Mood::Normal;
             for (int i = 0; i < int(songs.size()); ++i) if (!songs[i].path.empty()) order.push_back(i);
         }
@@ -592,6 +617,7 @@ public:
         std::set<std::wstring> known;
         { std::lock_guard<std::mutex> g(lock); for (auto& kv : byPath) known.insert(kv.first); }
         std::vector<Song> fresh;
+        const auto youtube = song_info::load(data);
         for (auto& f : files) {
             if (known.count(lower(f))) continue;
             Song s;
@@ -603,6 +629,10 @@ public:
             }
             readTags(s);   // outside the lock: tags can be slow on big folders
             s.cover = coverBeside(s.path);
+            if (const auto id = song_info::videoId(s.path); !id.empty()) {
+                if (const auto k = youtube.find(id); k != youtube.end()) nameFromYouTube(s, k->second);
+                if (const auto file = song_info::coverFile(data, id); s.cover.empty() && song_info::exists(file)) s.cover = file;
+            }
             s.lyrics = readLyrics(s.path);
             s.mood = moodFromPath(music, s.path);
             fresh.push_back(std::move(s));
@@ -622,6 +652,7 @@ public:
             if (nextSong == i && !xfadeActive) clearNext();
             removed = true;
         }
+        if (!fresh.empty() || removed) listed.reset();
         const bool first = !ready;
         for (auto& s : fresh) {
             const int id = int(songs.size());
@@ -1002,6 +1033,57 @@ public:
     }
 
     // background loudness measurement: one song at a time, low priority
+    // Third thread: names and covers for songs imported from YouTube, one at a time, each asked for once.
+    void lookUp() {
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        CreateDirectoryW((data + L"\\covers").c_str(), nullptr);
+        std::map<std::wstring, song_info::Known> known = song_info::load(data);
+        std::set<std::wstring> done;
+        int failures = 0;
+        unsigned long long shown = GetTickCount64();
+        bool changed = false;
+        std::unique_lock<std::mutex> l(lock);
+        while (!quit) {
+            std::wstring id, path;
+            bool needName = false, needCover = false;
+            const int count = int(songs.size());
+            for (int n = 0; cfg.lookUp && ready && n < count; ++n) {   // the song playing first
+                const auto& s = songs[size_t((n + std::max(decSong, 0)) % count)];
+                if (s.path.empty()) continue;
+                id = song_info::videoId(s.path);
+                if (id.empty() || done.count(id)) { id.clear(); continue; }
+                needName = !s.tagged && !known.count(id);
+                needCover = s.cover.empty();
+                if (needName || needCover) { path = s.path; break; }
+                done.insert(id);
+                id.clear();
+            }
+            const auto now = GetTickCount64();
+            if (changed && (id.empty() || now - shown > 8000)) { listed.reset(); changed = false; shown = now; }   // lists follow in batches
+            if (id.empty()) { wake.wait_for(l, std::chrono::seconds(3)); continue; }
+            l.unlock();
+            song_info::Known found;
+            const auto file = song_info::coverFile(data, id);
+            bool saved = song_info::exists(file);
+            const bool reached = (!needName || song_info::lookUp(id, found)) && (!needCover || saved || song_info::fetchCover(id, file, saved));
+            if (reached && needName) { known[id] = found; song_info::remember(data, id, found); }
+            l.lock();
+            if (reached) { done.insert(id); failures = 0; } else ++failures;
+            const auto it = byPath.find(lower(path));
+            if (reached && it != byPath.end()) {
+                auto& s = songs[size_t(it->second)];
+                if (needName) nameFromYouTube(s, found);
+                if (saved && s.cover.empty()) s.cover = file;
+                changed = true;
+            }
+            // Easy on the server; offline, wait longer and longer.
+            wake.wait_for(l, reached ? std::chrono::milliseconds(120) : std::chrono::milliseconds(std::min(300, 5 << std::min(failures, 6)) * 1000),
+                [&] { return quit; });
+        }
+        l.unlock();
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+
     void measure() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -1061,6 +1143,8 @@ void start(const std::wstring& musicFolder, const std::wstring& dataFolder, cons
     try {
         g->worker = std::thread([] { g->run(); });
         g->measurer = std::thread([] { g->measure(); });
+        song_info::begin();
+        g->finder = std::thread([] { g->lookUp(); });
     } catch (...) {
         stop();
         throw;
@@ -1073,7 +1157,9 @@ void stop() {
     if (!g) return;
     { const std::lock_guard<std::mutex> l(readerLock); audioPlayer = nullptr; }
     { std::lock_guard<std::mutex> l(g->lock); g->quit = true; }
+    song_info::cancel();
     g->wake.notify_all();
+    if (g->finder.joinable()) g->finder.join();
     if (g->worker.joinable()) g->worker.join();
     if (g->measurer.joinable()) g->measurer.join();
     delete g;
@@ -1126,6 +1212,67 @@ void seekTo(double t) {
         g->jump(it != g->order.end() ? int(it - g->order.begin()) : g->at, std::max(0.0, t));
     });
 }
+void playSong(int id, std::vector<int> scope) {
+    post([id, scope = std::move(scope)] {
+        const auto alive = [](int song) { return song >= 0 && song < int(g->songs.size()) && !g->songs[song].path.empty(); };
+        if (id >= 0 && !alive(id)) return;
+        g->scope.clear();
+        for (int song : scope) if (alive(song)) g->scope.insert(song);
+        g->repeatLeft = -1;
+        g->clearNext();
+        g->buildOrder(id);
+        if (g->order.empty()) return;
+        if (id >= 0 && g->at < 0) {   // outside the mood folder playing now: put it at the front
+            g->order.insert(g->order.begin(), id);
+            g->at = 0;
+        }
+        g->playing = true;
+        g->jump(std::max(g->at, 0), 0);
+    });
+}
+void playQueued(int id) {
+    post([id] {
+        const auto it = std::find(g->order.begin(), g->order.end(), id);
+        if (it == g->order.end()) return;
+        g->repeatLeft = -1;
+        g->playing = true;
+        g->jump(int(it - g->order.begin()), 0);
+    });
+}
+std::shared_ptr<const std::vector<SongInfo>> library() {
+    static const auto none = std::make_shared<const std::vector<SongInfo>>();
+    if (!g) return none;
+    std::lock_guard<std::mutex> l(g->lock);
+    if (!g->ready) return none;
+    if (!g->listed) {
+        auto list = std::make_shared<std::vector<SongInfo>>();
+        list->reserve(g->songs.size());
+        for (int i = 0; i < int(g->songs.size()); ++i) {
+            const auto& s = g->songs[i];
+            if (!s.path.empty()) list->push_back({i, s.title, s.artist, s.album, s.path, s.cover, s.seconds});
+        }
+        g->listed = std::move(list);
+    }
+    return g->listed;
+}
+Queue queue() {
+    Queue q;
+    if (!g) return q;
+    std::lock_guard<std::mutex> l(g->lock);
+    q.songs = g->order;
+    q.scoped = !g->scope.empty();
+    const int si = g->currentSegment();
+    const int song = si >= 0 ? g->segs[si].song : g->decSong;
+    const auto it = std::find(g->order.begin(), g->order.end(), song);
+    q.at = song >= 0 && it != g->order.end() ? int(it - g->order.begin()) : -1;
+    return q;
+}
+std::vector<lyrics::Line> songLyrics(const std::wstring& file) {
+    if (!g || file.empty()) return {};
+    std::lock_guard<std::mutex> l(g->lock);
+    const auto it = g->byPath.find(lower(file));
+    return it == g->byPath.end() ? std::vector<lyrics::Line>{} : g->songs[it->second].lyrics;
+}
 void repeat() {
     post([] {
         // the song heard may still be the one before the decoder's: repeat what you hear
@@ -1173,6 +1320,7 @@ bool removeCurrent(const std::wstring& expected) {
     say("removed %s -> removed-music", utf8(rel).c_str());
     g->byPath.erase(lower(from));
     g->songs[song].path.clear();
+    g->listed.reset();
     auto it = std::find(g->order.begin(), g->order.end(), song);
     int place = g->at;
     if (it != g->order.end()) { place = int(it - g->order.begin()); g->order.erase(it); }

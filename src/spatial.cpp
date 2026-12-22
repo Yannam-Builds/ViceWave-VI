@@ -230,7 +230,7 @@ struct Route {
     }
 };
 
-std::wstring pathForProcess(DWORD pid) {
+std::wstring fullPathForProcess(DWORD pid) {
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!process) return {};
     std::wstring path(32768, L'\0');
@@ -239,6 +239,11 @@ std::wstring pathForProcess(DWORD pid) {
     CloseHandle(process);
     if (!ok) return {};
     path.resize(size);
+    return path;
+}
+
+std::wstring pathForProcess(DWORD pid) {
+    const auto path = fullPathForProcess(pid);
     return path.substr(path.find_last_of(L"\\/") + 1);
 }
 
@@ -419,7 +424,7 @@ void scanAudioApps(IMMDeviceEnumerator& devices) {
             const bool active = state == AudioSessionStateActive;
             auto it = found.find(key);
             if (it == found.end()) {
-                found[key] = AudioApp{exe, friendlyAppLabel(exe), active};
+                found[key] = AudioApp{exe, friendlyAppLabel(exe), fullPathForProcess(pid), active};
             } else if (active) {
                 it->second.active = true;
             }

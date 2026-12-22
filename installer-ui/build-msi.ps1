@@ -1,6 +1,6 @@
 ﻿param(
-    [string]$Version = '1.7.1',
-    [string]$OutDir = 'Z:\Codex\workspaces\Kerosene-Addon\dist\vicewave-1.7.1'
+    [string]$Version = '2.0.0',
+    [string]$OutDir = 'Z:\Codex\workspaces\Kerosene-Addon\dist\vicewave-2.0.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,11 +46,11 @@ $notices = @"
 ViceWave $Version third-party notices
 
 ViceWave itself is GPL-3.0 (LICENSE). Both editions are included:
-  - Kerosene Edition: payload\SpotifyRadio.asi (live 9-page Kerosene menu)
+  - Kerosene Edition: payload\SpotifyRadio.asi (menu inside Kerosene)
   - Standalone Edition: payload\ViceWaveStandalone.asi (no Kerosene required, live ViceWave.ini)
 
 Optional external tools installed separately:
-  Kerosene with ViceHook: https://github.com/ACDevkit/Kerosene/releases/tag/v0.14.2-alpha
+  Kerosene with ViceHook: https://github.com/ACDevkit/Kerosene/releases/tag/v0.14.5-alpha
   yt-dlp: https://github.com/yt-dlp/yt-dlp/releases
   FFmpeg: https://ffmpeg.org/download.html
 

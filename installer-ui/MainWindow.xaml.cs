@@ -436,7 +436,9 @@ namespace ViceWaveStudio
             DetectionCard.Visibility = Visibility.Visible;
             if (_selected != null)
             {
-                BtnInstallKerosene.Visibility = Visibility.Collapsed;
+                bool tooOld = SelectedEdition == ViceWaveEdition.Kerosene && KeroseneInstaller.TooOld(_selected.KeroseneVersion);
+                BtnInstallKerosene.Visibility = tooOld ? Visibility.Visible : Visibility.Collapsed;
+                BtnInstallKerosene.Content = Strings.T(tooOld ? "BtnUpdateKerosene" : "BtnInstallKerosene");
                 DetectTitle.Text = _selected.BuildName;
                 DetectTitle.Foreground = (Brush)FindResource("AccentAmber");
 
@@ -445,6 +447,8 @@ namespace ViceWaveStudio
                     parts.Add(Strings.F("DetectKero", _selected.KeroseneVersion ?? Strings.T("DetectDetected")));
                 else
                     parts.Add(Strings.T("DetectStandaloneReady"));
+
+                if (tooOld) parts.Add(Strings.F("DetectKeroOld", KeroseneInstaller.RecommendedVersion));
 
                 if (_selected.OldAdapters.Count > 0)
                     parts.Add(Strings.F("DetectOldAdapters", _selected.OldAdapters.Count));
@@ -456,6 +460,7 @@ namespace ViceWaveStudio
             }
             else
             {
+                BtnInstallKerosene.Content = Strings.T("BtnInstallKerosene");
                 BtnInstall.Content = Strings.T("BtnInstall");
                 BtnInstall.IsEnabled = false;
                 string norm = RunnerDiscovery.NormalizeBuildRoot(rawBuild);
@@ -588,6 +593,21 @@ namespace ViceWaveStudio
                 _busy = true;
                 BtnInstallKerosene.IsEnabled = false;
                 BtnInstall.IsEnabled = false;
+                string updater = _selected != null && KeroseneInstaller.TooOld(_selected.KeroseneVersion) ? KeroseneInstaller.Updater(_selected.TargetDir) : null;
+                if (updater != null)
+                {
+                    SetStatus(Strings.T("MsgKeroUpdating"), false);
+                    await Task.Run(() =>
+                    {
+                        using (var p = Process.Start(new ProcessStartInfo(updater) { WorkingDirectory = Path.GetDirectoryName(updater), UseShellExecute = true }))
+                            p?.WaitForExit();
+                    });
+                    ScanPcBuilds(TxtBuildFolder.Text);
+                    RefreshDetection();
+                    bool stillOld = _selected != null && KeroseneInstaller.TooOld(_selected.KeroseneVersion);
+                    SetStatus(stillOld ? Strings.F("DetectKeroOld", KeroseneInstaller.RecommendedVersion) : Strings.T("MsgKeroUpdated"), stillOld, !stillOld);
+                    return;
+                }
                 await KeroseneInstaller.InstallAsync(plan, msg => SafeUi(() => SetStatus(msg, false)));
                 ScanPcBuilds(TxtBuildFolder.Text);
                 RefreshDetection();

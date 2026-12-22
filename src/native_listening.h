@@ -363,6 +363,19 @@ inline void textUpdate(uintptr_t widget, const uint32_t* property) {
     }
 }
 
+// Whether that code belongs to a ViceWave loaded before this one in the same game session.
+inline bool earlierCopy(uintptr_t code) {
+    HMODULE owner = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(code), &owner)) return false;
+    wchar_t path[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(owner, path, MAX_PATH);
+    if (!length || length >= MAX_PATH) return false;
+    const wchar_t* slash = wcsrchr(path, L'\\');
+    const wchar_t* name = slash ? slash + 1 : path;
+    return _wcsicmp(name, L"SpotifyRadio.asi") == 0 || _wcsicmp(name, L"ViceWaveStandalone.asi") == 0;
+}
+
 inline bool attach() {
     if (hooked) return true;
     const auto base = reinterpret_cast<uintptr_t>(getGameBase());
@@ -393,7 +406,8 @@ inline bool attach() {
 
     const uintptr_t address = base + textVtable + 0x168;
     uintptr_t entry = 0;
-    if (!wktt::read(address, entry) || entry != base + updateRva) return false;
+    // The game's own function, or an earlier copy of ViceWave's: a plugin reload leaves that one in memory, passing calls on.
+    if (!wktt::read(address, entry) || (entry != base + updateRva && !earlierCopy(entry))) return false;
     HMODULE pinned = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
         reinterpret_cast<LPCWSTR>(&textUpdate), &pinned)) return false;
@@ -445,6 +459,49 @@ inline bool headsetPowered() {
     if (!powerAvailable) return true;
     wktt::Lock guard(image);
     return reinterpret_cast<uint8_t (*)()>(image + powerQuery)() != 0;
+}
+
+// The radio of the headphones on your character, set the way the game's own on/off button sets it: these settings at the
+// player's own priority, in place of what was asked before, so the radio wheel changes them like any other choice.
+// Build 1.0.2.1: the settings' defaults, the routine that applies them, and the lookup of the player's own receiver.
+inline constexpr uintptr_t settingsDefaults = 0x14e4890, settingsApply = 0x14e4fc0, playerReceiver = 0x4fd45b0;
+inline bool headsetTunable() {
+    static const bool found = [] {
+        constexpr uint8_t defaults[]{0xc5,0xf8,0x28,0x0d,0x98,0x73,0xc7,0x04,0xc5,0xf8,0x57,0xc0,0x48,0xc7,0x41,0x20};
+        constexpr uint8_t apply[]{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0x08,0x01,0,0,0x49,0x89,0xcd,0x8b,0x4a,0x24};
+        constexpr uint8_t lookup[]{0x4c,0x8b,0x05,0x81,0x28,0xb8,0x05,0xe9,0x64,0,0,0};
+        const auto base = reinterpret_cast<uintptr_t>(getGameBase());
+        return wktt::supported(base) && wktt::matches(base + settingsDefaults, defaults) &&
+            wktt::matches(base + settingsApply, apply) && wktt::matches(base + playerReceiver, lookup);
+    }();
+    return found;
+}
+enum class Headset { None, Asked, On };   // no headphones radio; asked for it just now; it plays that station already
+// station: the game's object for it, or 0 to switch the headphones off.
+inline Headset tuneHeadset(uintptr_t station) {
+    if (!headsetTunable()) return Headset::None;
+    const auto base = reinterpret_cast<uintptr_t>(getGameBase());
+    uintptr_t manager = 0, receivers = 0, playing = 0, radio = 0;
+    uint32_t capacity = 0;
+    if (!wktt::read(base + wktt::managerGlobal, manager) || !manager || !wktt::read(manager + 0xfa0, capacity) ||
+        !wktt::read(manager + 0xfa8, receivers) || !capacity || !receivers) return Headset::None;
+    {
+        wktt::Lock guard(base);
+        radio = reinterpret_cast<uintptr_t (*)(uint32_t, uintptr_t)>(base + playerReceiver)(capacity, receivers);
+    }   // the game applies settings from its scripts without this lock, and so does this
+    uint8_t on = 0;
+    if (!radio || !wktt::read(radio + 0x3d7, on) || !wktt::read(radio + 0x1c0, playing)) return Headset::None;
+    if (station ? on == 1 && playing == station : on == 0) return Headset::On;
+    alignas(32) uint8_t settings[0x60]{};
+    reinterpret_cast<void (*)(void*)>(base + settingsDefaults)(settings);
+    const uint32_t state = station ? 1u : 2u, priority = 4;   // 1 on, 2 off
+    std::memcpy(settings, &station, 8);
+    std::memcpy(settings + 0x20, &state, 4);
+    std::memcpy(settings + 0x24, &state, 4);
+    std::memcpy(settings + 0x28, &priority, 4);
+    settings[0x38] |= 0x40;                                   // in place of the earlier choice
+    reinterpret_cast<uint8_t (*)(uintptr_t, void*)>(base + settingsApply)(radio, settings);
+    return Headset::Asked;
 }
 
 } // namespace native_listening

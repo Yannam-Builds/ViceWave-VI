@@ -107,7 +107,8 @@ class Station {
 public:
     enum class Result { Waiting, Ready, Unsupported };
 
-    Result prepare(int selected, bool useCarrier = false) {
+    // whileTuned: also take over while the player's radio is on WKTT; the caller then moves that radio across.
+    Result prepare(int selected, bool useCarrier = false, bool whileTuned = false) {
         if (failed) return Result::Unsupported;
         if (published) return Result::Ready;
         if (!base) {
@@ -128,7 +129,12 @@ public:
         }
         seenSlot = foundSlot;
         if (foundSlot < 0) return Result::Waiting;
-        if (selected == foundSlot) return Result::Waiting;
+        if (!original) {   // the game's own WKTT, so its sound can be kept quiet until the takeover
+            std::uintptr_t owner = 0, own = 0;
+            if (read(base + managerGlobal, owner) && owner &&
+                read(owner + tableOffset + static_cast<std::size_t>(foundSlot) * sizeof(std::uintptr_t), own)) stock = own;
+        }
+        if (selected == foundSlot && !whileTuned) return Result::Waiting;
 
         Lock guard(base);
         std::uintptr_t current = 0;
@@ -157,6 +163,7 @@ public:
     }
 
     int activeSlot() const { return wkttSlot; }
+    std::uintptr_t station() const { return published ? replacement : 0; }   // the game's object for it
     bool hasCarrier() const { return published && carrier; }
     bool hasOwnedTrackList() const { return published && carrier && ownedTrackList; }
     bool canTrackStreams() const { return published && carrier && streamLookupReady; }
@@ -178,15 +185,33 @@ public:
         outCount = 0;
         activeTracks = 0;
         if (!hasCarrier() || !replacement || !streamLookupReady) return false;
+        return streamsOf(replacement, out, outCount, activeTracks);
+    }
+    // The same for the game's own WKTT, which a radio tuned to it before the takeover keeps playing.
+    bool stockStreamIds(std::uint32_t (&out)[8], std::size_t& outCount, std::uint32_t& activeTracks) const {
+        outCount = 0;
+        activeTracks = 0;
+        const std::uintptr_t own = original ? original : stock;
+        if (failed || !base || !own || !ownershipSupported(base)) return false;
+        const bool found = streamsOf(own, out, outCount, activeTracks);
+        if (published || !replacement) return found;
+        // Between a reload and the takeover a radio can still be on our own station, playing the show it carries.
+        std::uint32_t ours[8]{}, tracks = 0;
+        std::size_t count = 0;
+        if (streamsOf(replacement, ours, count, tracks))
+            for (std::size_t i = 0; i < count && outCount < 8; ++i) out[outCount++] = ours[i];
+        return found;
+    }
+    bool streamsOf(std::uintptr_t station, std::uint32_t (&out)[8], std::size_t& outCount, std::uint32_t& activeTracks) const {
         std::uint16_t syncIds[16]{};
         std::size_t syncCount = 0;
         {
             using Routine = void (*)(void*);
-            void* lock = reinterpret_cast<void*>(replacement + 0x158);
+            void* lock = reinterpret_cast<void*>(station + 0x158);
             reinterpret_cast<Routine>(base + lockEnter)(lock);
             std::uint32_t count = 0;
             std::uintptr_t list = 0;
-            if (read(replacement + 0x14, count) && count <= 64 && read(replacement + 0x18, list) && list) {
+            if (read(station + 0x14, count) && count <= 64 && read(station + 0x18, list) && list) {
                 activeTracks = count;
                 for (std::uint32_t i = 0; i < count && syncCount < 16; ++i) {
                     std::uintptr_t track = 0;
@@ -419,7 +444,7 @@ private:
         return Result::Unsupported;
     }
 
-    std::uintptr_t base = 0, manager = 0, original = 0, replacement = 0;
+    std::uintptr_t base = 0, manager = 0, original = 0, replacement = 0, stock = 0;
     int wkttSlot = -1;
     bool published = false, failed = false, carrier = false, ownedTrackList = false, streamLookupReady = false;
 };

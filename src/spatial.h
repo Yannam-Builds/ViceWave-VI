@@ -8,6 +8,7 @@ namespace spatial {
 struct AudioApp {
     std::wstring exe;
     std::wstring label;
+    std::wstring path;       // full path of the program, for its icon
     bool active = false;
 };
 

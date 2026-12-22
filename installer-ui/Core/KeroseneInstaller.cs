@@ -22,9 +22,31 @@ namespace ViceWaveStudio.Core
 
     public static class KeroseneInstaller
     {
-        public const string RecommendedVersion = "0.14.2-alpha";
-        private const string ShaLarp = "66e75693733d5f0900007d3d38be8c2af951f5146ad56c8ba6ebf31615f22456";
-        private const string ShaVictoryDarner = "795374e9c9d84b3a0470026432a3198b2f6694ad4a0e81983f935cd711bd38cf";
+        public const string RecommendedVersion = "0.14.5-alpha";
+        private const string ShaLarp = "499cdbd3e5a0d3d32eba5689a3531c4bdc996dbf641d42320f0de3c4d23463ea";
+        private const string ShaVictoryDarner = "ce689909c35354b866cee9a7a6c0a6d971aae7e514cb49cc9e73d9bf37ecb961";
+
+        // ViceWave 2.0 won't start on an older one.
+        public static bool TooOld(string version)
+        {
+            if (string.IsNullOrEmpty(version)) return false;
+            var have = Regex.Match(version, @"^(\d+)\.(\d+)\.(\d+)");
+            var need = Regex.Match(RecommendedVersion, @"^(\d+)\.(\d+)\.(\d+)");
+            if (!have.Success) return false;
+            for (int i = 1; i <= 3; i++)
+            {
+                int a = int.Parse(have.Groups[i].Value), b = int.Parse(need.Groups[i].Value);
+                if (a != b) return a < b;
+            }
+            return false;
+        }
+
+        // Kerosene's own updater keeps its settings and everything the player added; null when it isn't there.
+        public static string Updater(string targetDir)
+        {
+            string file = Path.Combine(targetDir, "Kerosene", "update.bat");
+            return File.Exists(file) ? file : null;
+        }
 
         private static bool HasViseBridge(string dir) =>
             File.Exists(Path.Combine(dir, "ViceHook.dll")) &&

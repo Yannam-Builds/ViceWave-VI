@@ -453,6 +453,11 @@ std::string lineAt(double seconds) {
     return next == lines.begin() ? std::string{} : std::prev(next)->text;
 }
 
+std::vector<Line> all() {
+    const std::lock_guard<std::mutex> guard(lock);
+    return lines;
+}
+
 void clear() {
     const std::lock_guard<std::mutex> guard(lock);
     if (current.title.empty()) return;

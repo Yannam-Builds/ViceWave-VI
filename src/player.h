@@ -2,8 +2,11 @@
 // One worker thread scans the folder, decodes ahead into a two-second buffer and keeps the queue; a second,
 // low-priority thread measures loudness. The audio side pulls finished 48 kHz stereo samples with read().
 #pragma once
+#include <memory>
 #include <string>
 #include <vector>
+
+#include "synced_lyrics.h"
 
 namespace player {
 
@@ -20,6 +23,7 @@ struct Settings {
     float levelTarget = -14;     // LUFS
     int repeatCount = 1;         // how many more plays a repeat gives; 0 = until you stop it
     int crossfade = 3;           // seconds of equal-power crossfade between tracks; 0 = pure gapless
+    bool lookUp = true;          // names and covers for songs imported from YouTube, from YouTube
     bool dynamicMood = true;     // switch to Chase / HighSpeed / Rain / Night subfolders when present
 };
 
@@ -39,6 +43,19 @@ struct Status {
     int index = -1, count = 0;         // place in the queue
 };
 
+// The library and the queue, for lists (the phone app). Songs are named by an id that stays the same all session.
+struct SongInfo {
+    int id = -1;
+    std::string title, artist, album;
+    std::wstring file, cover;    // the song file; a cover image file beside it ("" if none)
+    double seconds = 0;
+};
+struct Queue {
+    std::vector<int> songs;      // ids, in play order
+    int at = -1;                 // place of the song being heard
+    bool scoped = false;         // playing one artist, album or folder only
+};
+
 void start(const std::wstring& musicFolder, const std::wstring& dataFolder, const Settings& settings, LogFn log);
 void stop();
 void configure(const Settings& settings);
@@ -50,6 +67,13 @@ void next();
 void previous();                 // restarts the song if more than 3 s in
 void seekBy(double seconds);
 void seekTo(double seconds);
+// Plays a song now. `scope` limits the queue to these ids (one artist or album); empty is the whole library.
+// id -1: starts the scope from its first song (shuffled when shuffle is on).
+void playSong(int id, std::vector<int> scope = {});
+void playQueued(int id);         // jumps to a song already in the queue
+std::shared_ptr<const std::vector<SongInfo>> library();   // the same pointer until the library changes; never null
+Queue queue();
+std::vector<lyrics::Line> songLyrics(const std::wstring& file);
 void repeat();                   // toggle repeat of the song playing (Settings::repeatCount more plays)
 void setShuffle(bool on);
 void setMood(Mood mood, bool crossfadeNow = true);

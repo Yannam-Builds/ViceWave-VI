@@ -18,10 +18,10 @@
 
 namespace update_check {
 
-inline constexpr int kVerMajor = 1;
-inline constexpr int kVerMinor = 7;
-inline constexpr int kVerPatch = 1;
-inline constexpr const char* kVersionStr = "1.7.1";
+inline constexpr int kVerMajor = 2;
+inline constexpr int kVerMinor = 0;
+inline constexpr int kVerPatch = 0;
+inline constexpr const char* kVersionStr = "2.0.0";
 
 namespace detail {
 inline std::mutex& lock() { static std::mutex m; return m; }
@@ -90,7 +90,7 @@ inline std::string extractJsonString(const std::string& body, const char* key) {
 
 inline void runWorker() {
     if (stopping().load(std::memory_order_acquire)) return;
-    HINTERNET session = WinHttpOpen(L"ViceWave/1.7.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    HINTERNET session = WinHttpOpen(L"ViceWave/2.0.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) return;
     activeSession().store(session, std::memory_order_release);

@@ -1,31 +1,52 @@
-ViceWave 1.7.1
-==============
+ViceWave 2.0
+============
 
-Install (or update from an older version)
------------------------------------------
-1. Close the game and extract the ZIP.
-2. Run "Install ViceWave.bat". Setup checks Node.js first because it runs
-   the installer. If it is missing, setup offers to install it with WinGet.
-3. Paste or drag your game folder and your build folder (VODKA, LARP,
-   LARP More Better, SHADDER, Kelvaroq, VIctory, Darner, Foxhound, Ocean
-   Drive, or their .exe / mods / plugins folder). Setup automatically
-   detects your runner layout (ViceHook mods\ or VISE plugins\), installs
-   missing Kerosene 0.14.2-alpha from the official release, and checks
-   FFmpeg and yt-dlp through WinGet.
-4. Review the detected build and target folder, then confirm. Setup backs
-   up any conflicting old radio add-on, patches the WKTT wheel icon with a
-   backup, installs SpotifyRadio.asi and the Game Mixer packet index, and
-   sets your music folder.
-5. Reopen the launcher if any Windows tools were installed. Open Kerosene >
-   Addons > ViceWave, switch on Enabled, and tune to the WKTT slot.
+REQUIREMENTS: READ THIS FIRST
+=============================
 
-WinGet comes with Microsoft App Installer. Already installed dependencies
-are reused. If WinGet is unavailable, install the prerequisites from their
-official sites and run the same setup again.
+  GAME VERSION 1.0.2.1
+  KEROSENE 0.14.5-ALPHA OR NEWER (IT COMES WITH VICEHOOK)
+  VICEHOOK 0.29.2 OR NEWER
+  WINDOWS 10 OR 11, 64-BIT
 
-Updating from ViceWave 1.0 or 1.5 needs nothing special: run setup over it.
-Your ViceWave settings carry over and the previous add-on is kept as
-SpotifyRadio.asi.previous (it never loads).
+  OLDER KEROSENE? UPDATE IT FIRST. VICEWAVE 2.0 WILL NOT START ON IT.
+  Run update.bat in your mods\Kerosene folder, or get it here:
+  https://github.com/ACDevkit/Kerosene/releases/tag/v0.14.5-alpha
+
+- Standalone Edition needs no Kerosene, but it does need ViceHook 0.29.2.
+- VISE builds (LARP More Better, Kelvaroq): the radio works. The phone app
+  and the headphones it puts on need the real ViceHook.
+- YouTube downloads need yt-dlp and FFmpeg. Setup offers to install both.
+- Spotify, a browser or another app: nothing to set up. ViceWave moves the
+  app to a spare Windows sound output by itself and puts it back when you
+  pause or quit. Your PC only has to have a spare one, such as a monitor
+  with sound or a virtual cable. Local Files doesn't need it.
+
+SETUP
+=====
+1. CLOSE THE GAME and extract the ZIP.
+2. Run "Install ViceWave.bat". It needs Node.js and offers to install it.
+3. Paste or drag in your game folder and your build folder. Setup finds the
+   right place for the add-on, and Kerosene if it is missing.
+4. Check what it found and confirm. Old radio add-ons go to a backup.
+5. Start the game, open Kerosene > Addons > ViceWave and switch on Enabled.
+6. Tune a car to Vice Spotify (it takes WKTT's place) and play something.
+
+To play your own files, open ViceWave on the in-game phone and pick your
+folder under Apps > Settings > Music.
+
+Updating from any 1.x is the same. Your settings stay, and the add-on you
+had is kept as SpotifyRadio.asi.previous (it never loads).
+
+If ViceWave says "Waiting" in Kerosene, your Kerosene is too old.
+
+The phone app
+-------------
+Open the phone and pick the ViceWave tile. Playing, Library, Queue, Lyrics
+and Apps are its tabs: left and right change them, A picks, B goes back.
+Add a link (in Library) downloads a YouTube song or playlist you copied.
+Your character puts on headphones when you play from the phone. They come
+off when you unequip them or pause on the phone.
 
 Make the station yours
 ----------------------
@@ -108,7 +129,7 @@ moves ViceWaveTools to a backup folder. The station folder stays.
 "Make ViceWave Log.bat" saves a diagnostic report to your Desktop (reads
 ViceHook.log and VISE's vise.log automatically).
 
-Licenses: LICENSE (ViceWave, GPL-3.0), THIRD-PARTY-NOTICES.txt and the
-licenses folder for everything else in this ZIP.
+Licenses: LICENSE (ViceWave, GPL-3.0) and THIRD-PARTY-NOTICES.txt beside
+this file, and files\licenses for everything else in this ZIP.
 
 Project: https://github.com/Yannam-Builds/spotify-radio-kerosene

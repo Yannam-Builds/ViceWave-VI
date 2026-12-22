@@ -3,7 +3,7 @@
 
 namespace listening {
 
-enum class Source { None, Car, Headphones, Speaker };
+enum class Source { None, Car, Headphones, Speaker, Phone };
 
 struct Point { float x, y, z; };
 
@@ -12,11 +12,41 @@ inline bool withinRange(Point a, Point b, float radius) {
     return radius > 0 && x*x + y*y + z*z <= radius*radius;
 }
 
-inline Source choose(bool inCar, bool carSelected, bool headphones, bool withinSpeaker) {
+// phone: play was pressed in the phone app with Phone picked. On foot that is your own choice, so it comes first.
+inline Source choose(bool inCar, bool carSelected, bool headphones, bool withinSpeaker, bool phone = false) {
     if (inCar) return carSelected ? Source::Car : Source::None;
+    if (phone) return Source::Phone;
     if (headphones) return Source::Headphones;
     return withinSpeaker ? Source::Speaker : Source::None;
 }
+
+// The boombox is one of the game's own radios, with a radio wheel of its own. It plays from the moment it is put down;
+// after that its wheel decides: Turn Off, Turn On, another station. The wheel's state is shared by every receiver
+// (cars, headphones, other radios), so only what changes while you stand at the boombox counts.
+struct BoomboxSwitch {
+    enum class Tuned { Unknown, Ours, Other };
+    enum class Power { Unknown, Off, On };
+    bool on = true;            // the music may play from it
+    bool tuned = false;        // its wheel is on our station and on: the game plays the radio too
+
+    void placed(unsigned long long tune, Tuned station, Power power) { on = true; tuned = false; seen(tune, station, power); }
+    // True when the wheel switched it on or off.
+    bool update(unsigned long long tune, Tuned station, Power power, bool standingAtIt) {
+        const bool retuned = tune != lastTune || station != lastStation, switched = power != lastPower;
+        seen(tune, station, power);
+        if (!standingAtIt || (!retuned && !switched)) return false;
+        const bool was = on;
+        if (station == Tuned::Other || power == Power::Off) on = tuned = false;
+        else if (station == Tuned::Ours && (retuned || power == Power::On)) on = tuned = true;
+        return on != was;
+    }
+
+private:
+    unsigned long long lastTune = 0;
+    Tuned lastStation = Tuned::Unknown;
+    Power lastPower = Power::Unknown;
+    void seen(unsigned long long tune, Tuned station, Power power) { lastTune = tune; lastStation = station; lastPower = power; }
+};
 
 inline bool expandCard(bool paused, double now, double changedUntil) {
     return paused || now < changedUntil;

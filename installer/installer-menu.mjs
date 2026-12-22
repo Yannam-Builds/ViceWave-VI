@@ -5,7 +5,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { printBanner, terminal } from './installer-banner.mjs';
 import { installRadioIcon, restoreRadioIcon, loadCustomIcon } from './installer-radio-icon.mjs';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as extras from './installer-extras.mjs';
 
 const addon = 'SpotifyRadio.asi';
@@ -426,10 +426,20 @@ async function main() {
         }
         const keroseneHas = extras.keroseneVersion(mods);
         if (!stationOnly && keroseneHas && extras.olderThan(keroseneHas, extras.recommendedKerosene)) {
-            ui.section('Kerosene update');
+            ui.section('KEROSENE IS TOO OLD');
             ui.row('Installed', keroseneHas);
-            ui.row('Recommended', extras.recommendedKerosene);
-            ui.note('Use update.bat in your Kerosene folder or visit https://github.com/ACDevkit/Kerosene/releases/tag/v' + extras.recommendedKerosene + '.');
+            ui.row('Needed', extras.recommendedKerosene + ' or newer');
+            ui.note('ViceWave 2.0 will not start on an older Kerosene.');
+            const updater = path.join(mods, 'Kerosene', 'update.bat');
+            if (fs.existsSync(updater) && /^y(?:es)?$/i.test(await answer("Run Kerosene's own updater now? [y/N]"))) {
+                prompts.pause();
+                try { spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'update.bat'], { cwd: path.dirname(updater), stdio: 'inherit' }); }
+                finally { prompts.resume(); }
+            }
+            const now = extras.keroseneVersion(mods);
+            if (now && extras.olderThan(now, extras.recommendedKerosene))
+                ui.note('Still on ' + now + '. Update it before you play: https://github.com/ACDevkit/Kerosene/releases/tag/v' + extras.recommendedKerosene);
+            else ui.row('Kerosene', (now || extras.recommendedKerosene) + ', ready');
         }
         const appearance = stationAppearance(mods);
         if (stationOnly) {

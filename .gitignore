@@ -14,3 +14,6 @@ installer/vicewave-paths.json
 installer-ui/bin/
 installer-ui/obj/
 
+tools/phone_preview.exe
+tests/player/*.exe
+tools/lyrics_preview.exe

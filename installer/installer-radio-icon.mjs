@@ -158,13 +158,20 @@ const unpack565 = color => [
     Math.round((color & 31) * 255 / 31),
 ];
 
+// Where a 4 x 4 block sits in the game's texture: 4 KB tiles of 32 x 16 blocks, their bits woven, the tiles in rows.
+export const blockIndex = (x, y) => {
+    const bit = (v, from, to) => ((v >> from) & 1) << to;
+    return bit(x, 0, 0) | bit(y, 0, 1) | bit(y, 1, 2) | bit(x, 1, 3) | bit(x, 2, 4) | bit(y, 2, 5) | bit(x, 3, 6) | bit(y, 3, 7) |
+        bit(x, 4, 8) | bit(x, 5, 9) | bit(y, 4, 10) | bit(y, 5, 11);
+};
+
 export function encodeIcon(rgba) {
     const side = 256;
     if (rgba.length !== side * side * 4) throw new Error('Expected 256 × 256 RGBA pixels.');
     const bc1 = Buffer.alloc(side * side / 2);
-    let offset = 0;
     for (let y = 0; y < side; y += 4) {
         for (let x = 0; x < side; x += 4) {
+            const offset = blockIndex(x / 4, y / 4) * 8;
             let darkest = Infinity, brightest = -Infinity, low = 0, high = 0, alpha = false;
             const pixels = [];
             for (let row = 0; row < 4; row++) {
@@ -198,7 +205,6 @@ export function encodeIcon(rgba) {
             bc1.writeUInt16LE(c0, offset);
             bc1.writeUInt16LE(c1, offset + 2);
             bc1.writeUInt32LE(indices >>> 0, offset + 4);
-            offset += 8;
         }
     }
     return bc1;

@@ -29,10 +29,21 @@
 #include "spatial.h"
 #include "vicefx.h"
 #include "update_check.h"
+#include "phone_app.h"
+#include "phone_headphones.h"
+#include "headphones_guard.h"
+#include "lyrics_fx.h"
+#include "folders.h"
+#include "downloads.h"
+#include "station_icon.h"
 #include <algorithm>
 #include <map>
 #include <memory>
 #include <string>
+
+#ifdef VICEWAVE_STANDALONE
+void saveStandaloneConfig();
+#endif
 
 namespace {
 
@@ -82,6 +93,15 @@ int g_seekStep = 10, g_volumeStep = 5, g_holdMs = 1200, g_controlPreset = 0;
 bool g_holdControls = false;
 float g_lyricsX = 50.f, g_lyricsY = 82.f;
 int g_lyricsSize = 21;
+int g_lyricsFont = 1, g_lyricsAnimation = lyrics_fx::Fade, g_lyricsFade = 1, g_lyricsColour = 0, g_lyricsBacking = 0;
+bool g_lyricsNext = false;
+int g_phoneFont = 0, g_phoneColour = 0;
+bool g_phoneTint = true;
+bool g_saveSoon = false;          // a setting was changed on the phone (Standalone writes its .ini)
+std::shared_ptr<const std::vector<lyrics::Line>> g_words;   // the song's lyrics: the .lrc beside it, else what the online lookup found
+int g_lyricsSample = 0;
+unsigned long long g_lyricsSampleAt = 0;
+double g_lyricsPreview = 0;       // a made-up line shows until then, to judge a style by
 int g_lyricsLang = 0;  // 0=Original, 1=English, 2=Spanish, 3=Any
 const char* const kLyricsLangs[] = {"Original", "English", "Spanish", "Any"};
 double g_lastSeekAt = -10.0;
@@ -164,6 +184,42 @@ double g_levelLog = 0;
 char g_levelLine[200] = "";
 bool g_speakerPlaced = false;
 bool g_speakerNearby = false;
+// The boombox: a speaker prop of ViceWave's own, put down in front of you, that the music plays from.
+struct BoomboxModel { const char* name; uint64_t key; };
+constexpr BoomboxModel kBoomboxes[] = {
+    {"Portable Speaker", 0x0BC2D03B8F26694Cull},     // prop_am_speaker_portable_01a
+    {"Portable Speaker 2", 0xFF912A346F0A3213ull},   // prop_am_speaker_portable_02a
+    {"Radio", 0xCFB4AD68C80E22A4ull}};               // prop_am_radio_01a
+const char* const kBoomboxNames[] = {kBoomboxes[0].name, kBoomboxes[1].name, kBoomboxes[2].name};
+int g_boomboxModel = 0;
+Object g_boombox{};
+listening::Point g_boomboxPos{};
+bool g_boomboxBusy = false;        // being put down (it takes a few frames)
+bool g_boomboxHeard = false;       // the speaker playing is the boombox
+listening::BoomboxSwitch g_boomboxSwitch;
+// The phone app
+bool g_phoneApp = true, g_phoneTried = false;
+bool g_phoneOut = true;            // on foot, the app plays from the phone (else the boombox): the switch on its Playing screen
+bool g_phonePlay = false;          // it is playing from the phone now
+// Headphones on your character while it does
+int g_headphones = phone_headphones::Headphones, g_headphonesColour = 0;
+uint32_t g_headphonesItem = 0;     // what ViceWave put on, on g_headphonesPed
+Ped g_headphonesPed{};
+bool g_headphonesBusy = false, g_headphonesTried = false;
+bool g_headphonesOwn = false;      // your own pair was on already
+bool g_headsetTuned = false;       // ViceWave put the headphones' own radio on Vice Spotify: its wheel controls the music now
+int g_headsetTries = 0;
+double g_headsetAt = 0;
+bool g_headphonesKeep = true;      // Persistent Headphones
+bool g_headphonesStopped = false;  // you stopped the music on the phone, or moved it to the boombox: they may come off
+bool g_headphonesSwap = false;     // another style or colour was picked
+bool g_headphonesLost = false;     // the game took them off: put them back
+int g_headphonesFails = 0;
+double g_headphonesCheck = 0, g_guardCheck = 0;
+double g_wheelAt = -10, g_dressAt = -10;   // a wheel was up; you could have taken them off yourself
+double g_headphonesUntil = 0;      // they stay on a moment after the music stops
+bool g_iconTried = false;
+KeroItem g_shuffleItem = 0;
 int g_speakerRange = 35;
 listening::Point g_speaker{};
 listening::Source g_listening = listening::Source::None;
@@ -173,7 +229,6 @@ bool   g_rbHeld = false, g_rbUsed = false;
 KeroItem g_volItem = 0;
 int g_volShown = -1;     // the volume the Volume row shows (read from the mixer)
 
-std::string g_remoteLyric;
 char g_status[96] = "-";
 char g_track[200] = "-";
 char g_radio[96]  = "-";
@@ -198,6 +253,17 @@ bool safeNow() {
     if (DLC::GET_IS_LOADING_SCREEN_ACTIVE()) return false;
     if (!CAM::IS_SCREEN_FADED_IN()) return false;
     return true;
+}
+
+void dropHeadset();
+void headsetTick();
+// Kerosene's clean recording mode: an addon that draws its own things draws nothing then.
+bool cleanMode() {
+#ifdef VICEWAVE_STANDALONE
+    return false;
+#else
+    return g_api && KEROSENE_API_HAS(g_api, get_state) && (g_api->get_state(g_api->context) & KEROSENE_STATE_CLEAN_MODE);
+#endif
 }
 
 struct Radio {
@@ -307,9 +373,22 @@ bool mediaHere() {
 const char* sourceLabel() {
     switch (g_listening) {
         case listening::Source::Headphones: return "Clef headphones";
-        case listening::Source::Speaker: return g_emitterCar ? "Car (outside)" : "Radio prop";
+        case listening::Source::Speaker: return g_boomboxHeard ? "Boombox" : g_emitterCar ? "Car (outside)" : "Radio prop";
+        case listening::Source::Phone: return "Phone";
         default: return "Car radio";
     }
+}
+
+// The radio wheel's state, in the boombox's words.
+listening::BoomboxSwitch::Tuned wheelStation() {
+    using Tuned = listening::BoomboxSwitch::Tuned;
+    const auto ch = native_listening::channel.load();
+    return ch == native_listening::Channel::Wktt ? Tuned::Ours : ch == native_listening::Channel::Other ? Tuned::Other : Tuned::Unknown;
+}
+listening::BoomboxSwitch::Power wheelPower() {
+    using Power = listening::BoomboxSwitch::Power;
+    const auto p = native_listening::power.load();
+    return p == native_listening::Power::Off ? Power::Off : p == native_listening::Power::On ? Power::On : Power::Unknown;
 }
 
 listening::Point playerLocation() {
@@ -419,7 +498,7 @@ bool animatedCard() { return g_style == 1 && !g_fxFailed && vicefx::running(); }
 bool viceWheelOpen(unsigned long long now);
 
 void drawCard() {
-    if (animatedCard() || viceWheelOpen(GetTickCount64())) return;
+    if (animatedCard() || cleanMode() || viceWheelOpen(GetTickCount64())) return;
     const bool preview = g_clock < g_previewUntil;
     if (!preview) {
         if (!g_enabled || g_card == 0 || !mediaHere()) return;
@@ -577,7 +656,7 @@ void pushCard() {
     if ((!showWheel && !showSeek && !editorOpen && g_style != 1) || g_fxFailed) {
 #else
     const bool showSeek = seekStripOpen(GetTickCount64());
-    if ((!showWheel && !showSeek && g_style != 1) || g_fxFailed) {
+    if ((!showWheel && !showSeek && g_style != 1) || g_fxFailed || cleanMode()) {
 #endif
         native_listening::overlayTrack = false;
         if (vicefx::running() && (g_fxLast.show || g_fxLast.showWheel || g_fxLast.showSeek || g_fxLast.editor.open)) {
@@ -661,7 +740,7 @@ void pushCard() {
 
 // These bindings are only active on the ViceWave station. Other stations retain their own wheel controls.
 void rules();
-void startLibrary();
+void startLibrary(bool browsing = false);
 void stepVolume(int delta);
 void selectSourceOffset(int direction);
 
@@ -676,17 +755,18 @@ struct WheelHold {
     int key = 0;                       // the key holding the wheel open, or 0
     unsigned short pad = 0;            // the pad button holding it open, or 0
     unsigned long long quietUntil = 0; // label updates before this are the wheel closing
+    bool weapons = false;              // the weapon wheel is up: the same screen in the game, with the same station labels
     int logged = 0;
 } g_hold;
 
 bool labelsActive(unsigned long long now) {
     const auto at = native_listening::uiAt.load();
-    return g_enabled && g_nativeReady && at > g_hold.quietUntil && (now <= at || now - at < 850);
+    return g_enabled && g_nativeReady && !g_hold.weapons && at > g_hold.quietUntil && (now <= at || now - at < 850);
 }
 
 void trackWheelHold(unsigned long long now) {
     auto& h = g_hold;
-    if (!g_enabled || !g_nativeReady) { h.open = false; return; }
+    if (!g_enabled || !g_nativeReady) { h.open = h.weapons = false; return; }
     for (int vk = 0x08; vk < 0xFF; ++vk) {
         if (!(GetAsyncKeyState(vk) & 0x8000)) h.keyDown[vk] = 0;
         else if (!h.keyDown[vk]) h.keyDown[vk] = now;
@@ -697,6 +777,11 @@ void trackWheelHold(unsigned long long now) {
         if (!(pad.buttons & (1u << b))) h.padDown[b] = 0;
         else if (!h.padDown[b]) h.padDown[b] = now;
     }
+    // LB or Tab holds the weapon wheel. It shows the headphones' station too, so its labels must not count, nor the
+    // last ones as it closes.
+    const bool weapons = !h.open && ((pad.buttons & 0x0100) || h.keyDown[VK_TAB]);
+    if (h.weapons && !weapons) h.quietUntil = now + 1000;
+    h.weapons = weapons;
     const bool labels = labelsActive(now);
     if (!h.open) {
         if (!labels) return;
@@ -953,7 +1038,7 @@ wheel_panel::Panel wheelPanelState() {
 }
 
 void drawWheelPanelFallback() {
-    if (!g_wheelPanel || !g_fxFailed || !viceWheelOpen(GetTickCount64())) return;
+    if (!g_wheelPanel || !g_fxFailed || cleanMode() || !viceWheelOpen(GetTickCount64())) return;
     const auto panel = wheelPanelState();
     const float s = std::min(g_H / 1080.f, g_W / 960.f);
     struct Overlay {
@@ -974,17 +1059,135 @@ void drawWheelPanelFallback() {
     wheel_panel::draw(overlay, panel);
 }
 
+void readWords() {
+    static std::string wordsFor;
+    static size_t online = 0;
+    const std::string song = std::string(g_st.title) + "\n" + g_st.artist;
+    const bool beside = localSource() && g_libraryStatus.hasLyrics;
+    if (song != wordsFor) { wordsFor = song; g_words.reset(); online = 0; }
+    if (beside) {
+        if (!g_words) g_words = std::make_shared<const std::vector<lyrics::Line>>(player::songLyrics(g_libraryStatus.file));
+    } else if (g_onlineLyrics) {
+        auto found = lyrics::all();
+        if (found.size() != online) { online = found.size(); g_words = std::make_shared<const std::vector<lyrics::Line>>(std::move(found)); }
+    } else g_words.reset();
+}
 void drawLyrics() {
-    if (!g_showLyrics || !g_enabled || !mediaHere() || !safeNow()) return;
-    const auto& text = localSource() && g_libraryStatus.hasLyrics ? g_libraryStatus.lyric : g_remoteLyric;
-    if (text.empty()) return;
+    static bool showing = false, failed = false;
+    lyrics_fx::State now;
+    const bool preview = g_clock < g_lyricsPreview;
+    if (((g_showLyrics && mediaHere()) || preview) && g_enabled && safeNow() && !cleanMode()) {
+        const auto& st = g_st;
+        now.playing = st.status == media::PLAYING;
+        now.stamp = st.stamp ? st.stamp : GetTickCount64();
+        now.position = st.posMs / 1000.0;
+        if (g_showLyrics && mediaHere() && g_words && st.posMs >= 0) {
+            const double at = now.position + (now.playing ? double(GetTickCount64() - now.stamp) / 1000 : 0);
+            const auto& words = *g_words;
+            const auto after = std::upper_bound(words.begin(), words.end(), at, [](double t, const lyrics::Line& l) { return t < l.time; });
+            if (after != words.begin()) {
+                now.line = wide(std::prev(after)->text.c_str());
+                now.begin = std::prev(after)->time;
+                now.length = after != words.end() ? after->time - now.begin : 5;
+            }
+            if (after != words.end()) now.next = wide(after->text.c_str());
+        }
+        while (!now.line.empty() && iswspace(now.line.front())) now.line.erase(0, 1);
+        if (now.line.empty() && preview) {
+            // Two lines, so the change from one to the other shows too.
+            const bool second = GetTickCount64() - g_lyricsSampleAt > 2200;
+            now.line = second ? L"and this is the line after it" : L"This is how your lyrics look";
+            now.next = second ? L"then one more" : L"and this is the line after it";
+            now.playing = true;
+            now.stamp = g_lyricsSampleAt;
+            now.position = g_lyricsSample * 10.0;
+            now.begin = now.position + (second ? 2.2 : 0);
+            now.length = second ? 2.8 : 2.2;
+        }
+        now.art = wide(st.art);
+    }
+    now.look = {g_lyricsFont, g_lyricsAnimation, g_lyricsFade, g_lyricsColour, g_lyricsBacking, g_lyricsNext,
+        static_cast<float>(g_lyricsSize), g_lyricsX, g_lyricsY};
+    const bool own = g_lyricsFont != lyrics_fx::GameFont && !failed;
+    if (own) {
+        if (now.line.empty() && !showing) return;
+        if (!lyrics_fx::running() && !lyrics_fx::start()) failed = true;
+        if (const auto error = lyrics_fx::takeError(); !error.empty()) {
+            failed = true;
+            logInfo(("vicewave: lyrics in your own font aren't available (" + error + "), using the game's").c_str());
+        }
+        // Only when something changed; the window moves on its own.
+        static lyrics_fx::State sent;
+        const bool same = now.line == sent.line && now.next == sent.next && now.begin == sent.begin && now.art == sent.art &&
+            now.playing == sent.playing && now.stamp == sent.stamp && now.look == sent.look;
+        if (!same || !showing) { sent = now; lyrics_fx::update(now); }
+        showing = !now.line.empty();
+        if (!failed) return;
+    }
+    if (showing && lyrics_fx::running()) lyrics_fx::update({});
+    showing = false;
+    if (now.line.empty()) return;
+    char text[512]{};
+    WideCharToMultiByte(CP_UTF8, 0, now.line.c_str(), -1, text, sizeof text - 1, nullptr, nullptr);
     const float s = std::min(g_H / 1080.f, g_W / 960.f);
     char line[256];
-    clip(line, sizeof line, text.c_str(), 102);
+    clip(line, sizeof line, text, 102);
+    // The game's own font fades in; the other animations need one of ViceWave's.
+    static std::string last;
+    static double since = 0;
+    if (last != text) { last = text; since = g_clock; }
+    const double fade = g_lyricsAnimation == lyrics_fx::None ? 0 : lyrics_fx::fadeSeconds(g_lyricsFade);
+    const float in = fade > 0 ? static_cast<float>(std::clamp((g_clock - since) / fade, 0.0, 1.0)) : 1.f;
     g_alpha = 1.f;
     const float x = g_W * g_lyricsX / 100.f, y = g_H * g_lyricsY / 100.f, size = g_lyricsSize * s;
-    textPx(line, x + s, y + s, size, col(0x000000, .9f), 1);
-    textPx(line, x, y, size, col(0xF2F2F5), 1);
+    textPx(line, x + s, y + s, size, col(0x000000, .9f * in), 1);
+    textPx(line, x, y, size, col(0xF2F2F5, in), 1);
+}
+
+void phoneTick(unsigned long long now);
+
+// ---- the player's radio, when the station changes hands ----------------------------------------------------------------
+// A radio already on WKTT holds the station it was tuned to, so swapping the station leaves it on the old one. ViceHook
+// moves the player's car radio to whatever is in WKTT's place now.
+std::uint32_t g_carrierTracks = 0;
+int g_moveTries = 0;
+double g_moveAt = 0;
+using TuneFn = BOOL (*)(uint32_t);
+TuneFn stationTune() {
+    const HMODULE vh = GetModuleHandleW(L"ViceHook.dll");
+    const auto version = vh ? reinterpret_cast<uint32_t (*)()>(reinterpret_cast<void*>(GetProcAddress(vh, "getHookVersion"))) : nullptr;
+    // Before 0.27.0 it could crash the game when the car's radio was switched afterwards.
+    if (!version || version() < 0x001B00) return nullptr;
+    return reinterpret_cast<TuneFn>(reinterpret_cast<void*>(GetProcAddress(vh, "radioStationTune")));
+}
+bool playerInCar() { return PED::IS_PED_IN_ANY_VEHICLE(PLAYER::PLAYER_PED_ID(), FALSE, FALSE, FALSE) != FALSE; }
+void keepStockQuiet() {
+    if (!g_enabled) return;
+    std::uint32_t ids[8]{}, tracks = 0;
+    std::size_t count = 0;
+    if (g_station.stockStreamIds(ids, count, tracks)) game_radio::setMuted(ids, count);
+    if (!g_moveTries || g_clock < g_moveAt || !safeNow()) return;
+    if (!g_stationReady || !playerInCar() || g_carrierTracks || AUDIO::GET_PLAYER_RADIO_STATION_INDEX() != g_station.activeSlot()) {
+        if (g_carrierTracks) logInfo("vicewave: your car's radio is on Vice Spotify now");
+        g_moveTries = 0;
+        return;
+    }
+    const auto tune = stationTune();
+    const bool asked = tune && tune(wktt::key);
+    g_moveAt = g_clock + 1.0;
+    if (--g_moveTries == 0) logInfo(asked ? "vicewave: your car's radio stayed on the old station; retune it once" :
+        "vicewave: your car's radio couldn't be moved to Vice Spotify; retune it once");
+}
+void handStationBack() {
+    const bool had = g_stationReady;
+    if (had) game_radio::muteOwned();
+    g_station.restore();
+    g_stationReady = g_stationReported = false;
+    g_carrierTracks = 0;
+    g_moveTries = 0;
+    g_retuneCar = {};
+    if (had && safeNow() && playerInCar() && AUDIO::GET_PLAYER_RADIO_STATION_INDEX() == g_station.activeSlot())
+        if (const auto tune = stationTune()) tune(wktt::key);
 }
 
 void KEROSENE_CALL onTick(void*, double dt) {
@@ -1000,14 +1203,17 @@ void KEROSENE_CALL onTick(void*, double dt) {
         char line[260];
         snprintf(line, sizeof line, "vicewave: import: %s", online_import::status());
         logInfo(line);
+        downloads::ended();
     }
     if (g_clock - g_winCheck > 2.0) { g_winCheck = g_clock; readWindow(); }
+    keepStockQuiet();
     if (g_station.hasCarrier() && safeNow()) {
         std::uint32_t ids[8]{};
         std::size_t idCount = 0;
         std::uint32_t activeTracks = 0;
         if (g_station.activeStreamIds(ids, idCount, activeTracks))
             game_radio::setOwnedStreams(ids, idCount, activeTracks);
+        g_carrierTracks = activeTracks;
         static std::uintptr_t lastTrack = 0;
         const auto cues = g_station.clearTrackText();
         if (g_debugLog && cues.cleared && cues.first != lastTrack) {
@@ -1031,6 +1237,7 @@ void KEROSENE_CALL onTick(void*, double dt) {
     readStickShortcuts(GetTickCount64());
     if (g_enabled && g_keyboard) readKeyboard();
 #endif
+    phoneTick(GetTickCount64());
     drawCard();
     const auto now = GetTickCount64();
     if ((g_style == 1 && viceWheelOpen(now) != g_fxLast.wheelActive) ||
@@ -1063,19 +1270,18 @@ void rules() {
     if (g_nativeReady && viceWheelOpen(GetTickCount64()))
         native_listening::refreshLiveTrack();
     g_st = st;
-    if (g_enabled && g_showLyrics && g_onlineLyrics && mediaHere() && st.posMs >= 0 &&
+    const bool lyricsWanted = (g_showLyrics && mediaHere()) || phone_app::open();
+    if (g_enabled && lyricsWanted && g_onlineLyrics && st.posMs >= 0 &&
         (!localSource() || !g_libraryStatus.hasLyrics)) {
         lyrics::request(g_libraryData, st.title, st.artist, localSource() ? g_libraryStatus.album : "",
             st.durMs > 0 ? static_cast<int>((st.durMs + 500) / 1000) : 0);
-        g_remoteLyric = lyrics::lineAt(st.posMs / 1000.0);
         static std::string lyricStatus;
         if (auto now = lyrics::status(); now != lyricStatus) {
             lyricStatus = now;
             if (!now.empty()) logInfo(("vicewave: " + now).c_str());
         }
-    } else {
-        g_remoteLyric.clear();
     }
+    if (lyricsWanted) readWords();
     if (st.status != g_lastStatus || strcmp(st.track, g_lastTrack) != 0) {
         g_lastStatus = st.status;
         if (mediaHere()) g_showUntil = g_clock + 5.0; g_pillAt = g_clock + 2.0;
@@ -1116,7 +1322,8 @@ void rules() {
                 logInfo(line);
             }
         }
-        const auto result = g_station.prepare(tuned, useCarrier);
+        const bool canMove = playerInCar() && stationTune();
+        const auto result = g_station.prepare(tuned, useCarrier, canMove);
         // Still waiting after 15 s in a game session: say why, once.
         static double waitingSince = -1;
         static bool waitLogged = false;
@@ -1132,6 +1339,10 @@ void rules() {
         }
         game_radio::set(g_station.hasCarrier(), false, 0);
         g_stationReady = result == wktt::Station::Result::Ready;
+        if (g_stationReady) {
+            if (g_nativeReady) native_listening::observe(true);   // attached already, before a reload
+            if (canMove && tuned == g_station.activeSlot()) { g_moveTries = g_station.hasCarrier() ? 5 : 1; g_moveAt = g_clock; }
+        }
         const bool tunedStockWktt = tuned >= 0 && tuned < 255 &&
             static_cast<std::uint32_t>(AUDIO::GET_RADIO_STATION_NAME(tuned)) == wktt::key;
         if (result == wktt::Station::Result::Waiting && tunedStockWktt &&
@@ -1265,6 +1476,24 @@ void rules() {
     // Clef headphones: on foot, tuned to the Spotify station, and switched on.
     const bool headgear = !r.inCar && r.spotify && r.powered;
 
+    // The boombox: where it is now, and what its own radio wheel says.
+    const auto here = playerLocation();
+    bool atBoombox = false;
+    if (g_boombox.valid()) {
+        if (!ENTITY::DOES_ENTITY_EXIST(g_boombox)) {
+            g_boombox = {};
+            logInfo("vicewave: the boombox is gone");
+        } else {
+            const auto at = ENTITY::GET_ENTITY_COORDS(g_boombox, FALSE);   // it can be kicked around
+            g_boomboxPos = {at.x, at.y, at.z};
+            atBoombox = !r.inCar && r.off && listening::withinRange(here, g_boomboxPos, 5.f);
+        }
+        if (g_boomboxSwitch.update(native_listening::tuneAt.load(), wheelStation(), wheelPower(), atBoombox && g_nativeReady)) {
+            logInfo(g_boomboxSwitch.on ? "vicewave: boombox switched on at its wheel" : "vicewave: boombox switched off at its wheel");
+            if (g_boomboxSwitch.on) { g_phoneOut = g_phonePlay = false; dropHeadset(); }
+        }
+    }
+
     // The Radio prop: tuning one to the Spotify station on foot pins the speaker where you stand.
     // Its own Turn Off / Volume prompts come from the radio wheel observer.
     bool propOn = false;
@@ -1273,6 +1502,7 @@ void rules() {
         using namespace native_listening;
         const auto tuned = tuneAt.load();
         const auto ch = channel.load();
+        if (atBoombox) g_speakerTune = tuned;                                    // that was the boombox's wheel
         if (ch == Channel::Other) g_speakerPlaced = false;                       // retuned to a stock station
         else if (ch == Channel::Wktt && tuned && tuned != g_speakerTune && tuned > g_footSince &&
                  (!g_propWasWktt || !g_speakerPlaced)) {   // a new tune, not the wheel refreshing its label
@@ -1288,14 +1518,23 @@ void rules() {
     }
     if (g_nativeReady) g_propWasWktt = native_listening::channel.load() == native_listening::Channel::Wktt;
     const float radius = static_cast<float>(g_speakerRange) + (g_speakerNearby ? 3.0f : 0.0f);
-    const auto here = playerLocation();
+    const bool nearBoombox = !r.inCar && g_boombox.valid() && g_boomboxSwitch.on && listening::withinRange(here, g_boomboxPos, radius);
+    if (safeNow()) headsetTick();       // the headphones' radio may have gone off by itself: the phone goes on before anything pauses
+    if (carStopped && g_headphonesKeep && g_headphonesItem && !g_headphonesStopped && st.status == media::PLAYING) {
+        g_phonePlay = true;             // out of the car with them still on: the music goes along
+        g_headsetTries = 12;
+    }
+    if (r.inCar) g_phonePlay = false;   // the car's radio takes over
+    if (g_headsetTuned && headgear) g_phonePlay = false;   // the headphones' radio plays it now, with its own wheel
     const bool nearProp = propOn && listening::withinRange(here, g_speaker, radius);
     const bool nearCar = carOutside && listening::withinRange(here, g_carPos, radius);
-    g_emitterCar = !nearProp && nearCar;
-    g_speakerNearby = nearProp || nearCar;
+    g_emitterCar = !nearBoombox && !nearProp && nearCar;
+    g_speakerNearby = nearBoombox || nearProp || nearCar;
     const bool carSelected = (g_mode != 3 && r.spotify && r.powered) || (g_mode == 0 && r.off) || (g_mode == 1 && r.onDemand) || g_mode == 2 ||
         (g_mode == 3 && g_ride);
-    g_listening = listening::choose(r.inCar, carSelected, headgear, g_speakerNearby);
+    g_listening = listening::choose(r.inCar, carSelected, headgear, g_speakerNearby, g_phonePlay);
+    if (g_listening != listening::Source::Phone) g_phonePlay = false;
+    g_boomboxHeard = g_listening == listening::Source::Speaker && nearBoombox;
     bool want = g_listening != listening::Source::None;
     // Game Mixer in the car: the music is heard only through the car radio's own stream, so the game decides.
     // When that stream isn't playing (the radio is switched off, whatever the power reading says), ViceWave
@@ -1364,10 +1603,10 @@ void rules() {
     spatial::Mix mix{};
     if (capture && g_listening == listening::Source::Speaker) {
         const auto cam = CAM::GET_GAMEPLAY_CAM_ROT(2);
-        const float level = g_emitterCar ? kLevels[g_level] / 100.f : static_cast<float>(native_listening::volume.load()) / 100.f;
-        const auto e = listening::speaker(here, g_emitterCar ? g_carPos : g_speaker, cam.z, static_cast<float>(g_speakerRange), level);
+        const float level = g_emitterCar || g_boomboxHeard ? kLevels[g_level] / 100.f : static_cast<float>(native_listening::volume.load()) / 100.f;
+        const auto e = listening::speaker(here, g_boomboxHeard ? g_boomboxPos : g_emitterCar ? g_carPos : g_speaker, cam.z, static_cast<float>(g_speakerRange), level);
         mix = {spatial::Mode::Emitter, e.left, e.right, e.cutoff};
-    } else if (capture && g_listening == listening::Source::Headphones) {
+    } else if (capture && (g_listening == listening::Source::Headphones || g_listening == listening::Source::Phone)) {
         const float v = kLevels[g_level] / 100.f;
         mix = {spatial::Mode::Headphones, v, v};
     } else if (capture) {
@@ -1376,7 +1615,9 @@ void rules() {
     }
     player::heard(localSource() && want);
     const bool carrier = g_station.hasCarrier();
-    const bool radioReceiver = want && (r.spotify || g_emitterCar || propOn);
+    // A boombox tuned at its own wheel is a radio like any other; before that the game plays nothing on it.
+    const bool radioReceiver = want && g_listening != listening::Source::Phone &&
+        (g_boomboxHeard ? g_boomboxSwitch.tuned : r.spotify || g_emitterCar || propOn);
     game_radio::set(carrier, radioReceiver && (localSource() ? st.status == media::PLAYING : capture),
         localSource() ? g_libraryVolume * kLevels[g_level] / 100 : kLevels[g_level], !localSource());
     const bool gameRoute = carrier && radioReceiver && game_radio::active();
@@ -1541,7 +1782,7 @@ void rules() {
             }
         }
     } else if (g_wanted) {  // got out, tuned away, or switched the receiver off
-        const bool switchedOff = carStopped || (r.spotify && !r.powered) ||
+        const bool switchedOff = carStopped || (g_boombox.valid() && !g_boomboxSwitch.on) || (r.spotify && !r.powered) ||
             (g_speakerPlaced && native_listening::power.load() == native_listening::Power::Off);
         if ((g_pauseExit || switchedOff) && st.status == media::PLAYING) pauseSource();
         g_ride = false;
@@ -1566,17 +1807,17 @@ void KEROSENE_CALL onEnabled(void*, int32_t v) {
     g_enabled = v != 0;
     if (g_nativeReady) native_listening::observe(g_enabled);
     if (!g_enabled) {
+        dropHeadset();
         game_radio::set(false, false, 0);
         spatial::restoreAutoRoute();
-        g_station.restore();
-        g_stationReady = false;
-        g_stationReported = false;
+        handStationBack();
     }
     resetRide();
 }
 void KEROSENE_CALL onMode(void*, int32_t v)      { g_mode = (v >= 0 && v <= 4) ? v : 4; resetRide(); }
-void startLibrary() {
-    if (!localSource() || g_libraryFolder.empty() || g_libraryData.empty() || g_libraryFailed || g_libraryStarted) return;
+// browsing: the phone app lists your songs while something else plays, too.
+void startLibrary(bool browsing) {
+    if ((!localSource() && !browsing) || g_libraryFolder.empty() || g_libraryData.empty() || g_libraryFailed || g_libraryStarted) return;
     g_librarySettings.autoplay = false;
     try {
         player::start(g_libraryFolder, g_libraryData, g_librarySettings, nullptr);
@@ -1609,7 +1850,7 @@ void KEROSENE_CALL onMusicFolder(void*, const char* text) {
     g_libraryFolder = folder;
 }
 std::wstring g_importUrl;
-int g_playlistLimit = 25;
+int g_playlistLimit = 100;
 void KEROSENE_CALL onImportUrl(void*, const char* text) { g_importUrl = wide(text); }
 void KEROSENE_CALL onImportTrack(void*) {
     if (g_libraryFolder.empty()) { toast("ViceWave: choose a Music Folder first."); return; }
@@ -1628,7 +1869,9 @@ void KEROSENE_CALL onServerSync(void* kind) {
     toast(online_import::status());
 }
 wchar_t kPlex[] = L"plex", kSubsonic[] = L"subsonic";
-void KEROSENE_CALL onCancelImport(void*) { online_import::cancel(); }
+void KEROSENE_CALL onCancelImport(void*) {
+    if (downloads::running) downloads::press(downloads::running); else online_import::cancel();
+}
 void KEROSENE_CALL txtImport(void*, char* out, uint32_t cap) { snprintf(out, cap, "%s", online_import::status()); }
 void loadStationName() {
     const auto folder = online_import::addonFolder();
@@ -1661,9 +1904,27 @@ void KEROSENE_CALL onControlPreset(void*, int32_t preset) { g_controlPreset = st
 void KEROSENE_CALL onHoldControls(void*, int32_t enabled) { g_holdControls = enabled != 0; }
 void KEROSENE_CALL onStickShortcuts(void*, int32_t enabled) { g_stickShortcuts = enabled != 0; }
 void KEROSENE_CALL onHoldTime(void*, int32_t ms) { g_holdMs = std::clamp(ms, 300, 4000); }
+// A sample line, when no real one shows. again: it comes in anew, to see the animation.
+void lookAgain(bool again) {
+    if (again || g_clock >= g_lyricsPreview) { ++g_lyricsSample; g_lyricsSampleAt = GetTickCount64(); }
+    g_lyricsPreview = g_clock + 5.0;
+}
+template <size_t N> int32_t within(const char* const (&)[N], int32_t v) { return std::clamp<int32_t>(v, 0, static_cast<int32_t>(N) - 1); }
+void KEROSENE_CALL onLyricsFont(void*, int32_t v) { g_lyricsFont = within(lyrics_fx::kFonts, v); }
+void KEROSENE_CALL onLyricsAnimation(void*, int32_t v) {
+    g_lyricsAnimation = v == within(lyrics_fx::kAnimations, v) ? v : lyrics_fx::Fade;   // one that isn't offered any more
+}
+void KEROSENE_CALL onLyricsFade(void*, int32_t v) { g_lyricsFade = within(lyrics_fx::kFades, v); }
+void KEROSENE_CALL onLyricsColour(void*, int32_t v) { g_lyricsColour = within(lyrics_fx::kColours, v); }
+void KEROSENE_CALL onLyricsBacking(void*, int32_t v) { g_lyricsBacking = within(lyrics_fx::kBackings, v); }
+void KEROSENE_CALL onLyricsNext(void*, int32_t v) { g_lyricsNext = v != 0; }
+void KEROSENE_CALL onLyricsPreview(void*) { lookAgain(true); }
+void KEROSENE_CALL onPhoneFont(void*, int32_t v) { g_phoneFont = within(phone_ui::kFonts, v); }
+void KEROSENE_CALL onPhoneColour(void*, int32_t v) { g_phoneColour = within(phone_ui::kColours, v); }
+void KEROSENE_CALL onPhoneTint(void*, int32_t v) { g_phoneTint = v != 0; }
 void KEROSENE_CALL onLyricsX(void*, int32_t position) { g_lyricsX = static_cast<float>(std::clamp(position, 10, 90)); }
 void KEROSENE_CALL onLyricsY(void*, int32_t position) { g_lyricsY = static_cast<float>(std::clamp(position, 10, 95)); }
-void KEROSENE_CALL onLyricsSize(void*, int32_t size) { g_lyricsSize = std::clamp(size, 12, 38); }
+void KEROSENE_CALL onLyricsSize(void*, int32_t size) { g_lyricsSize = std::clamp(size, 12, 60); }
 void KEROSENE_CALL onSeekStep(void*, int32_t seconds) { g_seekStep = std::clamp(seconds, 1, 60); }
 void KEROSENE_CALL onVolumeStep(void*, int32_t step) { g_volumeStep = std::clamp(step, 1, 25); }
 void KEROSENE_CALL onMarkRemove(void*) {
@@ -1804,6 +2065,7 @@ void KEROSENE_CALL onResetRouteApp(void*) {
 }
 void KEROSENE_CALL onDynamicTheme(void*, int32_t enabled) { g_dynamicTheme = enabled != 0; preview(); }
 void KEROSENE_CALL onCrossfade(void*, int32_t seconds) { g_librarySettings.crossfade = std::clamp(seconds, 0, 8); player::configure(g_librarySettings); }
+void KEROSENE_CALL onLookUp(void*, int32_t enabled) { g_librarySettings.lookUp = enabled != 0; player::configure(g_librarySettings); }
 void KEROSENE_CALL onDynamicMood(void*, int32_t enabled) { g_librarySettings.dynamicMood = enabled != 0; player::configure(g_librarySettings); }
 void KEROSENE_CALL txtMood(void*, char* out, uint32_t cap) {
     if (!localSource()) { snprintf(out, cap, "Local Files only"); return; }
@@ -1917,8 +2179,655 @@ void KEROSENE_CALL txtProp(void*, char* out, uint32_t cap) {
         g_speakerPlaced ? "Tuned, out of range or switched off" : "Tune a Radio to Vice Spotify");
 }
 
+// ---- the boombox ----------------------------------------------------------------------------------------------------------
+// Creating a prop waits a few frames, so this runs where waiting is allowed: a Kerosene job, or the standalone's own script.
+void KEROSENE_CALL placeBoombox(void*) {
+    struct Done { ~Done() { g_boomboxBusy = false; } } done;
+    const Ped me = PLAYER::PLAYER_PED_ID();
+    if (g_boombox.valid() || !me.valid() || !safeNow() || PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) return;
+    const auto at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    const auto ahead = ENTITY::GET_ENTITY_FORWARD_VECTOR(me);
+    const float heading = ENTITY::GET_ENTITY_HEADING(me);
+    Vector3 pos = at;
+    pos.x += ahead.x * 1.3f;
+    pos.y += ahead.y * 1.3f;
+    pos.z -= .7f;                      // your middle to about the ground; it is set down properly below
+    Object prop{};
+    if (!spawnObject(kBoomboxes[g_boomboxModel].key, pos, &prop) || !prop.valid()) {
+        toast("ViceWave: the game wouldn't put the boombox down here.");
+        logInfo("vicewave: the boombox could not be created (ViceHook.log says why)");
+        return;
+    }
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(prop, TRUE, TRUE);          // it stays until you pick it up
+    ENTITY::SET_ENTITY_HEADING(prop, heading + 3.14159265f);         // facing you (headings are in radians here)
+    OBJECT::PLACE_OBJECT_ON_GROUND_PROPERLY(prop, FALSE, FALSE);
+    const auto stands = ENTITY::GET_ENTITY_COORDS(prop, FALSE);
+    g_boomboxPos = {stands.x, stands.y, stands.z};
+    g_boombox = prop;
+    g_phoneOut = false;                // it was put down to be heard
+    g_boomboxSwitch.placed(native_listening::tuneAt.load(), wheelStation(), wheelPower());
+    g_phonePlay = false;
+    dropHeadset();
+    g_timer = 1.0;
+    logInfo("vicewave: boombox put down");
+}
+void pickUpBoombox() {
+    if (!g_boombox.valid()) return;
+    Object prop = g_boombox;
+    g_boombox = {};
+    g_phoneOut = true;
+    if (ENTITY::DOES_ENTITY_EXIST(prop)) ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&prop));
+    g_timer = 1.0;
+    logInfo("vicewave: boombox picked up");
+}
+#ifdef VICEWAVE_STANDALONE
+bool g_boomboxAsked = false;
+#endif
+void KEROSENE_CALL onBoombox(void*) {
+    if (g_boombox.valid()) { pickUpBoombox(); return; }
+    if (g_boomboxBusy) return;
+    if (!g_enabled) { toast("ViceWave: switch Enabled on first."); return; }
+    if (g_inCar) { toast("ViceWave: get out of the car to put the boombox down."); return; }
+    g_boomboxBusy = true;
+#ifdef VICEWAVE_STANDALONE
+    g_boomboxAsked = true;
+#else
+    if (!g_api || !g_api->post_job || g_api->post_job(g_api->context, "Boombox", placeBoombox, nullptr) != KEROSENE_OK) {
+        g_boomboxBusy = false;
+        toast("ViceWave: the menu is busy, try the boombox again.");
+    }
+#endif
+}
+void KEROSENE_CALL onBoomboxModel(void*, int32_t v) { g_boomboxModel = std::clamp(v, 0, static_cast<int>(std::size(kBoomboxes)) - 1); }
+void KEROSENE_CALL txtBoombox(void*, char* out, uint32_t cap) {
+    snprintf(out, cap, "%s", !g_boombox.valid() ? "Not placed" : !g_boomboxSwitch.on ? "Switched off" : g_boomboxHeard ? "Playing" : "Placed");
+}
+
+// ---- headphones for the phone ----------------------------------------------------------------------------------------------
+// Waits for the game, so it runs where the boombox does. One job does whatever is needed now: on, off, or nothing.
+bool headphonesWanted() {
+    return g_enabled && g_headphones != phone_headphones::Off && g_listening == listening::Source::Phone && g_st.status == media::PLAYING;
+}
+void KEROSENE_CALL changeHeadphones(void*) {
+    struct Done { ~Done() { g_headphonesBusy = false; } } done;
+    const Ped me = PLAYER::PLAYER_PED_ID();
+    if (!me.valid() || !safeNow()) return;
+    const bool back = g_headphonesLost;
+    g_headphonesLost = false;
+    if (g_headphonesItem && !back) {
+        if (g_headphonesPed == me) {
+            native_listening::tuneHeadset(0);   // off first, or their radio would play on with nothing on your ears
+            phone_headphones::takeOff(me, g_headphonesItem);
+        }
+        g_headsetTuned = false;
+        g_headphonesItem = 0;
+        g_headphonesPed = {};
+        g_headphonesStopped = g_headphonesSwap = false;
+        return;
+    }
+    if (!back && !headphonesWanted()) return;
+    uint32_t item = 0;
+    switch (phone_headphones::putOn(me, g_headphones, g_headphonesColour, item)) {
+        case phone_headphones::Result::PutOn:
+            g_headphonesItem = item;
+            g_headphonesPed = me;
+            g_headphonesFails = 0;
+            g_headphonesCheck = g_clock + 2.0;
+            if (back && !g_headsetTuned) g_headsetTries = 12;
+            logInfo(back ? "vicewave: the game took the headphones off; they're back on" : "vicewave: headphones on for the phone");
+            break;
+        case phone_headphones::Result::OwnOnAlready: g_headphonesItem = 0; g_headphonesOwn = true; logInfo("vicewave: you're wearing headphones already, leaving them"); break;
+        case phone_headphones::Result::NotSupported: logInfo("vicewave: headphones for the phone need ViceHook 0.29.2 and game build 1.0.2.1"); break;
+        case phone_headphones::Result::Failed:
+            if (back) { g_headphonesCheck = g_clock + std::min(30.0, 2.0 * ++g_headphonesFails); if (g_headphonesFails > 1) break; }
+            logInfo("vicewave: the game wouldn't put the headphones on (ViceHook.log says why)"); break;
+    }
+}
+#ifdef VICEWAVE_STANDALONE
+bool g_headphonesAsked = false;
+#endif
+// The headphones on your character are the game's own radio too: put it on Vice Spotify, and the radio wheel works as if
+// you had tuned it yourself.
+void headsetTick() {
+    static double tunedAt = -10;
+    const bool mine = g_headphonesItem && PLAYER::PLAYER_PED_ID() == g_headphonesPed;
+    if (g_headphonesItem && !mine) g_headsetTuned = false;
+    const bool keep = g_headphonesKeep && mine && !g_headphonesStopped;
+    const bool ours = !g_inCar && g_enabled && native_listening::headsetPowered();
+    if (g_headsetTuned) {
+        if (ours) {
+            // Paused, they stay on for two minutes, so the wheel can start the music again. On another station they stay.
+            if (!g_headphonesStopped && (g_st.status == media::PLAYING || AUDIO::GET_PLAYER_RADIO_STATION_INDEX() != g_station.activeSlot()))
+                g_headphonesUntil = g_clock + 120.0;
+        } else {
+            g_headsetTuned = false;
+            g_headphonesUntil = std::min(g_headphonesUntil, g_clock + 6.0);
+            // Switched off by the game, not by you at the wheel: the phone plays on until their radio works again.
+            if (keep && !g_inCar && g_clock - g_wheelAt > 2.5 && g_st.status == media::PLAYING) {
+                g_phonePlay = true;
+                g_headsetTries = 12;
+                g_headsetAt = g_clock + (g_clock - tunedAt < 3.0 ? 5.0 : 1.0);
+                logInfo("vicewave: the game switched the headphones' radio off; the phone plays on");
+            }
+        }
+        return;
+    }
+    // Switched back on at the wheel.
+    if (keep && ours && !g_phonePlay && g_station.activeSlot() >= 0 && AUDIO::GET_PLAYER_RADIO_STATION_INDEX() == g_station.activeSlot()) {
+        g_headsetTuned = true;
+        g_headsetTries = 0;
+        return;
+    }
+    if (!g_headsetTries || g_clock < g_headsetAt || !g_phonePlay || g_inCar || g_headphonesBusy || !g_station.station() ||
+        (!g_headphonesItem && !g_headphonesOwn)) return;
+    if (keep && PED::IS_PED_SWIMMING(PLAYER::PLAYER_PED_ID())) { g_headsetAt = g_clock + 1.0; return; }   // the phone plays till you're out
+    const auto result = native_listening::tuneHeadset(g_station.station());
+    if (result == native_listening::Headset::On) {
+        g_headsetTuned = true;
+        g_headsetTries = 0;
+        tunedAt = g_clock;
+        logInfo("vicewave: the headphones' radio is on Vice Spotify");
+        return;
+    }
+    g_headsetAt = g_clock + 0.5;
+    if (--g_headsetTries == 0)
+        logInfo(result == native_listening::Headset::None ? "vicewave: these headphones have no radio to tune, so the phone keeps the controls" :
+            "vicewave: the headphones' radio didn't take Vice Spotify, so the phone keeps the controls");
+}
+// Something else plays the music now.
+void dropHeadset() {
+    g_headsetTries = 0;
+    if (g_headphonesItem) g_headphonesStopped = true;
+    if (!g_headsetTuned) return;
+    g_headsetTuned = false;
+    native_listening::tuneHeadset(0);
+    g_headphonesUntil = 0;
+}
+// Persistent Headphones: the game leaves them on in water, in falls and in cars. They come off when you take them off
+// (the weapon wheel, or the mod menu) or stop the music on the phone.
+void guardTick() {
+    if (g_hold.open || g_hold.weapons) g_wheelAt = g_clock;
+    bool menu = false;
+#ifndef VICEWAVE_STANDALONE
+    menu = g_api && KEROSENE_API_HAS(g_api, get_state) && (g_api->get_state(g_api->context) & KEROSENE_STATE_MENU_OPEN);
+#endif
+    if (menu || g_hold.weapons) g_dressAt = g_clock;
+    const bool yours = g_clock - g_dressAt < 2.5;
+    static bool raised = false;
+    const bool raise = g_enabled && g_headphonesKeep && !yours && safeNow();
+    if (raise != raised || g_clock >= g_guardCheck) {
+        g_guardCheck = g_clock + 0.25;
+        static bool tried = false;
+        if (raise && !tried) {
+            tried = true;
+            logInfo(phone_headphones::attachGuard() ? "vicewave: persistent headphones ready" :
+                "vicewave: persistent headphones can't stop the game taking them off on this build; they go back on instead");
+        }
+        raised = raise;
+        phone_headphones::guard(PLAYER::PLAYER_PED_ID(), raise);
+    }
+    static uint32_t seen[3]{};
+    static int logged = 0;
+    for (int i = 0; i < 3; ++i) {
+        const uint32_t n = headphones_guard::kept[i].load(std::memory_order_relaxed);
+        if (n == seen[i]) continue;
+        seen[i] = n;
+        if (logged++ < 20) {
+            char line[120];
+            snprintf(line, sizeof line, "vicewave: kept the headphones on (way %d, %u so far%s)", i + 1, n,
+                PED::IS_PED_SWIMMING(PLAYER::PLAYER_PED_ID()) ? ", swimming" : g_inCar ? ", in a car" : "");
+            logInfo(line);
+        }
+    }
+    // Off some other way: yours to decide if you had a wheel or the menu up, otherwise they go back on.
+    if (!g_headphonesKeep || !g_headphonesItem || g_headphonesStopped || g_headphonesSwap || g_headphonesBusy || g_headphonesLost ||
+        !safeNow() || g_clock < g_headphonesCheck || !(PLAYER::PLAYER_PED_ID() == g_headphonesPed) ||
+        ENTITY::IS_ENTITY_DEAD(PLAYER::PLAYER_PED_ID())) return;
+    g_headphonesCheck = g_clock + 0.5;
+    if (phone_headphones::wearing(g_headphonesPed, g_headphonesItem) != 0) return;
+    if (yours) {
+        logInfo("vicewave: you took the headphones off");
+        g_headphonesItem = 0;
+        g_headphonesPed = {};
+        g_headsetTuned = false;
+        g_headsetTries = 0;
+        g_headphonesTried = true;
+        g_headphonesUntil = g_clock + 6.0;
+    } else g_headphonesLost = true;
+}
+void headphonesTick() {
+    if (safeNow()) headsetTick();
+    guardTick();
+    if (!g_headphonesItem) g_headphonesStopped = g_headphonesSwap = false;
+    if (headphonesWanted() && !g_headphonesStopped) g_headphonesUntil = std::max(g_headphonesUntil, g_clock + 6.0);
+    else if (g_headphonesKeep && g_headphonesItem && g_enabled && !g_headphonesStopped) g_headphonesUntil = std::max(g_headphonesUntil, g_clock + 6.0);
+    else if (g_clock >= g_headphonesUntil) g_headphonesTried = g_headphonesOwn = false;
+    if (g_headphonesBusy || !safeNow()) return;
+    if (g_headphonesItem && !(PLAYER::PLAYER_PED_ID() == g_headphonesPed)) {   // you switched character
+        g_headphonesItem = 0;
+        g_headphonesPed = {};
+        g_headphonesTried = g_headphonesLost = false;
+    }
+    const bool on = headphonesWanted() && !g_headphonesItem && !g_headphonesTried;
+    const bool off = g_headphonesItem && (g_headphonesSwap || g_clock >= g_headphonesUntil);
+    if (off) g_headphonesLost = false;
+    if (!on && !off && !g_headphonesLost) return;
+    if (on) g_headphonesTried = true;   // once each time the music starts, whatever comes of it
+    g_headphonesBusy = true;
+#ifdef VICEWAVE_STANDALONE
+    g_headphonesAsked = true;
+#else
+    if (!g_api || !g_api->post_job || g_api->post_job(g_api->context, "Headphones", changeHeadphones, nullptr) != KEROSENE_OK) {
+        g_headphonesBusy = false;
+        if (on) g_headphonesTried = false;
+    }
+#endif
+}
+// Another style or colour: the ones on come off now, and the new ones follow while the music plays.
+void changeHeadphonesSoon() {
+    if (g_headsetTuned) {   // the phone plays while they change
+        g_headsetTuned = false;
+        g_phonePlay = g_st.status == media::PLAYING;
+        g_headsetTries = 12;
+    }
+    if (g_headphonesItem) g_headphonesSwap = true;
+    g_headphonesTried = false;
+}
+void KEROSENE_CALL onHeadphonesKeep(void*, int32_t v) { g_headphonesKeep = v != 0; g_headphonesStopped = false; }
+void KEROSENE_CALL onHeadphones(void*, int32_t v) { g_headphones = std::clamp(v, 0, 2); changeHeadphonesSoon(); }
+void KEROSENE_CALL onHeadphonesColour(void*, int32_t v) { g_headphonesColour = std::clamp(v, 0, 5); changeHeadphonesSoon(); }
+
+// ---- the phone app --------------------------------------------------------------------------------------------------------
+void KEROSENE_CALL onPhoneApp(void*, int32_t v) {
+    g_phoneApp = v != 0;
+    g_phoneTried = false;
+    if (!g_phoneApp) phone_app::stop();
+}
+
+std::wstring g_pasteNotice;        // about the last paste, shown for a few seconds
+double g_pasteUntil = 0, g_downloadsAt = 0;
+// The settings on the phone: the same ones as in the mod menu, which shows and saves what is picked here.
+KeroItem g_folderItem = 0;
+std::map<KeroIntFn, KeroItem> g_items;     // the mod menu's rows, by what they call
+KeroItem bind(KeroIntFn fn, KeroItem item) { g_items[fn] = item; return item; }
+enum { MusicPage, LyricsPage, HeadphonesPage, CardPage, AppPage };
+struct Option {
+    enum Kind { Toggle, List, Number } kind;
+    int page;
+    const wchar_t* title;
+    int (*get)();
+    KeroIntFn set;
+    const char* const* names = nullptr;   // List
+    int low = 0, high = 1, step = 1;
+    const wchar_t* after = L"";           // Number: the unit
+    bool look = false;                    // of the lyrics on the screen: show a line to judge it by
+};
+constexpr int kFolderSetting = 1000;
+const std::vector<Option>& options() {
+    using O = Option;
+    const auto list = [](int page, const wchar_t* title, int (*get)(), KeroIntFn set, const char* const* names, size_t count, bool look = false) {
+        return O{O::List, page, title, get, set, names, 0, static_cast<int>(count) - 1, 1, L"", look};
+    };
+    const auto flag = [](int page, const wchar_t* title, int (*get)(), KeroIntFn set, bool look = false) {
+        return O{O::Toggle, page, title, get, set, nullptr, 0, 1, 1, L"", look};
+    };
+    const auto number = [](int page, const wchar_t* title, int (*get)(), KeroIntFn set, int low, int high, int step, const wchar_t* after, bool look = false) {
+        return O{O::Number, page, title, get, set, nullptr, low, high, step, after, look};
+    };
+    static const std::vector<O> all{
+        flag(MusicPage, L"Shuffle", [] { return int(g_librarySettings.shuffle); }, onShuffle),
+        number(MusicPage, L"Crossfade", [] { return int(g_librarySettings.crossfade); }, onCrossfade, 0, 8, 1, L" s"),
+        flag(MusicPage, L"Even out loudness", [] { return int(g_librarySettings.level); }, onLevel),
+        number(MusicPage, L"Songs per playlist", [] { return g_playlistLimit; }, onPlaylistLimit, 5, 200, 5, L""),
+        flag(MusicPage, L"Names and covers", [] { return int(g_librarySettings.lookUp); }, onLookUp),
+        flag(MusicPage, L"Resume last song", [] { return int(g_librarySettings.rememberPosition); }, onRemember),
+        flag(MusicPage, L"Keeps going like a radio", [] { return int(g_librarySettings.radioClock); }, onClock),
+        flag(MusicPage, L"Mood folders", [] { return int(g_librarySettings.dynamicMood); }, onDynamicMood),
+        flag(MusicPage, L"Pause on exit", [] { return int(g_pauseExit); }, onPauseExit),
+
+        flag(LyricsPage, L"Show on screen", [] { return int(g_showLyrics); }, onLyrics, true),
+        flag(LyricsPage, L"Find online", [] { return int(g_onlineLyrics); }, onOnlineLyrics),
+        list(LyricsPage, L"Font", [] { return g_lyricsFont; }, onLyricsFont, lyrics_fx::kFonts, std::size(lyrics_fx::kFonts), true),
+        list(LyricsPage, L"Animation", [] { return g_lyricsAnimation; }, onLyricsAnimation, lyrics_fx::kAnimations, std::size(lyrics_fx::kAnimations), true),
+        list(LyricsPage, L"Fade", [] { return g_lyricsFade; }, onLyricsFade, lyrics_fx::kFades, std::size(lyrics_fx::kFades), true),
+        list(LyricsPage, L"Color", [] { return g_lyricsColour; }, onLyricsColour, lyrics_fx::kColours, std::size(lyrics_fx::kColours), true),
+        list(LyricsPage, L"Behind the text", [] { return g_lyricsBacking; }, onLyricsBacking, lyrics_fx::kBackings, std::size(lyrics_fx::kBackings), true),
+        flag(LyricsPage, L"Show the next line", [] { return int(g_lyricsNext); }, onLyricsNext, true),
+        number(LyricsPage, L"Size", [] { return g_lyricsSize; }, onLyricsSize, 12, 60, 1, L"", true),
+        number(LyricsPage, L"Left to right", [] { return int(std::lround(g_lyricsX)); }, onLyricsX, 10, 90, 2, L"%", true),
+        number(LyricsPage, L"Top to bottom", [] { return int(std::lround(g_lyricsY)); }, onLyricsY, 10, 95, 1, L"%", true),
+        list(LyricsPage, L"Language", [] { return g_lyricsLang; }, onLyricsLang, kLyricsLangs, std::size(kLyricsLangs)),
+
+        list(HeadphonesPage, L"Headphones", [] { return g_headphones; }, onHeadphones, phone_headphones::kStyles, std::size(phone_headphones::kStyles)),
+        list(HeadphonesPage, L"Color", [] { return g_headphonesColour; }, onHeadphonesColour, phone_headphones::kColours, std::size(phone_headphones::kColours)),
+        flag(HeadphonesPage, L"Never fall off", [] { return int(g_headphonesKeep); }, onHeadphonesKeep),
+        list(HeadphonesPage, L"Boombox", [] { return g_boomboxModel; }, onBoomboxModel, kBoomboxNames, std::size(kBoomboxNames)),
+        number(HeadphonesPage, L"Boombox range", [] { return g_speakerRange; }, onRange, 5, 100, 5, L" m"),
+
+        list(CardPage, L"Show card", [] { return g_card; }, onCard, kCards, std::size(kCards)),
+        list(CardPage, L"Style", [] { return g_style; }, onStyle, kStyles, std::size(kStyles)),
+        flag(CardPage, L"Color from the cover", [] { return int(g_dynamicTheme); }, onDynamicTheme),
+        list(CardPage, L"Small card sits", [] { return g_shrink; }, onShrink, kPills, std::size(kPills)),
+        number(CardPage, L"Size", [] { return int(std::lround(g_size)); }, onSize, 50, 200, 5, L"%"),
+        number(CardPage, L"Left to right", [] { return int(std::lround(g_cardX)); }, onCardX, 0, 100, 2, L"%"),
+        number(CardPage, L"Top to bottom", [] { return int(std::lround(g_cardY)); }, onCardY, 0, 100, 2, L"%"),
+
+        list(AppPage, L"Font", [] { return g_phoneFont; }, onPhoneFont, phone_ui::kFonts, std::size(phone_ui::kFonts)),
+        list(AppPage, L"Color", [] { return g_phoneColour; }, onPhoneColour, phone_ui::kColours, std::size(phone_ui::kColours)),
+        flag(AppPage, L"Tinted background", [] { return int(g_phoneTint); }, onPhoneTint),
+        number(AppPage, L"Volume step", [] { return g_volumeStep; }, onVolumeStep, 1, 25, 1, L"%"),
+        number(AppPage, L"Seek step", [] { return g_seekStep; }, onSeekStep, 1, 60, 1, L" s"),
+    };
+    return all;
+}
+void setOption(int id, int dir) {
+    const auto& all = options();
+    if (id < 0 || id >= static_cast<int>(all.size())) return;
+    const Option& o = all[static_cast<size_t>(id)];
+    const int was = o.get();
+    int next = was;
+    if (o.kind == Option::Toggle) next = dir ? dir > 0 : !was;
+    else if (dir == 0) next = was + o.step > o.high ? o.low : was + o.step;          // A goes round
+    else if (o.kind == Option::List) next = (was + dir + o.high + 1) % (o.high + 1);  // and so does a list
+    else next = std::clamp(was + dir * o.step, o.low, o.high);
+    if (next != was) {
+        o.set(nullptr, next);
+        g_saveSoon = true;
+        if (const auto item = g_items.find(o.set); g_api && item != g_items.end()) {
+            if (o.kind == Option::Toggle) g_api->item_set_toggle(g_api->context, item->second, next);
+            else if (o.kind == Option::List) g_api->item_set_list(g_api->context, item->second, next);
+            else g_api->item_set_int(g_api->context, item->second, next);
+        }
+    }
+    if (o.look) lookAgain(o.set == onLyricsFont || o.set == onLyricsAnimation || o.set == onLyricsFade);
+}
+void useFolder(const std::wstring& path) {
+    char text[MAX_PATH * 3]{};
+    if (path == folders::kDrives || !WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, text, sizeof text, nullptr, nullptr)) return;
+    onMusicFolder(nullptr, text);
+    g_saveSoon = true;
+    if (g_api && g_folderItem) {
+        // Kerosene keeps 128 bytes: a longer path is saved in Windows' short form.
+        if (std::strlen(text) > KEROSENE_MAX_TEXT) {
+            wchar_t brief[MAX_PATH]{};
+            const DWORD n = GetShortPathNameW(path.c_str(), brief, MAX_PATH);
+            char less[MAX_PATH * 3]{};
+            if (n && n < MAX_PATH && WideCharToMultiByte(CP_UTF8, 0, brief, -1, less, sizeof less, nullptr, nullptr) && std::strlen(less) <= KEROSENE_MAX_TEXT)
+                std::memcpy(text, less, sizeof text);
+            else toast("ViceWave: that folder's path is too long to remember. It works until you quit.");
+        }
+        if (std::strlen(text) <= KEROSENE_MAX_TEXT) g_api->item_set_text(g_api->context, g_folderItem, text);
+    }
+    logInfo("vicewave: phone app: music folder changed");
+}
+void fillSettings(phone_ui::Model& m) {
+    using S = phone_ui::Setting;
+    m.font = g_phoneFont;
+    m.colour = g_phoneColour;
+    m.tint = g_phoneTint;
+    m.pages = {L"Music", L"Lyrics", L"Headphones and boombox", L"Player card", L"This app"};
+    const auto name = [](const char* const* names, int at) { return wide(names[at]); };
+    m.pageNotes = {g_libraryFolder.empty() ? L"No folder yet" : g_libraryFolder,
+        !g_showLyrics ? L"Off" : name(lyrics_fx::kFonts, g_lyricsFont) + L", " + name(lyrics_fx::kAnimations, g_lyricsAnimation),
+        name(phone_headphones::kStyles, g_headphones), name(kCards, g_card), name(phone_ui::kFonts, g_phoneFont) + L", " + name(phone_ui::kColours, g_phoneColour)};
+    const auto cut = g_libraryFolder.find_last_of(L"\\/");
+    m.settings.push_back({kFolderSetting, MusicPage, S::Kind::Folder, L"Music folder", g_libraryFolder.empty() ? L"Choose" :
+        cut == std::wstring::npos || cut + 1 >= g_libraryFolder.size() ? g_libraryFolder : g_libraryFolder.substr(cut + 1), false});
+    const auto& all = options();
+    for (size_t i = 0; i < all.size(); ++i) {
+        const Option& o = all[i];
+        const int v = std::clamp(o.get(), o.low, o.high);
+        m.settings.push_back({static_cast<int>(i), o.page, o.kind == Option::Toggle ? S::Kind::Switch : S::Kind::Value, o.title,
+            o.kind == Option::List ? wide(o.names[v]) : o.kind == Option::Number ? std::to_wstring(v) + o.after : L"", v != 0});
+    }
+    static const std::wstring music = folders::music();
+    m.folderPath = g_libraryFolder.empty() ? music : folders::clean(g_libraryFolder);
+    folders::tick();
+    static folders::Result listed;
+    static std::shared_ptr<const phone_ui::Folder> shown;
+    if (listed != folders::current) {
+        listed = folders::current;
+        shown = listed ? std::make_shared<const phone_ui::Folder>(phone_ui::Folder{listed->path, listed->parent, listed->names, listed->songs, listed->readable}) : nullptr;
+    }
+    m.folder = shown;
+}
+phone_ui::Model phoneModel() {
+    phone_ui::Model m;
+    const auto& st = g_st;
+    m.enabled = g_enabled;
+    m.local = localSource();
+    m.nothing = st.status == media::NOT_RUNNING;
+    m.playing = st.status == media::PLAYING;
+    m.shuffle = g_librarySettings.shuffle;
+    m.boombox = g_boombox.valid();
+    m.onFoot = !g_inCar;
+    m.toPhone = g_phoneOut && !g_boomboxBusy;
+    m.source = m.local ? L"Local Files" : !g_routeApp.empty() ? routeAppLabelW(g_routeApp) : wide(st.app);
+    if (g_listening != listening::Source::None) m.output = wide(sourceLabel());
+    m.title = wide(st.title[0] ? st.title : st.track);
+    m.artist = wide(st.artist);
+    m.art = wide(st.art);
+    m.position = st.posMs >= 0 ? st.posMs / 1000.0 : -1;
+    m.duration = st.durMs > 0 ? st.durMs / 1000.0 : -1;
+    m.stamp = st.stamp;
+    m.seekable = st.seekable;
+    m.seekStep = g_seekStep;
+    m.volume = g_volShown >= 0 ? g_volShown : st.volume;
+    m.app = g_routeApp;
+    m.onlineLyrics = g_onlineLyrics;
+    m.notice = g_clock < g_pasteUntil ? g_pasteNotice : L"";
+    m.playlistLimit = g_playlistLimit;
+    fillSettings(m);
+    for (const auto& d : downloads::items) {
+        using S = phone_ui::Download::State;
+        const std::wstring part = d.of > 0 ? std::to_wstring(d.at) + L" of " + std::to_wstring(d.of) : L"";
+        std::wstring title = !d.title.empty() ? d.title : d.playlist ? L"YouTube playlist" : L"YouTube link";
+        m.downloads.push_back({d.id, std::move(title), d.note, L"", d.state == downloads::State::Waiting ? S::Waiting :
+            d.state == downloads::State::Running ? S::Running : d.state == downloads::State::Done ? S::Done : S::Failed, d.percent});
+        m.downloads.back().part = part;
+    }
+    for (const auto& a : spatial::runningApps()) m.apps.push_back({a.exe, a.label, a.path, a.active});
+
+    // The library, in the app's own words; made again only when it changes.
+    startLibrary(true);
+    m.folderSet = !g_libraryFolder.empty();
+    if (g_libraryStarted) {
+        static std::shared_ptr<const std::vector<player::SongInfo>> listed;
+        static phone_ui::Songs songs;
+        const auto status = m.local ? g_libraryStatus : player::status();
+        m.scanning = !status.ready;
+        const auto now = player::library();
+        if (now != listed || !songs) {
+            auto out = std::make_shared<std::vector<phone_ui::Song>>();
+            out->reserve(now->size());
+            for (const auto& s : *now) out->push_back({s.id, wide(s.title.c_str()), wide(s.artist.c_str()), wide(s.album.c_str()), s.cover, s.seconds});
+            listed = now;
+            songs = std::move(out);
+        }
+        m.songs = songs;
+        if (m.local) {
+            static std::shared_ptr<const std::vector<int>> order;
+            auto queue = player::queue();
+            if (!order || *order != queue.songs) order = std::make_shared<const std::vector<int>>(std::move(queue.songs));
+            m.queue = order;
+            m.queueAt = queue.at;
+            m.queueScoped = queue.scoped;
+            m.repeating = status.repeating;
+            if (queue.at >= 0 && queue.at < static_cast<int>(order->size())) m.songId = (*order)[static_cast<size_t>(queue.at)];
+        }
+    }
+
+    readWords();
+    m.lyrics = g_words;
+    return m;
+}
+
+// Play was pressed in the app: in a car it is the radio's, on foot it comes from the phone or the boombox, as picked.
+void phoneListen() {
+    if (!g_enabled) { toast("ViceWave: switch Enabled on in the menu to hear it."); return; }
+    if (g_inCar) {
+        g_ride = true;
+        if (g_listening == listening::Source::None && g_mode == 4) toast("ViceWave: tune the car radio to Vice Spotify to hear it.");
+    } else if (g_phoneOut || !g_boombox.valid()) {
+        g_phoneOut = g_phonePlay = true;
+        g_headsetTries = 12;
+        g_headphonesStopped = false;
+        g_boomboxSwitch.on = false;    // it stays where it stands, quiet, until you pick it again
+    } else {
+        g_boomboxSwitch.on = true;
+        if (!listening::withinRange(playerLocation(), g_boomboxPos, static_cast<float>(g_speakerRange)))
+            toast("ViceWave: the boombox is too far away to hear. Pick Phone to listen here.");
+    }
+    g_timer = 1.0;
+}
+void phoneUse(int source, const std::wstring& app) {
+    if (!app.empty()) applyRouteApp(app);
+    else {
+        onSource(nullptr, source);
+        if (g_api && g_sourceItem) g_api->item_set_list(g_api->context, g_sourceItem, source);
+    }
+#ifdef VICEWAVE_STANDALONE
+    saveStandaloneConfig();
+#endif
+    g_timer = 1.0;
+}
+void pasteLink(bool whole) {
+    const auto say = [](const wchar_t* text) { g_pasteNotice = text; g_pasteUntil = g_clock + 6.0; };
+    const auto link = downloads::trimmed(downloads::copiedText());
+    if (link.empty()) { say(L"Nothing copied. Copy a link on your PC first"); return; }
+    if (const auto uri = downloads::spotifyUri(link); !uri.empty()) {
+        if (!downloads::playInSpotifast(uri)) { say(L"Open Spotifast to play Spotify links"); return; }
+        phoneUse(2, L"");
+        phoneListen();
+        say(L"Playing in Spotifast");
+        logInfo("vicewave: phone app: a Spotify link went to Spotifast");
+        return;
+    }
+    if (!online_import::supportedUrl(link)) { say(L"That isn't a YouTube or Spotify link"); return; }
+    if (g_libraryFolder.empty()) { say(L"Pick a music folder first: Apps, Settings, Music"); return; }
+    if (whole && !downloads::hasPlaylist(link)) { say(L"That link has no playlist in it"); return; }
+    say(!downloads::add(link, whole) ? L"That one is already on its way" : whole || downloads::playlistLink(link) ? L"Playlist added" :
+        downloads::hasPlaylist(link) ? L"Added one song. All of it: Paste playlist" : L"Added");
+    g_downloadsAt = 0;
+}
+void phoneAction(const phone_ui::Action& action) {
+    using phone_ui::Act;
+    switch (action.act) {
+        case Act::Toggle: {
+            const auto st = sourceState();
+            if (st.status == media::PLAYING) {
+                pauseSource();
+                g_phonePlay = false;
+                if (g_headphonesKeep && g_headphonesItem) {   // stopped on the phone: that's when they come off
+                    g_headphonesStopped = true;
+                    g_headphonesUntil = g_clock + 2.0;
+                }
+            } else { togglePlay(st); if (st.status != media::NOT_RUNNING) phoneListen(); }
+            break;
+        }
+        case Act::Next: nextTrack(); break;
+        case Act::Previous: previousTrack(); break;
+        case Act::Quieter: stepVolume(-g_volumeStep); return;   // no rules now: they would read the volume from before
+        case Act::Louder: stepVolume(g_volumeStep); return;
+        case Act::Mute: {
+            static int before = 50;
+            const int now = g_volShown >= 0 ? g_volShown : sourceState().volume;
+            if (now > 0) before = now;
+            stepVolume(now > 0 ? -now : before);
+            return;
+        }
+        case Act::Shuffle:
+            g_librarySettings.shuffle = !g_librarySettings.shuffle;
+            player::configure(g_librarySettings);
+            if (g_api && g_shuffleItem) g_api->item_set_toggle(g_api->context, g_shuffleItem, g_librarySettings.shuffle);
+            break;
+        case Act::Repeat: if (localSource()) player::repeat(); break;
+        case Act::Boombox: onBoombox(nullptr); break;
+        case Act::OnPhone: {
+            const bool going = g_listening != listening::Source::None && sourceState().status == media::PLAYING;
+            g_phoneOut = true;
+            g_boomboxSwitch.on = false;
+            if (going) phoneListen();   // the music moves over without stopping
+            break;
+        }
+        case Act::OnBoombox:
+            if (!g_boombox.valid()) { onBoombox(nullptr); break; }
+            g_phoneOut = g_phonePlay = false;
+            dropHeadset();
+            phoneListen();
+            break;
+        case Act::PasteList: pasteLink(true); break;
+        case Act::Seek: {
+            const auto st = sourceState();
+            if (!st.seekable || st.posMs < 0) return;
+            g_lastSeekAt = g_clock;
+            if (localSource()) player::seekTo(action.seconds);
+            else {
+                const double at = st.posMs / 1000.0 + (st.status == media::PLAYING ? double(GetTickCount64() - st.stamp) / 1000 : 0);
+                media::seekBy(static_cast<int>(std::lround(action.seconds - at)));
+            }
+            return;
+        }
+        case Act::Set: setOption(action.id, action.dir); return;
+        case Act::Browse: folders::open(action.exe); return;
+        case Act::UseFolder: useFolder(action.exe); break;
+        case Act::PastePath: {
+            auto path = downloads::trimmed(downloads::copiedText());
+            if (path.size() > 1 && path.front() == L'"' && path.back() == L'"') path = path.substr(1, path.size() - 2);   // "Copy as path"
+            path = folders::clean(path);
+            const bool looks = path.size() >= 3 && path.size() < MAX_PATH && (path[1] == L':' || path.compare(0, 2, L"\\\\") == 0) &&
+                path.find_first_of(L"\r\n") == std::wstring::npos;
+            g_pasteNotice = looks ? L"Opened below" : L"Nothing copied that looks like a folder";
+            g_pasteUntil = g_clock + 6.0;
+            if (looks) phone_app::openFolder(path);
+            return;
+        }
+        case Act::PlaySong:
+            if (!localSource() || !g_routeApp.empty()) phoneUse(kLocalSource, L"");
+            player::playSong(action.id, action.scope);
+            phoneListen();
+            break;
+        case Act::PlayQueued: player::playQueued(action.id); phoneListen(); break;
+        case Act::UseLocal: phoneUse(kLocalSource, L""); break;
+        case Act::UseAny: phoneUse(0, L""); break;
+        case Act::UseApp: phoneUse(0, action.exe); break;
+        case Act::Paste: pasteLink(false); break;
+        case Act::Download: downloads::press(action.id); g_downloadsAt = 0; break;
+        case Act::None: break;
+    }
+    g_timer = 1.0;   // the rules run this frame, so the screen follows at once
+}
+void phoneTick(unsigned long long now) {
+    if (!g_iconTried && !g_libraryData.empty()) {
+        g_iconTried = true;
+        std::wstring logo;
+        const auto folder = online_import::addonFolder();
+        for (const wchar_t* place : {L"ViceWaveStation\\logo.png", L"Kerosene\\addons\\local.pranav.spotify-radio\\ViceWaveStation\\logo.png"})
+            if (logo.empty() && !folder.empty() && GetFileAttributesW((folder + place).c_str()) != INVALID_FILE_ATTRIBUTES) logo = folder + place;
+        station_icon::start(logo);
+    }
+    if (const auto line = station_icon::takeLog(); !line.empty()) logInfo(line.c_str());
+    if (g_phoneApp && !g_phoneTried && safeNow()) {
+        g_phoneTried = true;
+        phone_app::start(logInfo);
+    }
+    phone_app::Input input;
+    Pad pad{};
+    if (g_getPad && g_getPad(&pad)) input.buttons = pad.buttons;
+    input.keyboard = gameFocused();
+    phone_app::tick(now, input);
+    phone_ui::Action action;
+    while (phone_app::take(action)) phoneAction(action);
+    if (downloads::pending() && g_clock >= g_downloadsAt) {   // they go on with the phone put away
+        g_downloadsAt = g_clock + .4;
+        downloads::tick(g_libraryFolder, g_playlistLimit);
+    }
+    if (phone_app::wantsModel(now)) phone_app::setModel(phoneModel());
+    headphonesTick();
+}
+
 // "Turn Everything Off": stop controlling media. Whatever it is doing stays.
-void KEROSENE_CALL onEffectsOff(void*, const KeroEventV1*) { onEnabled(nullptr, 0); clearSpeaker(nullptr); }
+void KEROSENE_CALL onEffectsOff(void*, const KeroEventV1*) { onEnabled(nullptr, 0); clearSpeaker(nullptr); pickUpBoombox(); }
 
 }  // namespace
 
@@ -2054,6 +2963,16 @@ void writeDefaultStandaloneIni(const std::wstring& path) {
         "LyricsX=50\r\n"
         "LyricsY=82\r\n"
         "LyricsSize=21\r\n"
+        "; LyricsFont: 0=Game, 1=Bahnschrift, 2=Segoe UI, 3=Trebuchet, 4=Georgia, 5=Impact, 6=Consolas, 7=Segoe Print, 8=Ink Free\r\n"
+        "LyricsFont=1\r\n"
+        "; LyricsAnimation: 0=None, 1=Fade, 2=Move Up, 3=Zoom\r\n"
+        "LyricsAnimation=1\r\n"
+        "; LyricsFade: 0=Quick to 3=Very Slow. LyricsColor: 0=White, 1=Cover, 2=Yellow, 3=Pink, 4=Blue, 5=Green\r\n"
+        "LyricsFade=1\r\n"
+        "LyricsColor=0\r\n"
+        "; LyricsBacking: 0=Shadow, 1=Outline, 2=Dark Box, 3=None\r\n"
+        "LyricsBacking=0\r\n"
+        "LyricsNextLine=0\r\n"
         "\r\n"
         "[RadioWheel]\r\n"
         "WheelControls=0\r\n"
@@ -2082,7 +3001,14 @@ void writeDefaultStandaloneIni(const std::wstring& path) {
         "RepeatCount=1\r\n"
         "\r\n"
         "[OnFoot]\r\n"
-        "RadioPropRange=35\r\n";
+        "RadioPropRange=35\r\n"
+        "; BoomboxModel: 0=Portable Speaker, 1=Portable Speaker 2, 2=Radio\r\n"
+        "BoomboxModel=0\r\n"
+        "PhoneApp=1\r\n"
+        "; PhoneHeadphones: 0=Off, 1=Headphones, 2=Earbuds. HeadphonesColor: 0=Black, 1=White, 2=Red, 3=Green, 4=Yellow, 5=Purple\r\n"
+        "PhoneHeadphones=1\r\n"
+        "HeadphonesColor=0\r\n"
+        "PersistentHeadphones=1\r\n";
     fwrite(kDefaultIni, 1, sizeof(kDefaultIni) - 1, f);
     fclose(f);
 }
@@ -2188,6 +3114,15 @@ void loadStandaloneConfig(bool initial) {
     g_lyricsX = std::clamp(gf(L"Lyrics", L"LyricsX", 50.f), 10.f, 90.f);
     g_lyricsY = std::clamp(gf(L"Lyrics", L"LyricsY", 82.f), 10.f, 95.f);
     onLyricsSize(nullptr, gi(L"Lyrics", L"LyricsSize", 21));
+    onLyricsFont(nullptr, gi(L"Lyrics", L"LyricsFont", 1));
+    onLyricsAnimation(nullptr, gi(L"Lyrics", L"LyricsAnimation", 1));
+    onLyricsFade(nullptr, gi(L"Lyrics", L"LyricsFade", 1));
+    onLyricsColour(nullptr, gi(L"Lyrics", L"LyricsColor", 0));
+    onLyricsBacking(nullptr, gi(L"Lyrics", L"LyricsBacking", 0));
+    onLyricsNext(nullptr, gi(L"Lyrics", L"LyricsNextLine", 0));
+    onPhoneFont(nullptr, gi(L"OnFoot", L"PhoneAppFont", 0));
+    onPhoneColour(nullptr, gi(L"OnFoot", L"PhoneAppColor", 0));
+    onPhoneTint(nullptr, gi(L"OnFoot", L"PhoneAppTint", 1));
 
     onControlPreset(nullptr, gi(L"RadioWheel", L"WheelControls", 0));
     onWheelPanel(nullptr, gi(L"RadioWheel", L"ControlsPanel", 0));
@@ -2212,6 +3147,11 @@ void loadStandaloneConfig(bool initial) {
     onLevelTarget(nullptr, std::clamp(gi(L"MusicLibrary", L"LoudnessTarget", -14), -24, -8));
     onRepeatCount(nullptr, std::clamp(gi(L"MusicLibrary", L"RepeatCount", 1), 0, 10));
     onRange(nullptr, gi(L"OnFoot", L"RadioPropRange", 35));
+    onBoomboxModel(nullptr, gi(L"OnFoot", L"BoomboxModel", 0));
+    if (const int style = gi(L"OnFoot", L"PhoneHeadphones", 1), colour = gi(L"OnFoot", L"HeadphonesColor", 0);
+        style != g_headphones || colour != g_headphonesColour) { onHeadphones(nullptr, style); onHeadphonesColour(nullptr, colour); }
+    if (const bool keep = gi(L"OnFoot", L"PersistentHeadphones", 1) != 0; keep != g_headphonesKeep) onHeadphonesKeep(nullptr, keep ? 1 : 0);
+    if (const bool app = gi(L"OnFoot", L"PhoneApp", 1) != 0; app != g_phoneApp) onPhoneApp(nullptr, app ? 1 : 0);
 
     const bool newEnabled = gi(L"ViceWave", L"Enabled", 1) != 0;
     if (initial || newEnabled != g_enabled) onEnabled(nullptr, newEnabled ? 1 : 0);
@@ -2266,6 +3206,7 @@ void saveStandaloneConfig() {
         "LyricsX=%.1f\r\n"
         "LyricsY=%.1f\r\n"
         "LyricsSize=%d\r\n"
+        "LyricsFont=%d\r\nLyricsAnimation=%d\r\nLyricsFade=%d\r\nLyricsColor=%d\r\nLyricsBacking=%d\r\nLyricsNextLine=%d\r\n"
         "\r\n"
         "[RadioWheel]\r\n"
         "WheelControls=%d\r\n"
@@ -2294,11 +3235,20 @@ void saveStandaloneConfig() {
         "RepeatCount=%d\r\n"
         "\r\n"
         "[OnFoot]\r\n"
-        "RadioPropRange=%d\r\n",
+        "RadioPropRange=%d\r\n"
+        "; BoomboxModel: 0=Portable Speaker, 1=Portable Speaker 2, 2=Radio\r\n"
+        "BoomboxModel=%d\r\n"
+        "PhoneApp=%d\r\n"
+        "; PhoneHeadphones: 0=Off, 1=Headphones, 2=Earbuds. HeadphonesColor: 0=Black, 1=White, 2=Red, 3=Green, 4=Yellow, 5=Purple\r\n"
+        "PhoneHeadphones=%d\r\n"
+        "HeadphonesColor=%d\r\n"
+        "PersistentHeadphones=%d\r\n"
+        "PhoneAppFont=%d\r\nPhoneAppColor=%d\r\nPhoneAppTint=%d\r\n",
         g_enabled ? 1 : 0, g_mode, g_source, g_pauseExit ? 1 : 0,
         g_nativeAudio ? 1 : 0, g_autoRoute ? 1 : 0, routeAppUtf8.c_str(), g_level,
         g_card, g_style, g_dynamicTheme ? 1 : 0, g_shrink, g_cardX, g_cardY, g_size, g_viz ? 1 : 0,
         g_showLyrics ? 1 : 0, g_onlineLyrics ? 1 : 0, g_lyricsLang, g_lyricsX, g_lyricsY, g_lyricsSize,
+        g_lyricsFont, g_lyricsAnimation, g_lyricsFade, g_lyricsColour, g_lyricsBacking, g_lyricsNext ? 1 : 0,
         g_controlPreset, g_wheelPanel ? 1 : 0, native_listening::showTrack.load() ? 1 : 0,
         g_seekStrip ? 1 : 0, g_seekStripY, g_wheelSeek ? 1 : 0, g_seekStep,
         g_stickShortcuts ? 1 : 0, g_keyboard ? 1 : 0, g_volumeStep, g_pauseUnfocused ? 1 : 0,
@@ -2306,7 +3256,8 @@ void saveStandaloneConfig() {
         g_librarySettings.dynamicMood ? 1 : 0, g_librarySettings.rememberPosition ? 1 : 0,
         g_librarySettings.radioClock ? 1 : 0, g_librarySettings.level ? 1 : 0,
         static_cast<int>(std::lround(g_librarySettings.levelTarget)), g_librarySettings.repeatCount,
-        g_speakerRange);
+        g_speakerRange, g_boomboxModel, g_phoneApp ? 1 : 0, g_headphones, g_headphonesColour, g_headphonesKeep ? 1 : 0,
+        g_phoneFont, g_phoneColour, g_phoneTint ? 1 : 0);
     fclose(f);
     WIN32_FILE_ATTRIBUTE_DATA info{};
     if (GetFileAttributesExW(g_iniPath.c_str(), GetFileExInfoStandard, &info))
@@ -2407,7 +3358,7 @@ void editorAdjust(int dir, bool fast) {
             case 2: onLyricsLang(nullptr, wrap(g_lyricsLang, dir, 4)); break;
             case 3: g_lyricsX = snapHalf(g_lyricsX + dir * stepFine, 10.f, 90.f); break;
             case 4: g_lyricsY = snapHalf(g_lyricsY + dir * stepFine, 10.f, 95.f); break;
-            case 5: onLyricsSize(nullptr, std::clamp(g_lyricsSize + dir * stepInt, 12, 38)); break;
+            case 5: onLyricsSize(nullptr, std::clamp(g_lyricsSize + dir * stepInt, 12, 60)); break;
             case 6: onControlPreset(nullptr, wrap(g_controlPreset, dir, 5)); break;
             case 7: onSeekStrip(nullptr, g_seekStrip ? 0 : 1); break;
             case 8: g_seekStripY = snapHalf(g_seekStripY + dir * stepSeek, 18.f, 50.f); g_editor.seekPreviewUntil = g_clock + 2.5; break;
@@ -2436,6 +3387,7 @@ bool gameWindowFocused() {
 }
 
 void standaloneEditorTick() {
+    if (g_saveSoon) { g_saveSoon = false; g_editor.dirtySave = true; g_editor.saveAt = g_clock + 0.35; }
     if (g_editor.dirtySave && g_clock >= g_editor.saveAt) {
         g_editor.dirtySave = false;
         saveStandaloneConfig();
@@ -2706,7 +3658,7 @@ vicefx::EditorState standaloneEditorState() {
         addChoice(L"Lyrics Lang", kLangW[std::clamp(g_lyricsLang, 0, 3)]);
         addSliderPct(L"Lyrics X", g_lyricsX, 10.f, 90.f);
         addSliderPct(L"Lyrics Y", g_lyricsY, 10.f, 95.f);
-        addSliderInt(L"Lyrics Size", g_lyricsSize, 12, 38, L"px");
+        addSliderInt(L"Lyrics Size", g_lyricsSize, 12, 60, L"px");
         addChoice(L"Wheel Prompts", kPresetW[std::clamp(g_controlPreset, 0, 4)]);
         addToggle(L"Seek Strip", g_seekStrip);
         addSliderPct(L"Seek Strip Y", g_seekStripY, 18.f, 50.f);
@@ -2726,6 +3678,8 @@ vicefx::EditorState standaloneEditorState() {
 
 void standaloneShutdown() {
     if (g_standaloneCleaned.exchange(true)) return;
+    phone_app::stop();
+    station_icon::stop();
     if (g_editor.dirtySave) {
         g_editor.dirtySave = false;
         saveStandaloneConfig();
@@ -2739,6 +3693,7 @@ void standaloneShutdown() {
     online_import::cancel();
     lyrics::stop();
     vicefx::stop();
+    game_radio::muteOwned();
     g_station.restore();
     spatial::stop();
     player::stop();
@@ -2774,7 +3729,7 @@ void standaloneMain() {
     spatial::start();
     update_check::start();
     loadStandaloneConfig(true);
-    logInfo("vicewave: standalone 1.7.1 ready (Ctrl+F7 or RB+Down live editor)");
+    logInfo("vicewave: standalone 2.0.0 ready (Ctrl+F7 or RB+Down live editor)");
     toast("ViceWave Standalone ready (Ctrl+F7 / RB+Down)");
 
     LARGE_INTEGER freq{}, last{};
@@ -2791,6 +3746,8 @@ void standaloneMain() {
         if (dt > 0.1) dt = 0.1;
         standaloneEditorTick();
         onTick(nullptr, dt);
+        if (g_boomboxAsked) { g_boomboxAsked = false; placeBoombox(nullptr); }
+        if (g_headphonesAsked) { g_headphonesAsked = false; changeHeadphones(nullptr); }
         if (!g_editor.open && g_clock - g_iniCheckAt > 2.0) {
             g_iniCheckAt = g_clock;
             loadStandaloneConfig(false);
@@ -2840,16 +3797,43 @@ enum { KEROSENE_MAX_REQUIRE = 128 };
     extern "C" KEROSENE_EXPORT const char kerosene_addon_requires[][KEROSENE_MAX_REQUIRE] = {__VA_ARGS__, ""}
 #endif
 
-KEROSENE_ADDON_MANIFEST("local.pranav.spotify-radio", "ViceWave", "1.7.1", 1);
-KEROSENE_ADDON_REQUIRES("kerosene >= 0.13.5");
+KEROSENE_ADDON_MANIFEST("local.pranav.spotify-radio", "ViceWave", "2.0.0", 1);
+KEROSENE_ADDON_REQUIRES("kerosene >= 0.14.5");
 
 extern "C" {
+// A plugin reload leaves the copy before this one in memory (the game may still be calling into it), and Kerosene would
+// find that one first. So each copy signs in when it's loaded, and an older one turns Kerosene down.
+struct NewestCopy {
+    static constexpr const wchar_t* kName = L"VICEWAVE_NEWEST_COPY";
+    NewestCopy() {
+        wchar_t text[32];
+        swprintf_s(text, L"%llx", static_cast<unsigned long long>(base()));
+        SetEnvironmentVariableW(kName, text);
+    }
+    static uintptr_t base() {
+        HMODULE self = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(kName), &self);
+        return reinterpret_cast<uintptr_t>(self);
+    }
+    bool newest() const {
+        wchar_t text[32]{};
+        if (!GetEnvironmentVariableW(kName, text, 32)) return true;
+        const auto signedIn = static_cast<uintptr_t>(_wcstoui64(text, nullptr, 16));
+        HMODULE there = nullptr;   // it may have been unloaded since
+        return signedIn == base() || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(signedIn), &there) ||
+            reinterpret_cast<uintptr_t>(there) != signedIn;
+    }
+} g_thisCopy;
+
 KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* out) {
+    if (!g_thisCopy.newest()) return KEROSENE_ERROR;
     out->abi_major = KEROSENE_ADDON_ABI_MAJOR;
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "local.pranav.spotify-radio");
     snprintf(out->name, sizeof out->name, "ViceWave");
-    snprintf(out->version, sizeof out->version, "1.7.1");
+    snprintf(out->version, sizeof out->version, "2.0.0");
     return KEROSENE_OK;
 }
 
@@ -2913,7 +3897,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     keep(api->add_toggle(c, page, "Enabled", "Plays and pauses your PC's media by the rules below. Off by default: nothing is touched until you switch this on.", 0, onEnabled, nullptr));
     keep(api->add_list(c, page, "Play On", "Vice Spotify (the default): tune the radio to Vice Spotify, the station that replaces WKTT. Radio OFF: plays when you switch the car radio off. ON DEMAND: the same with the radio's ON DEMAND tab. Any Vehicle: in every car. Button Only: only when you press Play.", kModes, 5, 4, onMode, nullptr));
     g_sourceItem = keep(api->add_list(c, page, "Player", "Any Music (default) follows whatever plays on Windows: Spotify, Spotifast, YouTube in a browser, VLC. Local Files plays your own Music Folder.", kSources, kSourceCount, 0, onSource, nullptr));
-    keep(api->add_toggle(c, page, "Pause On Exit", "Pause when you tune away, walk out of range, or get out of a car with its engine off. A car left running keeps playing outside. On by default.", 1, onPauseExit, nullptr));
+    bind(onPauseExit, keep(api->add_toggle(c, page, "Pause On Exit", "Pause when you tune away, walk out of range, or get out of a car with its engine off. A car left running keeps playing outside. On by default.", 1, onPauseExit, nullptr)));
     const KeroItem mixerItem = keep(api->add_toggle(c, page, "Game Mixer", "Plays your music through the car radio's own sound instead of Windows speakers, so distance and the cabin treat it like any station. Falls back cleanly if the packet index is missing. Takes effect after a restart.", 1, onNativeAudio, nullptr));
     carryOver(mixerItem, "ViceWave", "Game Mixer", onNativeAudio, kToggle, "Game Mixer", "Experimental");
     carryOver(mixerItem, "ViceWave", "Game Mixer", onNativeAudio, kToggle, "Game Mixer (Experimental)", "ViceWave");
@@ -2935,22 +3919,33 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     api->add_link(c, page, "Experimental", "Untested features. They may not work, or may change.", labPage);
 
     // ---- Player Card ----
-    carryOver(keep(api->add_list(c, cardPage, "Show Card", "Off, for 5 seconds when the track changes, always as the full card, or always with the full card shrinking to a pill 2 seconds after a change (it opens again for a change, a pause or the volume).", kCards, 4, 1, onCard, nullptr)), "Player Card", "Show Card", onCard, kList);
-    carryOver(keep(api->add_list(c, cardPage, "Card Style", "Animated: the card shrinks into a pill and slides, fades and morphs smoothly. Classic: the original card.", kStyles, 2, 1, onStyle, nullptr)), "Player Card", "Card Style", onStyle, kList);
-    keep(api->add_toggle(c, cardPage, "Album Art Accent", "Tints the animated card glow, progress bar, visualizer and radio wheel seek bar to match the current song's cover art.", 1, onDynamicTheme, nullptr));
-    carryOver(keep(api->add_list(c, cardPage, "Pill Position", "Animated card only: where the pill sits on the big card when it shrinks.", kPills, 9, 7, onShrink, nullptr)), "Player Card", "Pill Position", onShrink, kList);
-    carryOver(keep(api->add_int(c, cardPage, "Card X", "Horizontal position. 0% is left, 100% is right. Previews while you adjust.", 100, 0, 100, 1, "%d%%", onCardX, nullptr)), "Player Card", "Card X", onCardX, kInt);
-    carryOver(keep(api->add_int(c, cardPage, "Card Y", "Vertical position. 0% is top, 100% is bottom. Previews while you adjust.", 0, 0, 100, 1, "%d%%", onCardY, nullptr)), "Player Card", "Card Y", onCardY, kInt);
-    carryOver(keep(api->add_int(c, cardPage, "Card Size", "Scales the player card.", 100, 50, 200, 5, "%d%%", onSize, nullptr)), "Player Card", "Card Size", onSize, kInt);
+    carryOver(bind(onCard, keep(api->add_list(c, cardPage, "Show Card", "Off, for 5 seconds when the track changes, always as the full card, or always with the full card shrinking to a pill 2 seconds after a change (it opens again for a change, a pause or the volume).", kCards, 4, 1, onCard, nullptr))), "Player Card", "Show Card", onCard, kList);
+    carryOver(bind(onStyle, keep(api->add_list(c, cardPage, "Card Style", "Animated: the card shrinks into a pill and slides, fades and morphs smoothly. Classic: the original card.", kStyles, 2, 1, onStyle, nullptr))), "Player Card", "Card Style", onStyle, kList);
+    bind(onDynamicTheme, keep(api->add_toggle(c, cardPage, "Album Art Accent", "Tints the animated card glow, progress bar, visualizer and radio wheel seek bar to match the current song's cover art.", 1, onDynamicTheme, nullptr)));
+    carryOver(bind(onShrink, keep(api->add_list(c, cardPage, "Pill Position", "Animated card only: where the pill sits on the big card when it shrinks.", kPills, 9, 7, onShrink, nullptr))), "Player Card", "Pill Position", onShrink, kList);
+    carryOver(bind(onCardX, keep(api->add_int(c, cardPage, "Card X", "Horizontal position. 0% is left, 100% is right. Previews while you adjust.", 100, 0, 100, 1, "%d%%", onCardX, nullptr))), "Player Card", "Card X", onCardX, kInt);
+    carryOver(bind(onCardY, keep(api->add_int(c, cardPage, "Card Y", "Vertical position. 0% is top, 100% is bottom. Previews while you adjust.", 0, 0, 100, 1, "%d%%", onCardY, nullptr))), "Player Card", "Card Y", onCardY, kInt);
+    carryOver(bind(onSize, keep(api->add_int(c, cardPage, "Card Size", "Scales the player card.", 100, 50, 200, 5, "%d%%", onSize, nullptr))), "Player Card", "Card Size", onSize, kInt);
     api->add_action(c, cardPage, "Preview Card", "Shows the card for a few seconds to check where it sits.", onPreview, nullptr);
 
     // ---- Lyrics ----
-    carryOver(keep(api->add_toggle(c, lyricsPage, "Synced Lyrics", "Show timed lyrics from a matching .lrc file or the online lookup.", 0, onLyrics, nullptr)), "Lyrics", "Synced Lyrics", onLyrics, kToggle);
-    carryOver(keep(api->add_toggle(c, lyricsPage, "Find Lyrics Online", "Look up lyrics on LRCLIB (sends the track's title, artist and length) when a song has no .lrc file.", 0, onOnlineLyrics, nullptr)), "Lyrics", "Find Lyrics Online", onOnlineLyrics, kToggle);
-    keep(api->add_list(c, lyricsPage, "Lyrics Language", "Prefer Original (matches title and skips fan translations), English, Spanish, or Any.", kLyricsLangs, 4, 0, onLyricsLang, nullptr));
-    carryOver(keep(api->add_int(c, lyricsPage, "Lyrics X", "Lyrics position from the left edge.", 50, 10, 90, 1, "%d%%", onLyricsX, nullptr)), "Lyrics", "Lyrics X", onLyricsX, kInt);
-    carryOver(keep(api->add_int(c, lyricsPage, "Lyrics Y", "Lyrics position from the top edge.", 82, 10, 95, 1, "%d%%", onLyricsY, nullptr)), "Lyrics", "Lyrics Y", onLyricsY, kInt);
-    carryOver(keep(api->add_int(c, lyricsPage, "Lyrics Size", "Lyrics text size.", 21, 12, 38, 1, "%d", onLyricsSize, nullptr)), "Lyrics", "Lyrics Size", onLyricsSize, kInt);
+    carryOver(bind(onLyrics, keep(api->add_toggle(c, lyricsPage, "Synced Lyrics", "Show timed lyrics from a matching .lrc file or the online lookup.", 0, onLyrics, nullptr))), "Lyrics", "Synced Lyrics", onLyrics, kToggle);
+    carryOver(bind(onOnlineLyrics, keep(api->add_toggle(c, lyricsPage, "Find Lyrics Online", "Look up lyrics on LRCLIB (sends the track's title, artist and length) when a song has no .lrc file.", 0, onOnlineLyrics, nullptr))), "Lyrics", "Find Lyrics Online", onOnlineLyrics, kToggle);
+    bind(onLyricsLang, keep(api->add_list(c, lyricsPage, "Lyrics Language", "Prefer Original (matches title and skips fan translations), English, Spanish, or Any.", kLyricsLangs, 4, 0, onLyricsLang, nullptr)));
+    carryOver(bind(onLyricsX, keep(api->add_int(c, lyricsPage, "Lyrics X", "Lyrics position from the left edge.", 50, 10, 90, 1, "%d%%", onLyricsX, nullptr))), "Lyrics", "Lyrics X", onLyricsX, kInt);
+    carryOver(bind(onLyricsY, keep(api->add_int(c, lyricsPage, "Lyrics Y", "Lyrics position from the top edge.", 82, 10, 95, 1, "%d%%", onLyricsY, nullptr))), "Lyrics", "Lyrics Y", onLyricsY, kInt);
+    carryOver(bind(onLyricsSize, keep(api->add_int(c, lyricsPage, "Lyrics Size", "Lyrics text size.", 21, 12, 60, 1, "%d", onLyricsSize, nullptr))), "Lyrics", "Lyrics Size", onLyricsSize, kInt);
+
+    const auto names = [&](KeroMenu menu, const char* label, const char* about, const auto& list, int first, KeroIntFn fn) {
+        bind(fn, exp(keep(api->add_list(c, menu, label, about, list, static_cast<int32_t>(std::size(list)), first, fn, nullptr))));
+    };
+    names(lyricsPage, "Lyrics Font", "Game uses the game's own font, which can only fade in. The others are fonts Windows comes with.", lyrics_fx::kFonts, 1, onLyricsFont);
+    names(lyricsPage, "Lyrics Animation", "How a new line comes in. Move Up with Next Line on scrolls like a music app: the next line slides up and grows into place.", lyrics_fx::kAnimations, lyrics_fx::Fade, onLyricsAnimation);
+    names(lyricsPage, "Lyrics Fade", "How long the fade or animation takes.", lyrics_fx::kFades, 1, onLyricsFade);
+    names(lyricsPage, "Lyrics Color", "The color of the words. Cover Color takes it from the song's cover.", lyrics_fx::kColours, 0, onLyricsColour);
+    names(lyricsPage, "Behind the Lyrics", "What keeps the words readable over the game.", lyrics_fx::kBackings, 0, onLyricsBacking);
+    bind(onLyricsNext, exp(keep(api->add_toggle(c, lyricsPage, "Next Line", "Shows the coming line, smaller, under the one being sung.", 0, onLyricsNext, nullptr))));
+    api->add_action(c, lyricsPage, "Preview Lyrics", "Shows a made-up line for a few seconds when no real one is on the screen.", onLyricsPreview, nullptr);
 
     // ---- Radio Wheel ----
     carryOver(keep(api->add_list(c, wheelPage, "Wheel Controls", "Which button prompts the wheel shows: keyboard, a controller layout, or automatic.", kControlPresets, 5, 0, onControlPreset, nullptr)), "Radio Wheel", "Wheel Controls", onControlPreset, kList);
@@ -2959,24 +3954,27 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     carryOver(keep(api->add_toggle(c, wheelPage, "Seek Strip", "Show the track, artist and seek bar under the station, and the Radio Volume bar while it changes.", 1, onSeekStrip, nullptr)), "Radio Wheel", "Seek Strip", onSeekStrip, kToggle);
     carryOver(keep(api->add_int(c, wheelPage, "Seek Strip Y", "Height of the seek strip, as a percentage of the game window. Higher numbers move it down.", 34, 18, 50, 1, "%d%%", onSeekStripY, nullptr)), "Radio Wheel", "Seek Strip Y", onSeekStripY, kInt);
     carryOver(keep(api->add_toggle(c, wheelPage, "Trigger Seeking", "LT and RT seek while the wheel is open. Squeeze lightly to move one second at a time, fully to jump by Seek Step.", 1, onWheelSeek, nullptr)), "Radio Wheel", "Trigger Seeking", onWheelSeek, kToggle);
-    carryOver(keep(api->add_int(c, wheelPage, "Seek Step", "How far a full LT or RT press jumps.", 10, 1, 60, 1, "%d sec", onSeekStep, nullptr)), "Radio Wheel", "Seek Step", onSeekStep, kInt);
+    carryOver(bind(onSeekStep, keep(api->add_int(c, wheelPage, "Seek Step", "How far a full LT or RT press jumps, and a press on the phone app's seek bar.", 10, 1, 60, 1, "%d sec", onSeekStep, nullptr))), "Radio Wheel", "Seek Step", onSeekStep, kInt);
 
     // ---- Shortcuts ----
     carryOver(keep(api->add_toggle(c, keysPage, "Stick Shortcuts", "Out of the radio wheel, while ViceWave plays: hold the right stick in, then X for the previous track, B for the next, A for Radio Volume.", 1, onStickShortcuts, nullptr)), "Shortcuts", "Stick Shortcuts", onStickShortcuts, kToggle);
     carryOver(keep(api->add_toggle(c, keysPage, "Keyboard Shortcuts", "Hold Ctrl+Alt: Space plays or pauses, Left/Right changes tracks, Up/Down changes Volume. For Local Files, Page Up/Down seeks and R repeats.", 0, onKeyboard, nullptr)), "Shortcuts", "Keyboard Shortcuts", onKeyboard, kToggle);
-    carryOver(keep(api->add_int(c, keysPage, "Volume Step", "How far each Volume step moves: = and - in the wheel, and Ctrl+Alt+Up/Down.", 5, 1, 25, 1, "%d%%", onVolumeStep, nullptr)), "Shortcuts", "Volume Step", onVolumeStep, kInt);
+    carryOver(bind(onVolumeStep, keep(api->add_int(c, keysPage, "Volume Step", "How far each Volume step moves: = and - in the wheel, and Ctrl+Alt+Up/Down.", 5, 1, 25, 1, "%d%%", onVolumeStep, nullptr))), "Shortcuts", "Volume Step", onVolumeStep, kInt);
     carryOver(keep(api->add_toggle(c, keysPage, "Pause When Unfocused", "Pause ViceWave when you switch away from the game.", 0, onFocusPause, nullptr)), "Shortcuts", "Pause When Unfocused", onFocusPause, kToggle);
 
     // ---- Music Library ----
-    carryOverText(keep(api->add_text_input(c, libraryPage, "Music Folder", "The root of your local music library. Subfolders are included.", "Full folder path", "", onMusicFolder, nullptr)), "Music Library", "Music Folder", onMusicFolder);
+    g_folderItem = keep(api->add_text_input(c, libraryPage, "Music Folder", "The root of your local music library. Subfolders are included.", "Full folder path", "", onMusicFolder, nullptr));
+    carryOverText(g_folderItem, "Music Library", "Music Folder", onMusicFolder);
     api->add_info(c, libraryPage, "Library Status", "Track count and repeat status.", txtLibrary, nullptr);
-    carryOver(keep(api->add_toggle(c, libraryPage, "Shuffle", "Shuffle the local queue.", 1, onShuffle, nullptr)), "Music Library", "Shuffle", onShuffle, kToggle);
-    keep(api->add_int(c, libraryPage, "Crossfade", "Smooth equal-power crossfade between local tracks. 0 plays gaplessly without overlap.", 3, 0, 8, 1, "%d sec", onCrossfade, nullptr));
-    keep(api->add_toggle(c, libraryPage, "Dynamic Mood", "Switches to Chase, Fast, Rain, or Night subfolders inside your Music Folder based on wanted level, speed, weather, and time of day.", 1, onDynamicMood, nullptr));
+    g_shuffleItem = bind(onShuffle, keep(api->add_toggle(c, libraryPage, "Shuffle", "Shuffle the local queue.", 1, onShuffle, nullptr)));
+    carryOver(g_shuffleItem, "Music Library", "Shuffle", onShuffle, kToggle);
+    bind(onCrossfade, keep(api->add_int(c, libraryPage, "Crossfade", "Smooth equal-power crossfade between local tracks. 0 plays gaplessly without overlap.", 3, 0, 8, 1, "%d sec", onCrossfade, nullptr)));
+    bind(onLookUp, keep(api->add_toggle(c, libraryPage, "Song Names and Covers", "Looks up the artist, title and cover of songs you imported from YouTube, on YouTube, once a song. Songs with their own tags keep them.", 1, onLookUp, nullptr)));
+    bind(onDynamicMood, keep(api->add_toggle(c, libraryPage, "Dynamic Mood", "Switches to Chase, Fast, Rain, or Night subfolders inside your Music Folder based on wanted level, speed, weather, and time of day.", 1, onDynamicMood, nullptr)));
     api->add_info(c, libraryPage, "Active Mood", "Current mood playlist for Local Files.", txtMood, nullptr);
-    carryOver(keep(api->add_toggle(c, libraryPage, "Remember Position", "Resume the last local track on the next launch.", 0, onRemember, nullptr)), "Music Library", "Remember Position", onRemember, kToggle);
-    carryOver(keep(api->add_toggle(c, libraryPage, "Radio Clock", "Songs keep moving while you're tuned away, like a real station (when Pause On Exit is off).", 1, onClock, nullptr)), "Music Library", "Radio Clock", onClock, kToggle);
-    carryOver(keep(api->add_toggle(c, libraryPage, "Level Tracks", "Even out loudness across local tracks.", 1, onLevel, nullptr)), "Music Library", "Level Tracks", onLevel, kToggle);
+    carryOver(bind(onRemember, keep(api->add_toggle(c, libraryPage, "Remember Position", "Resume the last local track on the next launch.", 0, onRemember, nullptr))), "Music Library", "Remember Position", onRemember, kToggle);
+    carryOver(bind(onClock, keep(api->add_toggle(c, libraryPage, "Radio Clock", "Songs keep moving while you're tuned away, like a real station (when Pause On Exit is off).", 1, onClock, nullptr))), "Music Library", "Radio Clock", onClock, kToggle);
+    carryOver(bind(onLevel, keep(api->add_toggle(c, libraryPage, "Level Tracks", "Even out loudness across local tracks.", 1, onLevel, nullptr))), "Music Library", "Level Tracks", onLevel, kToggle);
     carryOver(keep(api->add_int(c, libraryPage, "Loudness Target", "Target for local tracks when leveling is on.", -14, -24, -8, 1, "%d LUFS", onLevelTarget, nullptr)), "Music Library", "Loudness Target", onLevelTarget, kInt);
     carryOver(keep(api->add_int(c, libraryPage, "Repeat Count", "Extra plays per repeat. Zero repeats until switched off.", 1, 0, 10, 1, "%d", onRepeatCount, nullptr)), "Music Library", "Repeat Count", onRepeatCount, kInt);
     api->add_action(c, libraryPage, "Repeat Current Track", "Toggle repeat for the current local track.", onRepeat, nullptr);
@@ -2989,13 +3987,28 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     api->add_action(c, importPage, "Cancel Download", "Stop the current download.", onCancelImport, nullptr);
     api->add_info(c, importPage, "Download Status", "Online imports are optional. Local Files works offline.", txtImport, nullptr);
     exp(api->add_action(c, importPage, "Import Playlist", "Download a playlist link into the Music Folder, up to Playlist Track Limit tracks.", onImportPlaylist, nullptr));
-    carryOver(exp(keep(api->add_int(c, importPage, "Playlist Track Limit", "Maximum downloads per playlist import.", 25, 1, 200, 1, "%d", onPlaylistLimit, nullptr))), "Import Music", "Playlist Track Limit", onPlaylistLimit, kInt);
+    carryOver(exp(bind(onPlaylistLimit, keep(api->add_int(c, importPage, "Playlist Track Limit", "Maximum downloads per playlist import.", 100, 1, 200, 1, "%d", onPlaylistLimit, nullptr)))), "Import Music", "Playlist Track Limit", onPlaylistLimit, kInt);
 
     // ---- On Foot ----
     api->add_info(c, footPage, "Clef Headphones", "Equip them from the Items wheel and tune to Vice Spotify. Turn Off in their wheel pauses. Y in the wheel steps Radio Volume.", txtHeadgear, nullptr);
     api->add_info(c, footPage, "Radio Prop", "Tune a Radio to Vice Spotify. It fades and muffles as you walk away, and follows its Turn Off and Volume.", txtProp, nullptr);
-    carryOver(keep(api->add_int(c, footPage, "Radio Prop Range", "How far the Radio prop carries, in metres.", 35, 5, 100, 5, "%d m", onRange, nullptr)), "On Foot", "Radio Prop Range", onRange, kInt);
+    carryOver(bind(onRange, keep(api->add_int(c, footPage, "Radio Prop Range", "How far the Radio prop carries, in metres.", 35, 5, 100, 5, "%d m", onRange, nullptr))), "On Foot", "Radio Prop Range", onRange, kInt);
     api->add_action(c, footPage, "Forget Radio Prop", "Stop playing from the last Radio you tuned.", clearSpeaker, nullptr);
+
+    api->add_header(c, footPage, "Boombox");
+    api->add_action(c, footPage, "Place / Pick Up Boombox", "Puts a speaker down in front of you that your music plays from. It fades as you walk away, as far as Radio Prop Range. Press again to pick it up.", onBoombox, nullptr);
+    api->add_info(c, footPage, "Boombox Status", "Whether the boombox is out and playing.", txtBoombox, nullptr);
+    bind(onBoomboxModel, keep(api->add_list(c, footPage, "Boombox Model", "What it looks like the next time you put it down.", kBoomboxNames, static_cast<int32_t>(std::size(kBoomboxNames)), 0, onBoomboxModel, nullptr)));
+    api->add_header(c, footPage, "Phone");
+    exp(keep(api->add_toggle(c, footPage, "Phone App", "ViceWave on the in-game phone: your library, the queue, lyrics and every app with sound on this PC. Needs ViceHook 0.26.0 or newer.", 1, onPhoneApp, nullptr)));
+
+    exp(bind(onHeadphones, keep(api->add_list(c, footPage, "Phone Headphones", "Your character puts these on while music plays from the phone, and takes them off a few seconds after it stops. Your own headphones are left alone.", phone_headphones::kStyles, 3, 1, onHeadphones, nullptr))));
+    bind(onHeadphonesColour, keep(api->add_list(c, footPage, "Headphones Color", "The color of the headphones or earbuds above.", phone_headphones::kColours, 6, 0, onHeadphonesColour, nullptr)));
+    exp(bind(onHeadphonesKeep, keep(api->add_toggle(c, footPage, "Persistent Headphones", "Headphones stay on in water, in falls, in cars and anywhere else the game would take them off. They come off when you unequip them, or stop the music on the phone.", 1, onHeadphonesKeep, nullptr))));
+
+    names(footPage, "Phone App Font", "The font of the ViceWave app on the phone.", phone_ui::kFonts, 0, onPhoneFont);
+    names(footPage, "Phone App Color", "The app's highlight color. Cover Color takes it from the song's cover.", phone_ui::kColours, 0, onPhoneColour);
+    bind(onPhoneTint, exp(keep(api->add_toggle(c, footPage, "Phone App Tint", "Tints the app's background with its color.", 1, onPhoneTint, nullptr))));
 
     // ---- Experimental ----
     api->add_info(c, labPage, "About", "These are untested or only partly tested. Switch them off if anything misbehaves.", txtUntested, nullptr);
@@ -3007,6 +4020,18 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
 }
 
 KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
+    phone_app::stop();
+    station_icon::stop();
+    dropHeadset();
+    pickUpBoombox();
+    g_phoneTried = g_iconTried = g_boomboxBusy = g_headphonesBusy = g_headphonesTried = false;
+    headphones_guard::owner = 0;
+    if (g_headphonesItem && safeNow() && PLAYER::PLAYER_PED_ID() == g_headphonesPed)
+        phone_headphones::takeOffNow(g_headphonesPed, g_headphonesItem);   // nothing of ours stays on you
+    g_headphonesItem = 0;
+    g_headphonesLost = g_headphonesStopped = g_headphonesSwap = false;
+    g_shuffleItem = g_folderItem = 0;
+    g_items.clear();
     g_enabled = false;
     g_nativeAttempted = false;
     spatial::setExitPauseCallback(nullptr);
@@ -3014,9 +4039,13 @@ KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
     native_listening::observe(false);
     game_radio::set(false, false, 0);
     online_import::cancel();
+    if (auto* left = downloads::find(downloads::running)) { left->state = downloads::State::Waiting; left->percent = -1; }
+    downloads::running = 0;
     lyrics::stop();
+    lyrics_fx::stop();
+    folders::stop();
     vicefx::stop();
-    g_station.restore();
+    handStationBack();
     spatial::stop();
     player::stop();
     g_api = nullptr;

@@ -312,6 +312,14 @@ namespace ViceWaveStudio.Core
             b = Math.Round((c & 31) * 255.0 / 31.0);
         }
 
+        // Where a 4 x 4 block sits in the game's texture: 4 KB tiles of 32 x 16 blocks, their bits woven, the tiles in rows.
+        private static int BlockIndex(int x, int y)
+        {
+            int Bit(int v, int from, int to) => ((v >> from) & 1) << to;
+            return Bit(x, 0, 0) | Bit(y, 0, 1) | Bit(y, 1, 2) | Bit(x, 1, 3) | Bit(x, 2, 4) | Bit(y, 2, 5) | Bit(x, 3, 6) | Bit(y, 3, 7) |
+                Bit(x, 4, 8) | Bit(x, 5, 9) | Bit(y, 4, 10) | Bit(y, 5, 11);
+        }
+
         public static byte[] EncodeRgbaToBc1(byte[] rgba)
         {
             const int side = 256;
@@ -319,13 +327,13 @@ namespace ViceWaveStudio.Core
                 throw new ArgumentException("Expected 256x256 RGBA pixel data.");
 
             byte[] bc1 = new byte[TextureBytes];
-            int offset = 0;
             double[] pr = new double[4], pg = new double[4], pb = new double[4];
 
             for (int y = 0; y < side; y += 4)
             {
                 for (int x = 0; x < side; x += 4)
                 {
+                    int offset = BlockIndex(x / 4, y / 4) * 8;
                     int darkest = int.MaxValue, brightest = int.MinValue;
                     ushort low = 0, high = 0;
                     bool alpha = false;
@@ -392,7 +400,6 @@ namespace ViceWaveStudio.Core
                     bc1[offset + 5] = (byte)((indices >> 8) & 0xFF);
                     bc1[offset + 6] = (byte)((indices >> 16) & 0xFF);
                     bc1[offset + 7] = (byte)((indices >> 24) & 0xFF);
-                    offset += 8;
                 }
             }
             return bc1;

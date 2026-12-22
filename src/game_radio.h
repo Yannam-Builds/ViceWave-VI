@@ -150,6 +150,45 @@ inline bool isOwnedStream(uint32_t stream) {
     return found;
 }
 
+// Streams to keep silent: the game's own WKTT while ViceWave has the station, and the carried show after ViceWave
+// stops, as long as a radio is still playing them. A stream that ends leaves the list, so a reused ID is heard.
+inline SRWLOCK mutedLock = SRWLOCK_INIT;
+inline std::array<uint32_t, 8> mutedIds{};
+inline std::atomic<size_t> mutedCount{0};
+inline void setMuted(const uint32_t* ids, size_t count) {
+    if (!count && !mutedCount.load(std::memory_order_relaxed)) return;
+    count = (std::min)(count, mutedIds.size());
+    AcquireSRWLockExclusive(&mutedLock);
+    for (size_t i = 0; i < count; ++i) mutedIds[i] = ids[i];
+    mutedCount = count;
+    ReleaseSRWLockExclusive(&mutedLock);
+}
+inline bool isMuted(uint32_t stream) {
+    if (!stream || !mutedCount.load(std::memory_order_relaxed)) return false;
+    AcquireSRWLockShared(&mutedLock);
+    const auto end = mutedIds.begin() + mutedCount.load(std::memory_order_relaxed);
+    const bool found = std::find(mutedIds.begin(), end, stream) != end;
+    ReleaseSRWLockShared(&mutedLock);
+    return found;
+}
+inline void unmute(uint32_t stream) {
+    if (!isMuted(stream)) return;
+    AcquireSRWLockExclusive(&mutedLock);
+    const auto end = mutedIds.begin() + mutedCount.load(std::memory_order_relaxed);
+    mutedCount = static_cast<size_t>(std::remove(mutedIds.begin(), end, stream) - mutedIds.begin());
+    ReleaseSRWLockExclusive(&mutedLock);
+}
+// ViceWave is stopping: whatever it carried goes quiet instead of turning into the show itself.
+inline void muteOwned() {
+    uint32_t ids[8]{};
+    AcquireSRWLockExclusive(&ownedLock);
+    const size_t count = ownedCount;
+    for (size_t i = 0; i < count; ++i) ids[i] = ownedIds[i];
+    ownedCount = 0;
+    ReleaseSRWLockExclusive(&ownedLock);
+    setMuted(ids, count);
+}
+
 // ---- what plays where --------------------------------------------------------------------------------------
 inline std::atomic<float> trackLength{0.f};
 inline std::atomic<bool> published{false}, playing{false}, fromApp{false};
@@ -253,6 +292,7 @@ inline HRESULT WINAPI queued(void* connection, const uint8_t* command, uint32_t*
     uint32_t kind = 0, stream = 0;
     std::memcpy(&kind, c, 4);
     std::memcpy(&stream, c + 4, 4);
+    if (kind == kActivate || kind == kDeactivate) unmute(stream);
     if (kind == kActivate) {
         AcquireSRWLockExclusive(&streamsLock);
         streams[keyOf(connection, stream)] = Stream{};
@@ -321,13 +361,25 @@ inline bool writablePcm(const Result& result) {
 
 inline HRESULT WINAPI decoded(void* connection, Result* address) {
     const HRESULT status = originalDequeue(connection, address);
-    if (status != S_OK || !published.load(std::memory_order_relaxed) || !address) return status;
+    if (status != S_OK || !address) return status;
+    const bool live = published.load(std::memory_order_relaxed);
+    if (!live && !mutedCount.load(std::memory_order_relaxed)) return status;
     Result result{};
     if (!copyFrom(&result, address, sizeof result) || result.kind != kProcess || result.error != S_OK ||
         !result.frames || result.frames > 5760 || !result.output) return status;
     const uint32_t frameBytes = result.outputBytes / result.frames;
     const uint32_t ch = frameBytes / 4;
     if (ch < 1 || ch > 8 || result.outputBytes != result.frames * ch * 4) return status;
+
+    if (isMuted(result.stream)) {
+        if (writablePcm(result)) {
+            thread_local std::vector<float> silence;
+            silence.assign(size_t(result.frames) * ch, 0.f);
+            copyTo(result.output, silence.data(), result.outputBytes);
+        }
+        return status;
+    }
+    if (!live) return status;
 
     const bool owned = isOwnedStream(result.stream);
     bool carrier = owned;

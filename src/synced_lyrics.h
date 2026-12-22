@@ -50,6 +50,7 @@ void setLanguage(int lang);
 void request(const std::wstring& dataDir, const std::string& title, const std::string& artist,
     const std::string& album, int duration);
 std::string lineAt(double seconds);
+std::vector<Line> all();    // every line of the last lookup (empty while it runs or when nothing was found)
 std::string status();   // how the last lookup went, for the log
 void clear();
 void stop();
