@@ -38,10 +38,13 @@ if defined VHLIBDIR goto have_lib
 lib /nologo /machine:x64 /def:"%VICEHOOK_SDK%\ViceHook.def" /out:ViceHook.lib >nul || goto fail
 set "VHLIBDIR=%CD%"
 :have_lib
+rem The add-on itself is here; the folders hold its parts. INC lets them find each other's headers by name.
+set "INC=/I. /Iaudio /Ilibrary /Iradio /Iphone /Iscreen"
+set "SRC=spotify_radio_addon.cpp library\media.cpp audio\spatial.cpp screen\vicefx.cpp screen\synced_lyrics.cpp library\player.cpp phone\phone_ui.cpp phone\phone_app.cpp radio\station_icon.cpp phone\phone_headphones.cpp screen\lyrics_fx.cpp audio\vorbis_impl.c voice_resources.res"
 rc /nologo /fo voice_resources.res voice_resources.rc || goto fail
-cl /nologo /std:c++17 /O2 /EHsc /MT /LD /utf-8 /D_CRT_SECURE_NO_WARNINGS /DWINRT_LEAN_AND_MEAN /I..\..\include /I"%VICEHOOK_SDK%\inc" spotify_radio_addon.cpp media.cpp spatial.cpp vicefx.cpp synced_lyrics.cpp player.cpp phone_ui.cpp phone_app.cpp station_icon.cpp phone_headphones.cpp lyrics_fx.cpp vorbis_impl.c voice_resources.res /Fe:SpotifyRadio.asi /link /NOLOGO /LIBPATH:"%VHLIBDIR%" ViceHook.lib user32.lib gdi32.lib windowsapp.lib ole32.lib windowscodecs.lib mmdevapi.lib xaudio2.lib
+cl /nologo /std:c++17 /O2 /EHsc /MT /LD /utf-8 /D_CRT_SECURE_NO_WARNINGS /DWINRT_LEAN_AND_MEAN %INC% /I..\..\include /I"%VICEHOOK_SDK%\inc" %SRC% /Fe:SpotifyRadio.asi /link /NOLOGO /LIBPATH:"%VHLIBDIR%" ViceHook.lib user32.lib gdi32.lib windowsapp.lib ole32.lib windowscodecs.lib mmdevapi.lib xaudio2.lib
 if errorlevel 1 goto fail
-cl /nologo /std:c++17 /O2 /EHsc /MT /LD /utf-8 /DVICEWAVE_STANDALONE /D_CRT_SECURE_NO_WARNINGS /DWINRT_LEAN_AND_MEAN /I..\..\include /I"%VICEHOOK_SDK%\inc" spotify_radio_addon.cpp media.cpp spatial.cpp vicefx.cpp synced_lyrics.cpp player.cpp phone_ui.cpp phone_app.cpp station_icon.cpp phone_headphones.cpp lyrics_fx.cpp vorbis_impl.c voice_resources.res /Fe:ViceWaveStandalone.asi /link /NOLOGO /LIBPATH:"%VHLIBDIR%" ViceHook.lib user32.lib gdi32.lib windowsapp.lib ole32.lib windowscodecs.lib mmdevapi.lib xaudio2.lib
+cl /nologo /std:c++17 /O2 /EHsc /MT /LD /utf-8 /DVICEWAVE_STANDALONE /D_CRT_SECURE_NO_WARNINGS /DWINRT_LEAN_AND_MEAN %INC% /I..\..\include /I"%VICEHOOK_SDK%\inc" %SRC% /Fe:ViceWaveStandalone.asi /link /NOLOGO /LIBPATH:"%VHLIBDIR%" ViceHook.lib user32.lib gdi32.lib windowsapp.lib ole32.lib windowscodecs.lib mmdevapi.lib xaudio2.lib
 if errorlevel 1 goto fail
 del spotify_radio_addon.obj media.obj spatial.obj vicefx.obj synced_lyrics.obj player.obj phone_ui.obj phone_app.obj station_icon.obj phone_headphones.obj lyrics_fx.obj vorbis_impl.obj voice_resources.res SpotifyRadio.exp SpotifyRadio.lib ViceWaveStandalone.exp ViceWaveStandalone.lib ViceHook.lib ViceHook.exp 2>nul
 echo Built SpotifyRadio.asi and ViceWaveStandalone.asi

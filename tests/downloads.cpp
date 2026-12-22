@@ -1,6 +1,6 @@
 // Links and progress lines, no network: cl /std:c++17 /EHsc /utf-8 tests\downloads.cpp user32.lib
 #define NOMINMAX
-#include "../src/downloads.h"
+#include "../src/library/downloads.h"
 #include <cstdio>
 static int bad = 0;
 static void check(bool ok, const char* what) { printf("  %s  %s\n", ok ? "PASS" : "FAIL", what); bad += !ok; }

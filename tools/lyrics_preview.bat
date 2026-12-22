@@ -8,6 +8,6 @@ for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\
 if not defined VCVARS (echo Visual Studio C++ tools were not found. & exit /b 1)
 call "%VCVARS%" >nul
 :have_cl
-cl /nologo /std:c++17 /O2 /W4 /EHsc /MT /utf-8 lyrics_preview.cpp ..\src\lyrics_fx.cpp /Fe:lyrics_preview.exe || exit /b 1
+cl /nologo /std:c++17 /O2 /W4 /EHsc /MT /utf-8 lyrics_preview.cpp ..\src\screen\lyrics_fx.cpp /Fe:lyrics_preview.exe || exit /b 1
 del *.obj 2>nul
 lyrics_preview.exe %*

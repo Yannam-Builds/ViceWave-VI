@@ -1,4 +1,4 @@
-#include "../src/listening.h"
+#include "../src/radio/listening.h"
 #include <cassert>
 
 int main() {

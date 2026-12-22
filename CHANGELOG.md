@@ -1,0 +1,51 @@
+# Changelog
+
+## 2.0.0
+
+- **ViceWave on the in-game phone**: your library, queue, lyrics and every app with sound on your PC, with seeking, volume and its own settings.
+- **Headphones that go on by themselves** when you play from the phone, already tuned to Vice Spotify, and stay on in cars and wherever else the game would take them off.
+- **A boombox** you can put down in front of you. It fades as you walk away.
+- **Pick your music folder on the phone**, without leaving the game.
+- **Paste a link** on the phone to download a song or a whole playlist, and watch it arrive.
+- **Song names and covers** for songs downloaded from YouTube.
+- **Lyrics your way**: nine fonts, fades, six colors, a shadow, outline or box, and the next line sliding up into place.
+- **The radio icon works without setup.** On an unpatched game it is swapped in memory while you play, so Workshop and by-hand installs get it too. The two setups still patch the icon file, with a backup.
+- **Fixed**: WKTT's own show playing in the background after a reload or when you load in a car, and ViceWave's controls showing on the weapon wheel.
+
+New features have mostly been tested on VODKA with Kerosene 0.14.5-alpha. **Standalone Edition** has the same code, but its new features haven't been tested in the game yet.
+
+## 1.6
+
+- **Multi-runner support + auto-detecting setup**: VODKA, LARP, LARP More Better (both ViceHook `bin\mods` and VISE `bin\plugins`), SHADDER (`engine\mods`), Kelvaroq (both VISE `vise-kelvaroq\plugins` and standalone `mods`), plus VIctory, Darner, Foxhound, and Ocean Drive. Paste or drag your build folder (or runner `.exe`) into `Install ViceWave.bat` and setup detects the exact layout, installs Kerosene `0.14.2-alpha` into the right spot, and patches cleanly.
+- **Dynamic WKTT detection + runner detour support**: dynamically locates WKTT across unlocked stations (fixing saves and VISE custom-radio setups where slot order shifts) and accepts runner inline detours on the game's lock functions (`LARP_LOCK_SHARD` / `SysDependency futex` on LARP More Better, SHADDER, and `vodka-rdna`).
+- **Zero-config Windows per-app auto-routing**: **Auto-Route App Audio** (on by default) automatically moves your playing music app to a silent Windows output while Vice Spotify plays and restores it on pause or exit.
+- **Dynamic album-art accent theming**: the animated player card and radio wheel seek strip smoothly tint to match the current track's album cover.
+- **Local Files gapless & equal-power crossfade**: zero-gap transitions and configurable crossfade under **Music Library > Crossfade**.
+- **Gameplay-reactive mood playlists**: optional `Chase`, `HighSpeed`, `Rain`, and `Night` subfolders under **Music Library > Mood Playlists**.
+- **VISE log support**: **Make ViceWave Log.bat** now reads both `ViceHook.log` and VISE's `vise.log`.
+
+## 1.5
+
+- **Local Files**: your own music folder, with shuffle, loudness leveling, repeat, cover art and synced lyrics.
+- **YouTube imports** with clear failure messages and an optional sign-in.
+- **Any Music** is the default player: whatever plays on Windows.
+- **Radio Volume** (High, Medium, Low) with Y in the wheel, and **stick shortcuts** outside it.
+- A **radio wheel player** with title, artist, seek bar and volume bar on a dark panel.
+- **Show Card: Always, pill after 2 sec**, a **Pill Position** grid, and the animated card style.
+- **Lyrics** looked up online, for downloaded songs too.
+- **A cleaner menu**: grouped into pages, untested features tagged EXP.
+- **Game Mixer**: music through the car radio's own sound (on by default), with live stream ownership, drift control, clean fallback, and a full packet index installed by setup.
+- **Setup** checks and installs what's missing before installing ViceWave, keeps only the `.bat` tools at the top of the zip, and updates over 1.0 with your settings kept.
+- Fixes: the wheel controls work when the game window isn't focused, the volume is found on every audio output, and saves that haven't unlocked all stations still get Vice Spotify.
+
+## From Spotify Radio 0.7 to ViceWave 1.0
+
+> **Spotify Radio is now ViceWave.** The add-on file is still `SpotifyRadio.asi`, and your saved Kerosene settings carry over. The separate ViceWave repository is folded in here.
+
+- The WKTT slot becomes **Vice Spotify**, with the ViceWave icon and its own name in every radio wheel.
+- The radio wheel's Turn On and Turn Off start and stop the music, read from the car's own receiver.
+- Clef Headphones and Radio props in the world work as listening devices, with distance fade, muffling and panning.
+- A car left running keeps playing outside until the engine goes off.
+- Music is routed into the game when the app sits on a separate output.
+- Radio wheel buttons replace the right stick and d-pad controls.
+- The installer finds your build and moves old station add-ons to a backup.

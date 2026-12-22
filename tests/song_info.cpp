@@ -1,7 +1,7 @@
 // How a video's title becomes a song's: cl /std:c++17 /EHsc /utf-8 tests\song_info.cpp
 // With a folder as the argument it also fetches one name and cover into it.
 #define NOMINMAX
-#include "../src/song_info.h"
+#include "../src/library/song_info.h"
 static int bad = 0;
 static void is(const wchar_t* raw, const wchar_t* author, const wchar_t* title, const wchar_t* artist, const wchar_t* album = L"") {
     const auto n = song_info::split(raw, author);

@@ -17,3 +17,4 @@ installer-ui/obj/
 tools/phone_preview.exe
 tests/player/*.exe
 tools/lyrics_preview.exe
+tools/readme_shots.exe

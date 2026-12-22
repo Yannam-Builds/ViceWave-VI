@@ -6,7 +6,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <cstdio>
-#include "../src/lyrics_fx.h"
+#include "../src/screen/lyrics_fx.h"
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
 using namespace lyrics_fx;

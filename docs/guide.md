@@ -1,0 +1,134 @@
+# Guide
+
+[Back to the README](../README.md)
+
+- [Phone app](#phone-app)
+- [Where it plays](#where-it-plays)
+- [Controls](#controls)
+- [Radio wheel player](#radio-wheel-player)
+- [Player card](#player-card)
+- [Lyrics](#lyrics)
+- [Local Files](#local-files)
+- [Import music](#import-music)
+- [Audio routing](#audio-routing)
+- [Game Mixer](#game-mixer)
+- [Custom station name and artwork](#custom-station-name-and-artwork)
+
+## Phone app
+
+Open the phone and pick the **ViceWave** tile. The d-pad moves, **A** picks, **B** goes back, and left and right change tabs. On a keyboard: arrows, Enter and Backspace.
+
+| Tab | What it does |
+|---|---|
+| **Playing** | Cover, seek bar, shuffle, repeat, volume, and whether it plays from the phone or the boombox. Press up from the play buttons to seek |
+| **Library** | Songs, artists and albums from your music folder, and **Add a link** |
+| **Queue** | What comes next. Pick a song to jump to it |
+| **Lyrics** | The whole song, following along |
+| **Apps** | Local Files or any app with sound on your PC, and **Settings** |
+
+**Add a link:** copy a YouTube link on your PC, then pick **Paste link** for that song or **Paste playlist** for the whole list. A Spotify link plays in Spotifast if it's open.
+
+**Headphones:** your character puts on Clef headphones or earbuds when you play from the phone. They come off when you unequip them or pause on the phone. If you're wearing your own, those are used instead. Change the style and color, or turn it off, under **Settings > Headphones and boombox**.
+
+![Adding a link, the settings, the lyrics settings, and the headphones and boombox settings](images/phone-settings.webp)
+
+## Where it plays
+
+| Where | How it starts | How it stops |
+|---|---|---|
+| **Car radio** | Tune the car to Vice Spotify | Turn Off in the wheel, tune away, or get out with the engine off |
+| **Car left running** | Get out with the engine on and the radio on Vice Spotify | Engine off, radio off, or walk out of range |
+| **Clef Headphones** | Equip them from the Items wheel and tune to Vice Spotify | Turn Off in their wheel, or tune away |
+| **Phone** | Press play in the phone app | Pause on the phone, or get in a car |
+| **Boombox** | Pick **Boombox** in the phone app, or **Place / Pick Up Boombox** on the On Foot page | Pick **Phone**, use its own radio wheel, or walk out of range |
+| **Radio prop** | Tune a Radio in the world to Vice Spotify | Its own Turn Off, tuning away, or walking out of range |
+
+Outside a car the sound is placed in the world. It fades with distance, loses its highs as you walk off and pans left or right with the camera. A Radio prop follows its own Low, Medium and High volume prompt, and **Radio Prop Range** (On Foot page) sets how far it carries.
+
+**Play On** (first page) can also start the music on Radio OFF, the ON DEMAND tab, in any vehicle, or only when you press Play. **Pause On Exit** pauses it when you tune away, walk out of range or leave a car with its engine off.
+
+Loading a save straight into a car tuned to WKTT is handled too: ViceWave switches that car's radio off for a moment, takes over the slot, and tunes it back to Vice Spotify.
+
+## Controls
+
+**In the radio wheel**, with Vice Spotify selected:
+
+| Xbox | PlayStation | Keyboard | Action |
+|---|---|---|---|
+| **B** | Circle | End | Next track |
+| **X** | Square | Home | Previous track |
+| **Y** | Triangle | | Radio Volume: High, Medium, Low |
+| **LT / RT** | L2 / R2 | U / O | Seek back / forward. A light squeeze moves one second, a full press jumps by **Seek Step**. |
+| | | Pause | Play / pause |
+| | | = / - | Volume up / down by **Volume Step** |
+
+Switch on **Controls Panel** (Radio Wheel page) to see these in the wheel. Controller icons are from [Kenney Input Prompts](https://kenney.nl/assets/input-prompts).
+
+**Out of the wheel**, while ViceWave plays (Shortcuts page):
+
+- **Stick Shortcuts** (on by default): hold the right stick in, then **X** for the previous track, **B** for the next, **A** for Radio Volume.
+- **Keyboard Shortcuts**: hold **Ctrl+Alt**, then **Space** plays or pauses, **Left/Right** change tracks, **Up/Down** change Volume. With Local Files, **Page Up/Page Down** seek and **R** toggles repeat.
+- **Play / Pause**, **Next** and **Previous** are also on the menu's first page.
+
+**Radio Volume** is how loud ViceWave plays from the car, headphones or a running car. **Volume** is the music app's own volume (or Local Files'), separate from it.
+
+## Radio wheel player
+
+Under the station name, the wheel shows the track's title and artist, a seek bar with elapsed and total time, and a volume bar while Radio Volume changes, all on a dark panel that stays readable over bright scenes. **Seek Strip Y** moves it up or down if a HUD layout shifts the wheel. **Track and Artist** switches the text on or off.
+
+## Player card
+
+The card shows cover art, title, artist, progress and play controls.
+
+- **Show Card**: Off, When Track Changes (5 sec), Always, or Always with the card shrinking to a pill 2 seconds after a change (it opens again for a new track, a pause or a volume change).
+- **Card Style**: Animated (slides, fades and morphs into the pill) or Classic.
+- **Dynamic Accent Theme**: tints the animated player card and radio wheel seek strip from the track's cover art (on by default).
+- **Pill Position**: where the pill sits on the big card, on a 3 × 3 grid.
+- **Card X**, **Card Y**, **Card Size** and **Preview Card** to place it.
+- **Visualizer** (experimental): bars behind the animated card that move with the music.
+
+## Lyrics
+
+Switch on **Synced Lyrics** (Lyrics page). A UTF-8 `.lrc` file with the same name as the track, beside it, is used first. With **Find Lyrics Online**, ViceWave asks [LRCLIB](https://lrclib.net) for the rest, sending the track's title, artist and length. YouTube-style titles ("Artist - Song (Official Video) [id]") are cleaned up before the lookup, and a search fallback only takes a match within 3 seconds of the track's length. Found lyrics are cached.
+
+Pick the look under **Lyrics** in the menu, or on the phone under **Settings > Lyrics**: font, animation, fade speed, color, what's behind the text, size and position. For lyrics that scroll like a music app's, set **Lyrics Animation** to **Move Up** and switch on **Next Line**.
+
+## Local Files
+
+Set **Player** to **Local Files** and pick a folder under **Music Library > Music Folder** (setup asks for one too). The library scans subfolders and plays MP3, FLAC, WAV, OGG, M4A/AAC, WMA and MP4 audio. It needs no separate audio device.
+
+- **Shuffle**, **Repeat Current Track** with a **Repeat Count**, and **Remember Position** to resume the last track on the next launch.
+- **Crossfade**: gapless playback by default, or equal-power crossfade (0–8 s) between tracks.
+- **Mood Playlists**: drop tracks into `Chase`, `HighSpeed`, `Rain`, or `Night` subfolders and switch on **Mood Playlists** so ViceWave switches automatically during chases, high-speed driving, storms, or night cruising.
+- **Level Tracks** evens out loudness to the **Loudness Target** (in LUFS).
+- **Radio Clock**: songs keep moving while you're tuned away, like a real station (with Pause On Exit off).
+- Put `cover.jpg` or `folder.png` in an album folder to show it on the player card.
+- **Move Current Track** then **Confirm Move** takes a track out of the library into a `removed-music` folder. Nothing is deleted.
+
+## Import music
+
+The quickest way is **Add a link** in the [phone app](#phone-app). From the menu: open **Import Music**, paste a single YouTube or YouTube Music track URL and choose **Download to Music Folder**. Completed MP3s go in the music folder's `Online` subfolder and appear in Local Files on their own. **Cancel Download** stops it, and **Download Status** says what happened, including why a download failed (YouTube refused it, a sign-in is needed, the video is unavailable, a timeout, or the file is too big).
+
+Setup checks [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) and [FFmpeg](https://ffmpeg.org/download.html) before installing the add-on. Copies on Windows PATH or in `<build>\ViceWaveTools` are reused. Restart the launcher after changing PATH.
+
+If YouTube asks for a sign-in (a bot check or an age-restricted video), run **YouTube Sign-in.bat**. Chrome and Edge lock their cookies, so sign in with Firefox, or save a youtube.com cookies file. A spare Google account is safer.
+
+**Import Playlist** (experimental) downloads a playlist up to **Playlist Track Limit** tracks.
+
+## Audio routing
+
+For the music to come out of the car instead of your speakers, ViceWave captures the app and plays it through the game's audio or its own spatialized output.
+
+With **Auto-Route App Audio** enabled (on by default on the first page), ViceWave automatically moves your active music app (Spotify, Spotifast, Chrome, Edge, Firefox, VLC, TIDAL...) to an unused Windows output device while Vice Spotify plays, then restores it to its original output on pause, exit, or unload. No manual Volume Mixer setup is required as long as Windows has a second output device (such as a second monitor audio device, virtual cable, or secondary sound device).
+
+Prefer to route it yourself? Switch **Auto-Route App Audio** off, open Windows **Volume mixer**, send your music app to an output you're not listening to (keep the app unmuted), and leave the game on your normal speakers or headphones. **Now Playing** shows what plays. Local Files needs none of this.
+
+## Game Mixer
+
+**Game Mixer** (first page, under **Car Radio**, on by default) plays your music through the car radio's own audio instead of Windows speakers: the car radio switches it on and off, and distance and the cabin sound like any station. Setup installs the full packet index (`custom-index.lsix`, packet fingerprints only, no audio). If the index is missing, ViceWave falls back cleanly to Windows audio output without playing the stock carrier audio. For desktop app audio the app still has to play on a separate silent output; Local Files needs nothing. Changing the Game Mixer toggle takes effect after a restart.
+
+## Custom station name and artwork
+
+Edit `ViceWaveStation/station.ini` and replace `ViceWaveStation/logo.png` before first setup. The template ships with **Vice Spotify** and the original ViceWave logo. Setup copies the files into the selected build's `mods/ViceWaveStation` folder. Updates reuse the installed copies.
+
+For an existing installation, close the game and edit the files under `mods/ViceWaveStation`. The add-on reads the name on launch. Run **Update Station Artwork.bat** to apply a changed PNG to WKTT. Use a square 256 × 256 PNG for best results. The artwork is shared by builds using the same game folder.

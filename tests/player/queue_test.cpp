@@ -1,5 +1,5 @@
 // queue_test <music folder> <data folder>: picking songs, albums and queue places, as the phone app does. No sound.
-// cl /std:c++17 /EHsc /MT /utf-8 /I..\..\src queue_test.cpp ..\..\src\player.cpp ..\..\src\vorbis_impl.c
+// cl /std:c++17 /EHsc /MT /utf-8 /I..\..\src /I..\..\src\library /I..\..\src\audio /I..\..\src\screen queue_test.cpp ..\..\src\library\player.cpp ..\..\src\audio\vorbis_impl.c
 #define NOMINMAX
 #include <windows.h>
 #include <algorithm>

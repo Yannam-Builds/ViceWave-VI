@@ -8,7 +8,7 @@
 #include <wrl/client.h>
 #include <cmath>
 #include <cstdio>
-#include "../src/phone_ui.h"
+#include "../src/phone/phone_ui.h"
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
 
