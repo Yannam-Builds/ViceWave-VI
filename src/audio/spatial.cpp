@@ -69,13 +69,6 @@ void runExitPauseAndRestore() {
     audio_route::restoreAllGlobal();
 }
 
-HMODULE selfModule() {
-    HMODULE mod = nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        reinterpret_cast<LPCWSTR>(&selfModule), &mod);
-    return mod;
-}
-
 BOOL WINAPI onConsoleCtrl(DWORD ctrlType) {
     if (ctrlType == CTRL_CLOSE_EVENT || ctrlType == CTRL_C_EVENT ||
         ctrlType == CTRL_BREAK_EVENT || ctrlType == CTRL_LOGOFF_EVENT ||
@@ -83,10 +76,6 @@ BOOL WINAPI onConsoleCtrl(DWORD ctrlType) {
         runExitPauseAndRestore();
     }
     return FALSE;  // let the process continue its normal exit
-}
-
-void onAtExitRestore() {
-    runExitPauseAndRestore();
 }
 
 bool isClosingMessage(UINT msg, WPARAM wParam) {
@@ -143,9 +132,10 @@ void ensureExitHooks() {
             const DWORD tid = GetWindowThreadProcessId(gw, nullptr);
             if (tid) {
                 g_watchedGameHwnd.store(gw, std::memory_order_relaxed);
-                HMODULE mod = selfModule();
-                if (!g_wndHook) g_wndHook = SetWindowsHookExW(WH_CALLWNDPROC, onGameWndCall, mod, tid);
-                if (!g_msgHook) g_msgHook = SetWindowsHookExW(WH_GETMESSAGE, onGameGetMsg, mod, tid);
+                // No module: the window is this process's own. Given one, Windows loads the file a second time where the
+                // runner keeps it under another path, and in Standalone that started a whole second ViceWave.
+                if (!g_wndHook) g_wndHook = SetWindowsHookExW(WH_CALLWNDPROC, onGameWndCall, nullptr, tid);
+                if (!g_msgHook) g_msgHook = SetWindowsHookExW(WH_GETMESSAGE, onGameGetMsg, nullptr, tid);
             }
         }
     }
@@ -677,6 +667,7 @@ void run() {
             ULONGLONG silentSince = 0;
             ULONGLONG nextAppScan = 0;
             std::wstring previousApp = L"spotify.exe";
+            autoRouter.recover(*devices.Get());          // what a crashed game left behind
             while (!stopping) {
                 const HWND watched = g_watchedGameHwnd.load(std::memory_order_relaxed);
                 if (watched && !IsWindow(watched)) {
@@ -688,6 +679,8 @@ void run() {
                 }
                 if (GetTickCount64() >= nextAppScan) {
                     scanAudioApps(*devices.Get());
+                    autoRouter.recoverApps();
+                    autoRouter.unmuteShared(*devices.Get());
                     nextAppScan = GetTickCount64() + 1500;
                 }
                 Mix mix;
@@ -762,12 +755,12 @@ void run() {
                             DWORD candPid = 0;
                             audio_route::Endpoint idleSink;
                             if (findDefaultAppToRoute(*devices.Get(), app, defId, candPid, candExe) &&
-                                autoRouter.pickIdleSink(*devices.Get(), defId, sink, idleSink) &&
+                                autoRouter.pickIdleSink(*devices.Get(), defId, sink, candExe, idleSink) &&
                                 autoRouter.routeProcess(candPid, candExe, idleSink)) {
-                                autoRouter.muteSink(*devices.Get(), idleSink.id, defId);
+                                autoRouter.muteSink(*devices.Get(), idleSink.id, defId, candExe);
                                 ensureExitHooks();
                                 autoMoved = true;
-                                setRouteInfo("auto-routed " + utf8FromWide(candExe) + " -> " + utf8FromWide(idleSink.name) + " (muted)");
+                                setRouteInfo("auto-routed " + utf8FromWide(candExe) + " -> " + utf8FromWide(idleSink.name) + "");
                             }
                         }
                         stream.reset();
@@ -775,7 +768,7 @@ void run() {
                         recheck = GetTickCount64() + (autoMoved ? 250 : 750);
                     } else {
                         if (autoRouteFlag.load(std::memory_order_relaxed) && !found.sink.empty() && found.sink != found.output) {
-                            autoRouter.muteSink(*devices.Get(), found.sink, found.output);
+                            autoRouter.muteSink(*devices.Get(), found.sink, found.output, pathForProcess(found.pid));
                             ensureExitHooks();
                         }
                         if (!stream || !(route == found)) {

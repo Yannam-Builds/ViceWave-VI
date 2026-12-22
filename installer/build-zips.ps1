@@ -1,13 +1,14 @@
 # Packs the two ZIPs of a release from the built add-ons: the portable .bat setup and the Kerosene Workshop package.
 # Run installer-ui\build-msi.ps1 first (it builds both .asi files), then this.
 param(
-    [string]$Version = '2.0.0',
-    [string]$OutDir = 'Z:\Codex\workspaces\Kerosene-Addon\dist\vicewave-2.0.0'
+    [string]$OutDir                        # default: dist\vicewave-<version> beside the repository
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $here
+$Version = [regex]::Match((Get-Content -Raw (Join-Path $repo 'src\version.h')), 'VICEWAVE_VERSION "([^"]+)"').Groups[1].Value
+if (-not $OutDir) { $OutDir = Join-Path (Split-Path -Parent $repo) "dist\vicewave-$Version" }
 
 # files: name in the ZIP -> file on disk. Names use forward slashes, as the ZIP format asks.
 function Pack([string]$zip, [System.Collections.Specialized.OrderedDictionary]$files) {

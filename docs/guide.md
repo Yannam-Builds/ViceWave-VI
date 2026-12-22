@@ -93,6 +93,8 @@ Switch on **Synced Lyrics** (Lyrics page). A UTF-8 `.lrc` file with the same nam
 
 Pick the look under **Lyrics** in the menu, or on the phone under **Settings > Lyrics**: font, animation, fade speed, color, what's behind the text, size and position. For lyrics that scroll like a music app's, set **Lyrics Animation** to **Move Up** and switch on **Next Line**.
 
+**Sing Along** lights up each word as it's sung. The word times come from [Karalyr](https://www.karalyr.com), which has few songs so far, or from an `.lrc` file with word times beside the song. Lines without them just fade in.
+
 ## Local Files
 
 Set **Player** to **Local Files** and pick a folder under **Music Library > Music Folder** (setup asks for one too). The library scans subfolders and plays MP3, FLAC, WAV, OGG, M4A/AAC, WMA and MP4 audio. It needs no separate audio device.

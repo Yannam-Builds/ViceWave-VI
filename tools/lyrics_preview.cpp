@@ -85,12 +85,14 @@ int wmain(int argc, wchar_t** argv) {
         Painter p; s.look.animation = a; s.begin = 0; s.line = L"an older line that is leaving now";
         at(p, 0); at(p, 3);
         s.line = L"the line being sung right now"; s.begin = 10;
+        s.words.clear();
+        if (a == SingAlong) s.words = {{10, 0}, {10.4, 4}, {10.8, 9}, {11.4, 15}, {12.2, 20}, {13, 26}};   // "the", "line", "being", ...
         at(p, 10);
         const double times[] = {10.1, 10.25, 10.5, 10.9, 11.6, 14};
         for (int i = 0; i < 6; ++i) sheet.put(i, at(p, times[i]), from);
         wchar_t name[40]; swprintf(name, 40, L"lyrics-animation-%d.png", a);
         check(save(out + name, sheet.px.data(), kW, sheet.rows * sheet.high), kAnimations[a]);
-        s.line.clear(); at(p, 14.1); check(at(p, 20).pixels == nullptr, "nothing is left after the last line");
+        s.line.clear(); s.words.clear(); at(p, 14.1); check(at(p, 20).pixels == nullptr, "nothing is left after the last line");
         s.line = L"x";
     }
     {

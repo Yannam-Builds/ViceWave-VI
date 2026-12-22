@@ -14,14 +14,16 @@
 #include <string>
 #include <thread>
 
+#include "net_gate.h"
+#include "version.h"
+
 #pragma comment(lib, "winhttp.lib")
 
 namespace update_check {
 
-inline constexpr int kVerMajor = 2;
-inline constexpr int kVerMinor = 0;
-inline constexpr int kVerPatch = 0;
-inline constexpr const char* kVersionStr = "2.0.0";
+inline constexpr int kVerMajor = VICEWAVE_MAJOR;
+inline constexpr int kVerMinor = VICEWAVE_MINOR;
+inline constexpr int kVerPatch = VICEWAVE_PATCH;
 
 namespace detail {
 inline std::mutex& lock() { static std::mutex m; return m; }
@@ -89,8 +91,8 @@ inline std::string extractJsonString(const std::string& body, const char* key) {
 }
 
 inline void runWorker() {
-    if (stopping().load(std::memory_order_acquire)) return;
-    HINTERNET session = WinHttpOpen(L"ViceWave/2.0.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    if (stopping().load(std::memory_order_acquire) || !net::allowed()) return;
+    HINTERNET session = WinHttpOpen(L"ViceWave/" VICEWAVE_VERSION, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) return;
     activeSession().store(session, std::memory_order_release);
@@ -102,7 +104,7 @@ inline void runWorker() {
             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
         if (req) {
             const wchar_t* hdr = L"Accept: application/vnd.github+json\r\n";
-            if (!stopping().load(std::memory_order_acquire) &&
+            if (!stopping().load(std::memory_order_acquire) && net::allowed() &&
                 WinHttpSendRequest(req, hdr, static_cast<DWORD>(wcslen(hdr)), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
                 WinHttpReceiveResponse(req, nullptr)) {
                 DWORD code = 0, sz = sizeof(code);
@@ -111,7 +113,7 @@ inline void runWorker() {
                     std::string body;
                     char buf[2048];
                     DWORD read = 0;
-                    while (!stopping().load(std::memory_order_acquire) &&
+                    while (!stopping().load(std::memory_order_acquire) && net::allowed() &&
                            WinHttpReadData(req, buf, sizeof(buf), &read) && read > 0) {
                         body.append(buf, read);
                         if (body.size() >= 65536) break;

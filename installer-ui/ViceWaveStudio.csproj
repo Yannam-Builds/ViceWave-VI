@@ -12,9 +12,11 @@
     <AssemblyName>ViceWaveStudio</AssemblyName>
     <RootNamespace>ViceWaveStudio</RootNamespace>
     <Product>ViceWave Setup</Product>
-    <Version>2.0.0</Version>
-    <FileVersion>2.0.0.0</FileVersion>
-    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <!-- The version is the add-on's own, from src\version.h. -->
+    <VersionText>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\src\version.h'))</VersionText>
+    <Version>$([System.Text.RegularExpressions.Regex]::Replace($(VersionText), '(?s)^.*VICEWAVE_VERSION "([0-9.]+)".*$', '$1'))</Version>
+    <FileVersion>$(Version).0</FileVersion>
+    <AssemblyVersion>$(Version).0</AssemblyVersion>
     <Company>ViceWave</Company>
   </PropertyGroup>
 
@@ -24,6 +26,8 @@
 
   <ItemGroup>
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.Web" />
+    <Reference Include="System.Web.Extensions" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>

@@ -73,7 +73,7 @@ void playSong(int id, std::vector<int> scope = {});
 void playQueued(int id);         // jumps to a song already in the queue
 std::shared_ptr<const std::vector<SongInfo>> library();   // the same pointer until the library changes; never null
 Queue queue();
-std::vector<lyrics::Line> songLyrics(const std::wstring& file);
+bool songLyrics(const std::wstring& file, std::vector<lyrics::Line>& out);   // false: busy, ask again
 void repeat();                   // toggle repeat of the song playing (Settings::repeatCount more plays)
 void setShuffle(bool on);
 void setMood(Mood mood, bool crossfadeNow = true);

@@ -27,6 +27,11 @@ namespace ViceWaveStudio
         private bool _loading = true;
         private bool _checkingUpdates;
         private bool _busy;
+        private bool _musicEdited;         // typed or picked here, so it is not the build's own any more
+        private string _newestViceHook, _newestKerosene;
+
+        private enum Offer { None, InstallKerosene, UpdateKerosene, InstallViceHook, UpdateViceHook }
+        private Offer _offer;
 
         private static readonly int[] CrossfadeMap = { 0, 1, 2, 3, 4, 5, 6, 7, 8 };
 
@@ -68,7 +73,51 @@ namespace ViceWaveStudio
             RefreshDetection();
             RefreshHomeUi();
             RefreshToolStatus();
+            TxtMusicFolder.TextChanged += (s, args) => { if (!_loading) _musicEdited = true; };
+            if (ViceWaveInstaller.OfflineWanted(_selected?.TargetDir)) return;   // Offline Mode counts here too, until you press a button
             _ = CheckForUpdatesAsync(silent: true);
+            _ = CheckOfficialAsync();
+        }
+
+        private async Task CheckOfficialAsync()
+        {
+            _newestViceHook = (await OfficialReleases.NewestAsync(OfficialReleases.ViceHook))?.Version;
+            _newestKerosene = (await OfficialReleases.NewestAsync(OfficialReleases.KeroseneOther))?.Version;
+            if (!_busy) UpdateDetectionCard();
+        }
+
+        // What the button on the detection card does for this build.
+        private Offer OfferFor(out string note)
+        {
+            note = null;
+            if (_selected == null)
+            {
+                if (SelectedEdition == ViceWaveEdition.Kerosene) return Offer.InstallKerosene;
+                try
+                {
+                    var plan = KeroseneInstaller.PlanFor(TxtBuildFolder.Text);
+                    if (plan.Mode != "vise-plugins" && !RunnerDiscovery.DetectBuildName(plan.TargetDir).StartsWith("Kelvaroq")) return Offer.InstallViceHook;
+                }
+                catch { }
+                note = Strings.T("MsgOwnLoader");
+                return Offer.None;
+            }
+            string has = _selected.KeroseneVersion, hook = _selected.ViceHookVersion;
+            bool kerosene = SelectedEdition == ViceWaveEdition.Kerosene;
+            if (kerosene && KeroseneInstaller.TooOld(has)) { note = Strings.F("DetectKeroOld", KeroseneInstaller.RecommendedVersion); return Offer.UpdateKerosene; }
+            if (kerosene && _newestKerosene != null && OfficialReleases.OlderThan(has, _newestKerosene)) { note = Strings.F("DetectNewer", "Kerosene", _newestKerosene); return Offer.UpdateKerosene; }
+            if (!_selected.ViceHookOfficial) return Offer.None;
+            if (OfficialReleases.OlderThan(hook, OfficialReleases.NeededViceHook)) { note = Strings.F("DetectVhOld", OfficialReleases.NeededViceHook); return Offer.UpdateViceHook; }
+            // Kerosene brings the ViceHook it was made with, so there a newer one waits for its next release.
+            if (!kerosene && _newestViceHook != null && OfficialReleases.OlderThan(hook, _newestViceHook)) { note = Strings.F("DetectNewer", "ViceHook", _newestViceHook); return Offer.UpdateViceHook; }
+            return Offer.None;
+        }
+
+        private void ShowOffer(out string note)
+        {
+            _offer = OfferFor(out note);
+            BtnInstallKerosene.Visibility = _offer == Offer.None ? Visibility.Collapsed : Visibility.Visible;
+            if (_offer != Offer.None) BtnInstallKerosene.Content = Strings.T("Btn" + _offer);
         }
 
         private ViceWaveEdition SelectedEdition =>
@@ -140,7 +189,6 @@ namespace ViceWaveStudio
             BtnBrowseBuild.Content = Strings.T("BtnBrowse");
             BtnBrowseMusic.Content = Strings.T("BtnBrowse");
             BtnScan.Content = Strings.T("BtnScan");
-            BtnInstallKerosene.Content = Strings.T("BtnInstallKerosene");
             BtnDownloadUpdate.Content = Strings.T("BtnDownloadUpdate");
             if (_availableUpdate != null)
                 TxtUpdateBanner.Text = Strings.F("BannerUpdateText", _availableUpdate.TagName);
@@ -166,6 +214,7 @@ namespace ViceWaveStudio
             ChkAccent.Content = Strings.T("ChkAccent");
             ChkMood.Content = Strings.T("ChkMood");
             ChkPauseExit.Content = Strings.T("ChkPauseExit");
+            ChkOffline.Content = Strings.T("ChkOffline");
             ChkLyrics.Content = Strings.T("ChkLyrics");
             ChkOnlineLyrics.Content = Strings.T("ChkOnlineLyrics");
             ChkSeekStrip.Content = Strings.T("ChkSeekStrip");
@@ -436,9 +485,12 @@ namespace ViceWaveStudio
             DetectionCard.Visibility = Visibility.Visible;
             if (_selected != null)
             {
-                bool tooOld = SelectedEdition == ViceWaveEdition.Kerosene && KeroseneInstaller.TooOld(_selected.KeroseneVersion);
-                BtnInstallKerosene.Visibility = tooOld ? Visibility.Visible : Visibility.Collapsed;
-                BtnInstallKerosene.Content = Strings.T(tooOld ? "BtnUpdateKerosene" : "BtnInstallKerosene");
+                ShowOffer(out string note);
+                if (!_musicEdited)
+                {
+                    string music = ViceWaveInstaller.ReadMusicFolder(_selected.TargetDir, SelectedEdition);
+                    if (music != null && music != TxtMusicFolder.Text) { bool was = _loading; _loading = true; TxtMusicFolder.Text = music; _loading = was; }
+                }
                 DetectTitle.Text = _selected.BuildName;
                 DetectTitle.Foreground = (Brush)FindResource("AccentAmber");
 
@@ -448,7 +500,8 @@ namespace ViceWaveStudio
                 else
                     parts.Add(Strings.T("DetectStandaloneReady"));
 
-                if (tooOld) parts.Add(Strings.F("DetectKeroOld", KeroseneInstaller.RecommendedVersion));
+                if (_selected.ViceHookVersion != null) parts.Add("ViceHook " + _selected.ViceHookVersion);
+                if (note != null) parts.Add(note);
 
                 if (_selected.OldAdapters.Count > 0)
                     parts.Add(Strings.F("DetectOldAdapters", _selected.OldAdapters.Count));
@@ -460,7 +513,6 @@ namespace ViceWaveStudio
             }
             else
             {
-                BtnInstallKerosene.Content = Strings.T("BtnInstallKerosene");
                 BtnInstall.Content = Strings.T("BtnInstall");
                 BtnInstall.IsEnabled = false;
                 string norm = RunnerDiscovery.NormalizeBuildRoot(rawBuild);
@@ -488,14 +540,14 @@ namespace ViceWaveStudio
                         DetectTitle.Foreground = (Brush)FindResource("AccentAmber");
                         DetectDetail.Text = Strings.T("DetectNoKeroOrVhDetail");
                     }
-                    BtnInstallKerosene.Visibility = Visibility.Visible;
+                    ShowOffer(out _);
                 }
                 else
                 {
                     DetectTitle.Text = Strings.T("DetectNoVh");
                     DetectTitle.Foreground = (Brush)FindResource("ErrorBrush");
-                    DetectDetail.Text = Strings.T("DetectNoVhDetail");
-                    BtnInstallKerosene.Visibility = Visibility.Visible;
+                    ShowOffer(out string note);
+                    DetectDetail.Text = note ?? Strings.T("DetectNoVhDetail");
                 }
             }
         }
@@ -580,10 +632,12 @@ namespace ViceWaveStudio
 
         private async void InstallKerosene_Click(object sender, RoutedEventArgs e)
         {
-            if (_busy) return;
+            if (_busy || _offer == Offer.None) return;
+            var offer = _offer;
             try
             {
                 var plan = KeroseneInstaller.PlanFor(TxtBuildFolder.Text);
+                if (_selected != null) plan.TargetDir = _selected.TargetDir;
                 var running = RunnerDiscovery.RunningGameProcesses(plan.BuildRoot, RunnerDiscovery.ValidateGameFolder(TxtGameFolder.Text));
                 if (running.Count > 0)
                 {
@@ -593,7 +647,15 @@ namespace ViceWaveStudio
                 _busy = true;
                 BtnInstallKerosene.IsEnabled = false;
                 BtnInstall.IsEnabled = false;
-                string updater = _selected != null && KeroseneInstaller.TooOld(_selected.KeroseneVersion) ? KeroseneInstaller.Updater(_selected.TargetDir) : null;
+                if (offer == Offer.InstallViceHook || offer == Offer.UpdateViceHook)
+                {
+                    string got = await OfficialReleases.InstallViceHookAsync(plan.TargetDir, _selected == null ? KeroseneInstaller.LoaderFolder(plan) : null, msg => SafeUi(() => SetStatus(msg, false)));
+                    ScanPcBuilds(TxtBuildFolder.Text);
+                    RefreshDetection();
+                    SetStatus(Strings.F("MsgVhInstalled", got), false, true);
+                    return;
+                }
+                string updater = offer == Offer.UpdateKerosene && _selected != null ? KeroseneInstaller.Updater(_selected.TargetDir) : null;
                 if (updater != null)
                 {
                     SetStatus(Strings.T("MsgKeroUpdating"), false);
@@ -608,10 +670,10 @@ namespace ViceWaveStudio
                     SetStatus(stillOld ? Strings.F("DetectKeroOld", KeroseneInstaller.RecommendedVersion) : Strings.T("MsgKeroUpdated"), stillOld, !stillOld);
                     return;
                 }
-                await KeroseneInstaller.InstallAsync(plan, msg => SafeUi(() => SetStatus(msg, false)));
+                string version = await KeroseneInstaller.InstallAsync(plan, msg => SafeUi(() => SetStatus(msg, false)));
                 ScanPcBuilds(TxtBuildFolder.Text);
                 RefreshDetection();
-                SetStatus(Strings.F("MsgKeroInstalled", KeroseneInstaller.RecommendedVersion, plan.TargetDir), false, true);
+                SetStatus(Strings.F("MsgKeroInstalled", version, plan.TargetDir), false, true);
             }
             catch (Exception ex)
             {
@@ -660,7 +722,7 @@ namespace ViceWaveStudio
             if (_selected == null) { ReportOp(fromManage, Strings.T("ErrPickBuild"), true); return; }
 
             string target = _selected.TargetDir;
-            string music = TxtMusicFolder.Text.Trim();
+            string music = (_musicEdited ? null : ViceWaveInstaller.ReadMusicFolder(target, edition)) ?? TxtMusicFolder.Text.Trim();
             string station = _stationNameDirty ? TxtStationName.Text.Trim() : null;
             string customLogo = _customLogoPath;
 
@@ -761,6 +823,7 @@ namespace ViceWaveStudio
             ChkAccent.IsChecked = s.AlbumArtAccent;
             ChkMood.IsChecked = s.DynamicMood;
             ChkPauseExit.IsChecked = s.PauseOnExit;
+            ChkOffline.IsChecked = s.OfflineMode;
             ChkLyrics.IsChecked = s.SyncedLyrics;
             ChkOnlineLyrics.IsChecked = s.FindLyricsOnline;
             ChkSeekStrip.IsChecked = s.SeekStrip;
@@ -875,6 +938,7 @@ namespace ViceWaveStudio
                 s.AlbumArtAccent = ChkAccent.IsChecked == true;
                 s.DynamicMood = ChkMood.IsChecked == true;
                 s.PauseOnExit = ChkPauseExit.IsChecked == true;
+                s.OfflineMode = ChkOffline.IsChecked == true;
                 s.SyncedLyrics = ChkLyrics.IsChecked == true;
                 s.FindLyricsOnline = ChkOnlineLyrics.IsChecked == true;
                 s.SeekStrip = ChkSeekStrip.IsChecked == true;

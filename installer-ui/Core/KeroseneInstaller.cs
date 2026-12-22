@@ -1,11 +1,6 @@
 using System;
-using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
-using System.Net;
-using System.Net.Http;
-using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
@@ -22,23 +17,12 @@ namespace ViceWaveStudio.Core
 
     public static class KeroseneInstaller
     {
-        public const string RecommendedVersion = "0.14.5-alpha";
-        private const string ShaLarp = "499cdbd3e5a0d3d32eba5689a3531c4bdc996dbf641d42320f0de3c4d23463ea";
-        private const string ShaVictoryDarner = "ce689909c35354b866cee9a7a6c0a6d971aae7e514cb49cc9e73d9bf37ecb961";
+        public const string RecommendedVersion = OfficialReleases.NeededKerosene;
 
-        // ViceWave 2.0 won't start on an older one.
+        // ViceWave won't start on an older one.
         public static bool TooOld(string version)
         {
-            if (string.IsNullOrEmpty(version)) return false;
-            var have = Regex.Match(version, @"^(\d+)\.(\d+)\.(\d+)");
-            var need = Regex.Match(RecommendedVersion, @"^(\d+)\.(\d+)\.(\d+)");
-            if (!have.Success) return false;
-            for (int i = 1; i <= 3; i++)
-            {
-                int a = int.Parse(have.Groups[i].Value), b = int.Parse(need.Groups[i].Value);
-                if (a != b) return a < b;
-            }
-            return false;
+            return !string.IsNullOrEmpty(version) && OfficialReleases.OlderThan(version, RecommendedVersion);
         }
 
         // Kerosene's own updater keeps its settings and everything the player added; null when it isn't there.
@@ -132,72 +116,27 @@ namespace ViceWaveStudio.Core
                 CopyDirectory(sub, Path.Combine(dest, Path.GetFileName(sub)));
         }
 
-        public static async Task InstallAsync(KeroseneInstallPlan plan, Action<string> onProgress)
+        // The folder of a larp.exe, which loads mods only through the small loader beside it; null for the other builds.
+        public static string LoaderFolder(KeroseneInstallPlan plan) =>
+            plan.Variant == OfficialReleases.KeroseneLarp && plan.Mode == "larp-bat" ? Path.GetDirectoryName(plan.TargetDir) : null;
+
+        public static Task<string> InstallAsync(KeroseneInstallPlan plan, Action<string> onProgress)
         {
-            if (ServicePointManager.SecurityProtocol != SecurityProtocolType.SystemDefault)
-                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            string zipName = $"Kerosene-{RecommendedVersion}-{plan.Variant}.zip";
-            string url = $"https://github.com/ACDevkit/Kerosene/releases/download/v{RecommendedVersion}/{zipName}";
-            string expectedHash = plan.Variant == "larp" ? ShaLarp : ShaVictoryDarner;
-
-            string work = Path.Combine(Path.GetTempPath(), "ViceWave-Kerosene-" + Guid.NewGuid().ToString("N").Substring(0, 8));
-            Directory.CreateDirectory(work);
-            string zipPath = Path.Combine(work, zipName);
-            string payloadDir = Path.Combine(work, "payload");
-
-            try
+            string backup = OfficialReleases.BackupFolder(plan.TargetDir);
+            return OfficialReleases.WithPackageAsync(plan.Variant, onProgress, package =>
             {
-                onProgress?.Invoke($"Downloading Kerosene {RecommendedVersion} ({plan.Variant})...");
-                using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(2) })
-                {
-                    http.DefaultRequestHeaders.UserAgent.ParseAdd($"ViceWaveSetup/{UpdateService.CurrentVersion}");
-                    byte[] data = await http.GetByteArrayAsync(url).ConfigureAwait(false);
-                    File.WriteAllBytes(zipPath, data);
-                }
-
-                onProgress?.Invoke("Verifying Kerosene SHA-256 checksum...");
-                using (var sha = SHA256.Create())
-                using (var fs = File.OpenRead(zipPath))
-                {
-                    string actual = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
-                    if (actual != expectedHash)
-                        throw new InvalidOperationException("Kerosene download failed SHA-256 verification.");
-                }
-
-                onProgress?.Invoke("Extracting Kerosene package...");
-                ZipFile.ExtractToDirectory(zipPath, payloadDir);
-
-                string payloadMods = Path.Combine(payloadDir, "mods");
-                if (!File.Exists(Path.Combine(payloadMods, "Kerosene.asi")))
-                    throw new InvalidDataException("The Kerosene archive did not contain Kerosene.asi.");
-
-                if (plan.Mode == "vise-plugins" || plan.Mode == "direct-mods")
-                {
-                    onProgress?.Invoke("Copying Kerosene files to " + plan.TargetDir + "...");
-                    Directory.CreateDirectory(plan.TargetDir);
-                    File.Copy(Path.Combine(payloadMods, "Kerosene.asi"), Path.Combine(plan.TargetDir, "Kerosene.asi"), true);
-                    if (plan.Mode == "direct-mods" && File.Exists(Path.Combine(payloadMods, "ViceHook.dll")))
-                        File.Copy(Path.Combine(payloadMods, "ViceHook.dll"), Path.Combine(plan.TargetDir, "ViceHook.dll"), true);
-                    string srcKero = Path.Combine(payloadMods, "Kerosene");
-                    if (Directory.Exists(srcKero))
-                        CopyDirectory(srcKero, Path.Combine(plan.TargetDir, "Kerosene"));
-                    return;
-                }
-
-                // LARP build: copy Kerosene + ViceHook directly in C# when possible, avoiding cmd.exe /c install.bat.
-                onProgress?.Invoke("Copying Kerosene files to " + plan.TargetDir + "...");
-                Directory.CreateDirectory(plan.TargetDir);
-                File.Copy(Path.Combine(payloadMods, "Kerosene.asi"), Path.Combine(plan.TargetDir, "Kerosene.asi"), true);
-                if (File.Exists(Path.Combine(payloadMods, "ViceHook.dll")))
-                    File.Copy(Path.Combine(payloadMods, "ViceHook.dll"), Path.Combine(plan.TargetDir, "ViceHook.dll"), true);
-                string larpKero = Path.Combine(payloadMods, "Kerosene");
-                if (Directory.Exists(larpKero))
-                    CopyDirectory(larpKero, Path.Combine(plan.TargetDir, "Kerosene"));
-            }
-            finally
-            {
-                try { Directory.Delete(work, true); } catch { }
-            }
+                string mods = Path.Combine(package, "mods"), kerosene = Path.Combine(mods, "Kerosene.asi"), hook = Path.Combine(mods, "ViceHook.dll");
+                if (!File.Exists(kerosene)) throw new InvalidDataException("The Kerosene archive did not contain Kerosene.asi.");
+                onProgress?.Invoke(Strings.F("MsgCopying", plan.TargetDir));
+                OfficialReleases.ReplaceFile(kerosene, Path.Combine(plan.TargetDir, "Kerosene.asi"), backup);
+                if (plan.Mode != "vise-plugins" && File.Exists(hook))
+                    OfficialReleases.ReplaceFile(hook, Path.Combine(plan.TargetDir, "ViceHook.dll"), backup);
+                string loader = Path.Combine(package, "bin", "xinput1_4.dll"), beside = LoaderFolder(plan);
+                if (beside != null && File.Exists(loader) && !File.Exists(Path.Combine(beside, "xinput1_4.dll")))
+                    File.Copy(loader, Path.Combine(beside, "xinput1_4.dll"));
+                if (Directory.Exists(Path.Combine(mods, "Kerosene")))
+                    CopyDirectory(Path.Combine(mods, "Kerosene"), Path.Combine(plan.TargetDir, "Kerosene"));
+            });
         }
     }
 }

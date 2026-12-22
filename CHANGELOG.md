@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.1
+
+- **Setup gets ViceHook and Kerosene for you**, from their official GitHub releases. It offers the newest version when yours is old or missing, checks the download, and keeps a backup of what it replaces. The `.bat` setup can install Standalone now too.
+- **Offline Mode**: one switch that keeps ViceWave off the internet.
+- **Sing Along**: a lyrics animation that lights up each word as it's sung, with word times from [Karalyr](https://www.karalyr.com). It has few songs so far. Lines without word times just fade in.
+- **Fixed in Standalone**: it could load twice, and the two copies kept pausing each other's music.
+- **Fixed in Standalone**: it shuts down properly, and saving in Setup or updating no longer resets settings or your music folder.
+- **Fixed**: after a crash, your music app could stay muted or on another sound output. ViceWave now puts it back on the next start.
+- **Fixed**: the animated card made ViceHook rebuild what it draws with on nearly every frame, which could make the game stutter.
+- **Fixed**: skipping a song in the radio wheel could switch the car radio off, most of all when skipping fast.
+- **Fixed**: a music app that stopped answering could freeze the game.
+- **Fixed**: stutter with Local Files, and covers that stopped appearing after 64 songs.
+- **Fixed**: Remember Position with Japanese and other non-English file names, and pasting a folder with a space in its path.
+- **Fixed**: edited songs and `.lrc` files are read again, and lyrics are tried again after a lost connection.
+- **Fixed**: uninstalling with the `.bat` could put back an old game file after a game update. Only the icon goes back now.
+- **Fixed**: syncing with a music server did nothing when the mods folder was a link.
+
 ## 2.0.0
 
 - **ViceWave on the in-game phone**: your library, queue, lyrics and every app with sound on your PC, with seeking, volume and its own settings.

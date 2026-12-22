@@ -1,5 +1,5 @@
 // ViceFX: the animated player card, drawn on the GPU in its own small window over the game.
-// Direct2D on a DirectComposition swap chain; it renders only while something moves and sleeps otherwise.
+// Direct2D on DirectComposition surfaces; it renders only while something moves and sleeps otherwise.
 // The add-on fills a State on its tick and calls update(); a thread of ViceFX's own does the rest.
 #pragma once
 #include <cmath>

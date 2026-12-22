@@ -144,9 +144,8 @@ vicefx::State g_fxLast;
 media::State g_st{};
 char g_lastTrack[192] = "";
 
-// Covers: ViceHook can't free a texture, so each file is loaded once and kept.
 struct ArtTex { char path[260]; int tex; };
-ArtTex g_arts[128];  // a cover and its blurred background per track: 64 tracks a session
+ArtTex g_arts[128];  // the last 128 covers and backgrounds
 int g_artCount = 0;
 
 // The game window's size in pixels (the overlay works in 0..1 of it).
@@ -485,8 +484,16 @@ int artTexture(const char* path) {
     if (!path[0]) return -1;
     for (int i = 0; i < g_artCount; ++i)
         if (strcmp(g_arts[i].path, path) == 0) return g_arts[i].tex;
-    if (g_artCount >= 128) return -1;
-    ArtTex& a = g_arts[g_artCount++];
+    ArtTex* slot = nullptr;
+    if (g_artCount < 128) slot = &g_arts[g_artCount++];
+    else {                             // the oldest one makes room
+        static int oldest = 0;
+        static const auto release = reinterpret_cast<void (*)(int)>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ViceHook.dll"), "releaseTexture")));
+        slot = &g_arts[oldest];
+        oldest = (oldest + 1) % 128;
+        if (release && slot->tex >= 0) release(slot->tex);
+    }
+    ArtTex& a = *slot;
     snprintf(a.path, sizeof a.path, "%s", path);
     a.tex = createTexture(path);
     return a.tex;
@@ -881,6 +888,7 @@ void cycleRadioVolume() {
     g_level = (g_level + 1) % 3;
     showVolume(from, kLevels[g_level]);
     g_timer = 1.0;
+    g_saveSoon = true;
     if (g_api && g_levelItem) g_api->item_set_list(g_api->context, g_levelItem, g_level);
     char line[64];
     snprintf(line, sizeof line, "vicewave: receiver volume %d%%", kLevels[g_level]);
@@ -949,8 +957,13 @@ void readWheel() {
         const auto& binding = kWheelBindings[i];
         if ((pressedKeys & (1u << i)) || (pressed & binding.pad)) runWheelAction(binding.action);
     }
-    if (keys) blockGameInput(VH_BLOCK_KEYBOARD);
-    if (pad.buttons & kB) blockGameInput(VH_BLOCK_PAD_NAV);
+    // Only these keys are kept from the game, and no pad button: ViceHook's pad block takes the d-pad along (and its whole
+    // keyboard block every key), so the button that holds the wheel open would look let go and pressed again, and a tap of
+    // it switches the radio off.
+    if (keys) {
+        static const auto blockKey = reinterpret_cast<void (*)(int)>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ViceHook.dll"), "blockGameKey")));
+        for (size_t i = 0; i < std::size(kWheelBindings) && blockKey; ++i) if (keys & (1u << i)) blockKey(kWheelBindings[i].key);
+    }
     static int padLogs = 0;   // the first presses seen in the wheel, so a button that does nothing can be traced
     if (pressed && padLogs < 12) {
         ++padLogs;
@@ -1061,16 +1074,18 @@ void drawWheelPanelFallback() {
 
 void readWords() {
     static std::string wordsFor;
-    static size_t online = 0;
+    static unsigned seen = 0;
+    static bool wasBeside = false;
     const std::string song = std::string(g_st.title) + "\n" + g_st.artist;
     const bool beside = localSource() && g_libraryStatus.hasLyrics;
-    if (song != wordsFor) { wordsFor = song; g_words.reset(); online = 0; }
+    if (song != wordsFor || beside != wasBeside) { wordsFor = song; wasBeside = beside; g_words.reset(); seen = 0; }
     if (beside) {
-        if (!g_words) g_words = std::make_shared<const std::vector<lyrics::Line>>(player::songLyrics(g_libraryStatus.file));
+        std::vector<lyrics::Line> lines;
+        if (!g_words && player::songLyrics(g_libraryStatus.file, lines)) g_words = std::make_shared<const std::vector<lyrics::Line>>(std::move(lines));
     } else if (g_onlineLyrics) {
-        auto found = lyrics::all();
-        if (found.size() != online) { online = found.size(); g_words = std::make_shared<const std::vector<lyrics::Line>>(std::move(found)); }
-    } else g_words.reset();
+        std::vector<lyrics::Line> lines;
+        if (lyrics::changedSince(seen, lines)) g_words = lines.empty() ? nullptr : std::make_shared<const std::vector<lyrics::Line>>(std::move(lines));
+    } else { g_words.reset(); seen = 0; }
 }
 void drawLyrics() {
     static bool showing = false, failed = false;
@@ -1089,10 +1104,16 @@ void drawLyrics() {
                 now.line = wide(std::prev(after)->text.c_str());
                 now.begin = std::prev(after)->time;
                 now.length = after != words.end() ? after->time - now.begin : 5;
+                if (g_lyricsAnimation == lyrics_fx::SingAlong)
+                    for (const auto& w : std::prev(after)->words)
+                        now.words.push_back({w.time, static_cast<unsigned>(wide(std::prev(after)->text.substr(0, w.at).c_str()).size())});
             }
             if (after != words.end()) now.next = wide(after->text.c_str());
         }
-        while (!now.line.empty() && iswspace(now.line.front())) now.line.erase(0, 1);
+        while (!now.line.empty() && iswspace(now.line.front())) {
+            now.line.erase(0, 1);
+            for (auto& w : now.words) if (w.at) --w.at;
+        }
         if (now.line.empty() && preview) {
             // Two lines, so the change from one to the other shows too.
             const bool second = GetTickCount64() - g_lyricsSampleAt > 2200;
@@ -1103,6 +1124,9 @@ void drawLyrics() {
             now.position = g_lyricsSample * 10.0;
             now.begin = now.position + (second ? 2.2 : 0);
             now.length = second ? 2.8 : 2.2;
+            if (g_lyricsAnimation == lyrics_fx::SingAlong)
+                for (unsigned i = 0, n = 0; i < now.line.size(); ++i)
+                    if (!i || now.line[i - 1] == L' ') now.words.push_back({now.begin + .3 * n++, i});
         }
         now.art = wide(st.art);
     }
@@ -1119,7 +1143,7 @@ void drawLyrics() {
         // Only when something changed; the window moves on its own.
         static lyrics_fx::State sent;
         const bool same = now.line == sent.line && now.next == sent.next && now.begin == sent.begin && now.art == sent.art &&
-            now.playing == sent.playing && now.stamp == sent.stamp && now.look == sent.look;
+            now.playing == sent.playing && now.stamp == sent.stamp && now.look == sent.look && now.words.size() == sent.words.size();
         if (!same || !showing) { sent = now; lyrics_fx::update(now); }
         showing = !now.line.empty();
         if (!failed) return;
@@ -1274,7 +1298,8 @@ void rules() {
     if (g_enabled && lyricsWanted && g_onlineLyrics && st.posMs >= 0 &&
         (!localSource() || !g_libraryStatus.hasLyrics)) {
         lyrics::request(g_libraryData, st.title, st.artist, localSource() ? g_libraryStatus.album : "",
-            st.durMs > 0 ? static_cast<int>((st.durMs + 500) / 1000) : 0);
+            st.durMs > 0 ? static_cast<int>((st.durMs + 500) / 1000) : 0,
+            g_lyricsAnimation == lyrics_fx::SingAlong && g_lyricsFont != lyrics_fx::GameFont);
         static std::string lyricStatus;
         if (auto now = lyrics::status(); now != lyricStatus) {
             lyricStatus = now;
@@ -1284,7 +1309,8 @@ void rules() {
     if (lyricsWanted) readWords();
     if (st.status != g_lastStatus || strcmp(st.track, g_lastTrack) != 0) {
         g_lastStatus = st.status;
-        if (mediaHere()) g_showUntil = g_clock + 5.0; g_pillAt = g_clock + 2.0;
+        if (mediaHere()) g_showUntil = g_clock + 5.0;
+        g_pillAt = g_clock + 2.0;
         snprintf(g_lastTrack, sizeof g_lastTrack, "%s", st.track);
     }
     if (st.status == media::NOT_RUNNING) snprintf(g_status, sizeof g_status, "%s", statusText(st.status));
@@ -2087,12 +2113,28 @@ void KEROSENE_CALL onWheelPanel(void*, int32_t enabled) { g_wheelPanel = enabled
 void KEROSENE_CALL onWheelTrack(void*, int32_t enabled) { native_listening::showTrack = enabled != 0; }
 void KEROSENE_CALL onWheelSeek(void*, int32_t enabled) { g_wheelSeek = enabled != 0; }
 void KEROSENE_CALL onOnlineLyrics(void*, int32_t enabled) { g_onlineLyrics = enabled != 0; if (!enabled) lyrics::clear(); }
+// Offline Mode: ViceWave itself stays off the internet. A request already on its way may still end, unread.
+void KEROSENE_CALL onOffline(void*, int32_t enabled) {
+    const bool online = enabled == 0;
+    if (net::allowed() == online) return;
+    net::allow(online);
+    if (online) {
+        update_check::start();
+        lyrics::clear();                                 // the song playing gets asked for now
+    } else {
+        if (auto* i = downloads::find(downloads::running)) { i->state = downloads::State::Waiting; i->percent = -1; }
+        downloads::running = 0;                          // starts again once online
+        online_import::cancel();
+    }
+    logInfo(online ? "vicewave: Offline Mode off" : "vicewave: Offline Mode on, nothing goes online");
+}
 void KEROSENE_CALL onLyricsLang(void*, int32_t lang) { g_lyricsLang = std::clamp(lang, 0, 3); lyrics::setLanguage(g_lyricsLang); lyrics::clear(); }
 void KEROSENE_CALL onLyrics(void*, int32_t enabled) { g_showLyrics = enabled != 0; }
 void KEROSENE_CALL onKeyboard(void*, int32_t enabled) { g_keyboard = enabled != 0; }
 void selectSourceOffset(int direction) {
     const int next = (g_source + direction + kSourceCount) % kSourceCount;
     onSource(nullptr, next);
+    g_saveSoon = true;
     if (g_api && g_sourceItem) g_api->item_set_list(g_api->context, g_sourceItem, next);
 }
 void KEROSENE_CALL cycleSource(void* direction) { selectSourceOffset(*static_cast<const int*>(direction)); }
@@ -2512,6 +2554,7 @@ const std::vector<Option>& options() {
         number(CardPage, L"Left to right", [] { return int(std::lround(g_cardX)); }, onCardX, 0, 100, 2, L"%"),
         number(CardPage, L"Top to bottom", [] { return int(std::lround(g_cardY)); }, onCardY, 0, 100, 2, L"%"),
 
+        flag(AppPage, L"Offline mode", [] { return int(!net::allowed()); }, onOffline),
         list(AppPage, L"Font", [] { return g_phoneFont; }, onPhoneFont, phone_ui::kFonts, std::size(phone_ui::kFonts)),
         list(AppPage, L"Color", [] { return g_phoneColour; }, onPhoneColour, phone_ui::kColours, std::size(phone_ui::kColours)),
         flag(AppPage, L"Tinted background", [] { return int(g_phoneTint); }, onPhoneTint),
@@ -2614,7 +2657,7 @@ phone_ui::Model phoneModel() {
     m.seekStep = g_seekStep;
     m.volume = g_volShown >= 0 ? g_volShown : st.volume;
     m.app = g_routeApp;
-    m.onlineLyrics = g_onlineLyrics;
+    m.onlineLyrics = g_onlineLyrics && net::allowed();
     m.notice = g_clock < g_pasteUntil ? g_pasteNotice : L"";
     m.playlistLimit = g_playlistLimit;
     fillSettings(m);
@@ -2703,6 +2746,7 @@ void pasteLink(bool whole) {
         logInfo("vicewave: phone app: a Spotify link went to Spotifast");
         return;
     }
+    if (!net::allowed()) { say(L"Offline mode is on. Apps, Settings, This app"); return; }
     if (!online_import::supportedUrl(link)) { say(L"That isn't a YouTube or Spotify link"); return; }
     if (g_libraryFolder.empty()) { say(L"Pick a music folder first: Apps, Settings, Music"); return; }
     if (whole && !downloads::hasPlaylist(link)) { say(L"That link has no playlist in it"); return; }
@@ -2739,6 +2783,7 @@ void phoneAction(const phone_ui::Action& action) {
         case Act::Shuffle:
             g_librarySettings.shuffle = !g_librarySettings.shuffle;
             player::configure(g_librarySettings);
+            g_saveSoon = true;
             if (g_api && g_shuffleItem) g_api->item_set_toggle(g_api->context, g_shuffleItem, g_librarySettings.shuffle);
             break;
         case Act::Repeat: if (localSource()) player::repeat(); break;
@@ -2772,11 +2817,8 @@ void phoneAction(const phone_ui::Action& action) {
         case Act::Browse: folders::open(action.exe); return;
         case Act::UseFolder: useFolder(action.exe); break;
         case Act::PastePath: {
-            auto path = downloads::trimmed(downloads::copiedText());
-            if (path.size() > 1 && path.front() == L'"' && path.back() == L'"') path = path.substr(1, path.size() - 2);   // "Copy as path"
-            path = folders::clean(path);
-            const bool looks = path.size() >= 3 && path.size() < MAX_PATH && (path[1] == L':' || path.compare(0, 2, L"\\\\") == 0) &&
-                path.find_first_of(L"\r\n") == std::wstring::npos;
+            const auto path = folders::clean(downloads::copiedPath(downloads::copiedText()));
+            const bool looks = path.size() >= 3 && path.size() < MAX_PATH && (path[1] == L':' || path.compare(0, 2, L"\\\\") == 0) ;
             g_pasteNotice = looks ? L"Opened below" : L"Nothing copied that looks like a folder";
             g_pasteUntil = g_clock + 6.0;
             if (looks) phone_app::openFolder(path);
@@ -2828,6 +2870,40 @@ void phoneTick(unsigned long long now) {
 
 // "Turn Everything Off": stop controlling media. Whatever it is doing stays.
 void KEROSENE_CALL onEffectsOff(void*, const KeroEventV1*) { onEnabled(nullptr, 0); clearSpeaker(nullptr); pickUpBoombox(); }
+
+// Everything ViceWave started stops here, and the game gets back what it took. Its code may be unloaded right after.
+void shutDown() {
+    phone_app::stop();
+    station_icon::stop();
+    dropHeadset();
+    pickUpBoombox();
+    g_phoneTried = g_iconTried = g_boomboxBusy = g_headphonesBusy = g_headphonesTried = false;
+    headphones_guard::owner = 0;
+    if (g_headphonesItem && safeNow() && PLAYER::PLAYER_PED_ID() == g_headphonesPed)
+        phone_headphones::takeOffNow(g_headphonesPed, g_headphonesItem);   // nothing of ours stays on you
+    g_headphonesItem = 0;
+    g_headphonesLost = g_headphonesStopped = g_headphonesSwap = false;
+    g_shuffleItem = g_folderItem = 0;
+    g_items.clear();
+    g_enabled = false;
+    g_nativeAttempted = false;
+    spatial::setExitPauseCallback(nullptr);
+    net::allow(false);
+    update_check::stop();
+    native_listening::observe(false);
+    game_radio::set(false, false, 0);
+    online_import::cancel();
+    if (auto* left = downloads::find(downloads::running)) { left->state = downloads::State::Waiting; left->percent = -1; }
+    downloads::running = 0;
+    lyrics::stop();
+    lyrics_fx::stop();
+    folders::stop();
+    vicefx::stop();
+    handStationBack();
+    spatial::stop();
+    player::stop();
+    media::stop();
+}
 
 }  // namespace
 
@@ -2908,6 +2984,7 @@ void carryOverText(KeroItem item, const char* page, const char* label, void (KER
 #ifdef VICEWAVE_STANDALONE
 std::atomic<bool> g_standaloneStop{false};
 std::atomic<bool> g_standaloneCleaned{false};
+HANDLE g_onlyCopy = nullptr;        // held by the copy that runs
 HMODULE g_standaloneModule = nullptr;
 std::wstring g_iniPath;
 FILETIME g_iniTime{};
@@ -2936,6 +3013,8 @@ void writeDefaultStandaloneIni(const std::wstring& path) {
         "; Player: 0=Any Music, 1=Spotify, 2=Spotifast, 3=Local Files, 4=TIDAL\r\n"
         "Player=0\r\n"
         "PauseOnExit=1\r\n"
+        "; OfflineMode: 1 keeps ViceWave off the internet\r\n"
+        "OfflineMode=0\r\n"
         "GameMixer=1\r\n"
         "AutoRoute=1\r\n"
         "; RouteApp: empty=Auto, or a specific process name like chrome.exe / Spotify.exe / vlc.exe\r\n"
@@ -2965,7 +3044,7 @@ void writeDefaultStandaloneIni(const std::wstring& path) {
         "LyricsSize=21\r\n"
         "; LyricsFont: 0=Game, 1=Bahnschrift, 2=Segoe UI, 3=Trebuchet, 4=Georgia, 5=Impact, 6=Consolas, 7=Segoe Print, 8=Ink Free\r\n"
         "LyricsFont=1\r\n"
-        "; LyricsAnimation: 0=None, 1=Fade, 2=Move Up, 3=Zoom\r\n"
+        "; LyricsAnimation: 0=None, 1=Fade, 2=Move Up, 3=Zoom, 4=Sing Along (songs whose lyrics time every word)\r\n"
         "LyricsAnimation=1\r\n"
         "; LyricsFade: 0=Quick to 3=Very Slow. LyricsColor: 0=White, 1=Cover, 2=Yellow, 3=Pink, 4=Blue, 5=Green\r\n"
         "LyricsFade=1\r\n"
@@ -2999,6 +3078,8 @@ void writeDefaultStandaloneIni(const std::wstring& path) {
         "LevelTracks=1\r\n"
         "LoudnessTarget=-14\r\n"
         "RepeatCount=1\r\n"
+        "SongNamesAndCovers=1\r\n"
+        "PlaylistLimit=100\r\n"
         "\r\n"
         "[OnFoot]\r\n"
         "RadioPropRange=35\r\n"
@@ -3083,6 +3164,7 @@ void loadStandaloneConfig(bool initial) {
         const double d = strtod(v.c_str(), &end);
         return (end && end != v.c_str()) ? static_cast<float>(d) : def;
     };
+    onOffline(nullptr, gi(L"ViceWave", L"OfflineMode", 0) != 0 ? 1 : 0);
     const int newMode = gi(L"ViceWave", L"PlayOn", 4);
     if (initial || newMode != g_mode) onMode(nullptr, newMode);
     const int newSource = gi(L"ViceWave", L"Player", 0);
@@ -3146,6 +3228,8 @@ void loadStandaloneConfig(bool initial) {
     onLevel(nullptr, gi(L"MusicLibrary", L"LevelTracks", 1));
     onLevelTarget(nullptr, std::clamp(gi(L"MusicLibrary", L"LoudnessTarget", -14), -24, -8));
     onRepeatCount(nullptr, std::clamp(gi(L"MusicLibrary", L"RepeatCount", 1), 0, 10));
+    onLookUp(nullptr, gi(L"MusicLibrary", L"SongNamesAndCovers", 1));
+    onPlaylistLimit(nullptr, gi(L"MusicLibrary", L"PlaylistLimit", 100));
     onRange(nullptr, gi(L"OnFoot", L"RadioPropRange", 35));
     onBoomboxModel(nullptr, gi(L"OnFoot", L"BoomboxModel", 0));
     if (const int style = gi(L"OnFoot", L"PhoneHeadphones", 1), colour = gi(L"OnFoot", L"HeadphonesColor", 0);
@@ -3165,7 +3249,8 @@ void loadStandaloneConfig(bool initial) {
 void saveStandaloneConfig() {
     if (g_iniPath.empty()) return;
     FILE* f = nullptr;
-    if (_wfopen_s(&f, g_iniPath.c_str(), L"wb") != 0 || !f) return;
+    const std::wstring staged = g_iniPath + L".new";
+    if (_wfopen_s(&f, staged.c_str(), L"wb") != 0 || !f) return;
     const std::string musicUtf8 = utf8Of(g_libraryFolder);
     const std::string routeAppUtf8 = utf8Of(g_routeApp);
     fprintf(f,
@@ -3179,6 +3264,8 @@ void saveStandaloneConfig() {
         "; Player: 0=Any Music, 1=Spotify, 2=Spotifast, 3=Local Files, 4=TIDAL\r\n"
         "Player=%d\r\n"
         "PauseOnExit=%d\r\n"
+        "; OfflineMode: 1 keeps ViceWave off the internet\r\n"
+        "OfflineMode=%d\r\n"
         "GameMixer=%d\r\n"
         "AutoRoute=%d\r\n"
         "; RouteApp: empty=Auto, or a specific process name like chrome.exe / Spotify.exe / vlc.exe\r\n"
@@ -3233,6 +3320,8 @@ void saveStandaloneConfig() {
         "LevelTracks=%d\r\n"
         "LoudnessTarget=%d\r\n"
         "RepeatCount=%d\r\n"
+        "SongNamesAndCovers=%d\r\n"
+        "PlaylistLimit=%d\r\n"
         "\r\n"
         "[OnFoot]\r\n"
         "RadioPropRange=%d\r\n"
@@ -3244,7 +3333,7 @@ void saveStandaloneConfig() {
         "HeadphonesColor=%d\r\n"
         "PersistentHeadphones=%d\r\n"
         "PhoneAppFont=%d\r\nPhoneAppColor=%d\r\nPhoneAppTint=%d\r\n",
-        g_enabled ? 1 : 0, g_mode, g_source, g_pauseExit ? 1 : 0,
+        g_enabled ? 1 : 0, g_mode, g_source, g_pauseExit ? 1 : 0, net::allowed() ? 0 : 1,
         g_nativeAudio ? 1 : 0, g_autoRoute ? 1 : 0, routeAppUtf8.c_str(), g_level,
         g_card, g_style, g_dynamicTheme ? 1 : 0, g_shrink, g_cardX, g_cardY, g_size, g_viz ? 1 : 0,
         g_showLyrics ? 1 : 0, g_onlineLyrics ? 1 : 0, g_lyricsLang, g_lyricsX, g_lyricsY, g_lyricsSize,
@@ -3256,9 +3345,10 @@ void saveStandaloneConfig() {
         g_librarySettings.dynamicMood ? 1 : 0, g_librarySettings.rememberPosition ? 1 : 0,
         g_librarySettings.radioClock ? 1 : 0, g_librarySettings.level ? 1 : 0,
         static_cast<int>(std::lround(g_librarySettings.levelTarget)), g_librarySettings.repeatCount,
+        g_librarySettings.lookUp ? 1 : 0, g_playlistLimit,
         g_speakerRange, g_boomboxModel, g_phoneApp ? 1 : 0, g_headphones, g_headphonesColour, g_headphonesKeep ? 1 : 0,
         g_phoneFont, g_phoneColour, g_phoneTint ? 1 : 0);
-    fclose(f);
+    if (fclose(f) != 0 || !MoveFileExW(staged.c_str(), g_iniPath.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
     WIN32_FILE_ATTRIBUTE_DATA info{};
     if (GetFileAttributesExW(g_iniPath.c_str(), GetFileExInfoStandard, &info))
         g_iniTime = info.ftLastWriteTime;
@@ -3297,7 +3387,7 @@ bool standaloneEditorSeekPreview() { return g_editor.open && g_editor.tab == 2 &
 
 int editorTabCount(int tab) {
     switch (tab) {
-        case 0: return 7;
+        case 0: return 8;
         case 1: return 8;
         case 2: return 9;
         case 3: return 8;
@@ -3339,6 +3429,7 @@ void editorAdjust(int dir, bool fast) {
             case 4: onAutoRoute(nullptr, g_autoRoute ? 0 : 1); break;
             case 5: onRadioLevel(nullptr, wrap(g_level, dir, 3)); break;
             case 6: onPauseExit(nullptr, g_pauseExit ? 0 : 1); break;
+            case 7: onOffline(nullptr, net::allowed() ? 1 : 0); break;
         }
     } else if (tab == 1) {
         switch (row) {
@@ -3346,7 +3437,7 @@ void editorAdjust(int dir, bool fast) {
             case 1: onStyle(nullptr, g_style == 0 ? 1 : 0); g_editor.pillPreviewUntil = 0; break;
             case 2: g_cardX = snapHalf(g_cardX + dir * stepFine, 0.f, 100.f); g_editor.pillPreviewUntil = 0; preview(); break;
             case 3: g_cardY = snapHalf(g_cardY + dir * stepFine, 0.f, 100.f); g_editor.pillPreviewUntil = 0; preview(); break;
-            case 4: g_size = snapHalf(g_size + dir * stepFine, 60.f, 150.f); g_editor.pillPreviewUntil = 0; preview(); break;
+            case 4: g_size = snapHalf(g_size + dir * stepFine, 50.f, 200.f); g_editor.pillPreviewUntil = 0; preview(); break;
             case 5: onShrink(nullptr, wrap(g_shrink, dir, 9)); g_editor.pillPreviewUntil = g_clock + 2.2; break;
             case 6: onDynamicTheme(nullptr, g_dynamicTheme ? 0 : 1); g_editor.pillPreviewUntil = 0; break;
             case 7: onViz(nullptr, g_viz ? 0 : 1); g_editor.pillPreviewUntil = 0; preview(); break;
@@ -3370,7 +3461,7 @@ void editorAdjust(int dir, bool fast) {
             case 2: onDynamicMood(nullptr, g_librarySettings.dynamicMood ? 0 : 1); break;
             case 3: onClock(nullptr, g_librarySettings.radioClock ? 0 : 1); break;
             case 4: onLevel(nullptr, g_librarySettings.level ? 0 : 1); break;
-            case 5: onLevelTarget(nullptr, std::clamp(static_cast<int>(std::lround(g_librarySettings.levelTarget)) + dir, -20, -8)); break;
+            case 5: onLevelTarget(nullptr, std::clamp(static_cast<int>(std::lround(g_librarySettings.levelTarget)) + dir, -24, -8)); break;
             case 6: onStickShortcuts(nullptr, g_stickShortcuts ? 0 : 1); break;
             case 7: onKeyboard(nullptr, g_keyboard ? 0 : 1); break;
         }
@@ -3642,12 +3733,13 @@ vicefx::EditorState standaloneEditorState() {
         addToggle(L"Auto-Route", g_autoRoute);
         addChoice(L"Radio Volume", kRadioLvlW[std::clamp(g_level, 0, 2)]);
         addToggle(L"Pause On Exit", g_pauseExit);
+        addToggle(L"Offline Mode", !net::allowed());
     } else if (s.tab == 1) {
         addChoice(L"Show Card", kCardModeW[std::clamp(g_card, 0, 3)]);
         addChoice(L"Card Style", kCardStyleW[g_style == 0 ? 0 : 1]);
         addSliderPct(L"Card X", g_cardX, 0.f, 100.f);
         addSliderPct(L"Card Y", g_cardY, 0.f, 100.f);
-        addSliderPct(L"Card Size", g_size, 60.f, 150.f);
+        addSliderPct(L"Card Size", g_size, 50.f, 200.f);
         addChoice(L"Pill Corner", kPillW[std::clamp(g_shrink, 0, 8)]);
         addToggle(L"Album Accent", g_dynamicTheme);
         addToggle(L"Visualizer", g_viz);
@@ -3668,7 +3760,7 @@ vicefx::EditorState standaloneEditorState() {
         addToggle(L"Dynamic Mood", g_librarySettings.dynamicMood);
         addToggle(L"Radio Clock", g_librarySettings.radioClock);
         addToggle(L"Level Tracks", g_librarySettings.level);
-        addSliderInt(L"Loudness", static_cast<int>(std::lround(g_librarySettings.levelTarget)), -20, -8, L" dB");
+        addSliderInt(L"Loudness", static_cast<int>(std::lround(g_librarySettings.levelTarget)), -24, -8, L" dB");
         addToggle(L"Stick Shortcuts", g_stickShortcuts);
         addToggle(L"Keyboard Keys", g_keyboard);
     }
@@ -3676,28 +3768,25 @@ vicefx::EditorState standaloneEditorState() {
 }
 }  // namespace
 
+// ViceHook calls this before it unloads its plugins (its reload key), on the script thread.
 void standaloneShutdown() {
     if (g_standaloneCleaned.exchange(true)) return;
-    phone_app::stop();
-    station_icon::stop();
-    if (g_editor.dirtySave) {
-        g_editor.dirtySave = false;
-        saveStandaloneConfig();
-    }
+    if (g_editor.dirtySave || g_saveSoon) saveStandaloneConfig();
+    g_editor.dirtySave = g_saveSoon = false;
     g_standaloneStop = true;
-    g_enabled = false;
-    spatial::setExitPauseCallback(nullptr);
-    update_check::stop();
-    native_listening::observe(false);
-    game_radio::set(false, false, 0);
-    online_import::cancel();
-    lyrics::stop();
-    vicefx::stop();
-    game_radio::muteOwned();
-    g_station.restore();
-    spatial::stop();
-    player::stop();
-    media::stop();
+    shutDown();
+    if (g_onlyCopy) { CloseHandle(g_onlyCopy); g_onlyCopy = nullptr; }   // the copy loaded next may start
+}
+
+// One ViceWave to a game. A second copy of this file in the same process would press play and pause against the first.
+bool onlyCopy() {
+    wchar_t name[64];
+    swprintf_s(name, L"Local\\ViceWaveStandalone-%lu", GetCurrentProcessId());
+    g_onlyCopy = CreateMutexW(nullptr, FALSE, name);
+    if (g_onlyCopy && GetLastError() != ERROR_ALREADY_EXISTS) return true;
+    if (g_onlyCopy) CloseHandle(g_onlyCopy);
+    g_onlyCopy = nullptr;
+    return false;
 }
 
 void standaloneMain() {
@@ -3727,9 +3816,8 @@ void standaloneMain() {
         if (g_enabled && g_wanted && !localSource()) media::pauseIfPlayingSync();
     });
     spatial::start();
-    update_check::start();
-    loadStandaloneConfig(true);
-    logInfo("vicewave: standalone 2.0.0 ready (Ctrl+F7 or RB+Down live editor)");
+    loadStandaloneConfig(true);                          // opens the internet gate, unless Offline Mode is on
+    logInfo("vicewave: standalone " VICEWAVE_VERSION " ready (Ctrl+F7 or RB+Down live editor)");
     toast("ViceWave Standalone ready (Ctrl+F7 / RB+Down)");
 
     LARGE_INTEGER freq{}, last{};
@@ -3761,15 +3849,19 @@ BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(mod);
         g_standaloneModule = mod;
+        if (!onlyCopy()) { logLine("vicewave: loaded a second time; this copy stays off"); return TRUE; }
         scriptRegister(mod, standaloneMain);
+        using Handler = void (*)(HMODULE, void (*)());
+        if (const auto before = reinterpret_cast<Handler>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ViceHook.dll"), "unloadHandlerRegister"))))
+            before(mod, standaloneShutdown);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (reserved != nullptr) {
             // Process terminating: do not join threads, acquire mutexes, or call COM/WinRT under Loader Lock.
-            if (g_editor.dirtySave) {
+            if (g_onlyCopy && g_editor.dirtySave) {
                 g_editor.dirtySave = false;
                 saveStandaloneConfig();
             }
-        } else {
+        } else if (g_onlyCopy) {
             g_standaloneStop = true;
             scriptUnregister(mod);
         }
@@ -3797,7 +3889,7 @@ enum { KEROSENE_MAX_REQUIRE = 128 };
     extern "C" KEROSENE_EXPORT const char kerosene_addon_requires[][KEROSENE_MAX_REQUIRE] = {__VA_ARGS__, ""}
 #endif
 
-KEROSENE_ADDON_MANIFEST("local.pranav.spotify-radio", "ViceWave", "2.0.0", 1);
+KEROSENE_ADDON_MANIFEST("local.pranav.spotify-radio", "ViceWave", VICEWAVE_VERSION, 1);
 KEROSENE_ADDON_REQUIRES("kerosene >= 0.14.5");
 
 extern "C" {
@@ -3833,7 +3925,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = 1;
     snprintf(out->id, sizeof out->id, "local.pranav.spotify-radio");
     snprintf(out->name, sizeof out->name, "ViceWave");
-    snprintf(out->version, sizeof out->version, "2.0.0");
+    snprintf(out->version, sizeof out->version, VICEWAVE_VERSION);
     return KEROSENE_OK;
 }
 
@@ -3865,7 +3957,6 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
         if (g_enabled && g_wanted && !localSource()) media::pauseIfPlayingSync();
     });
     spatial::start();
-    update_check::start();
     api->register_tick(c, onTick, nullptr);
     api->subscribe(c, KEROSENE_EVENT_EFFECTS_OFF, onEffectsOff, nullptr);
 
@@ -3873,6 +3964,9 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     // Settings are saved as "<page>/<label>", so the ones that moved off the first page carry over once from
     // their old "ViceWave/<label>" keys (see carryOver).
     loadSavedValues();
+    // Kerosene hands saved values over on the first tick; this one is read now, so nothing goes online before it.
+    if (const auto offline = g_savedValues.find("ViceWave/Offline Mode"); offline == g_savedValues.end() || offline->second != "1") onOffline(nullptr, 0);
+    else logInfo("vicewave: Offline Mode on, nothing goes online");
     const KeroMenu page = api->menu_create(c, "ViceWave");
     const KeroMenu cardPage = api->menu_create(c, "Player Card");
     const KeroMenu lyricsPage = api->menu_create(c, "Lyrics");
@@ -3909,6 +4003,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     g_volItem = api->add_int(c, page, "Volume", "The music app's own volume (or Local Files'), separate from Radio Volume.", 100, 0, 100, 5, "%d%%", onVolume, nullptr);
 
     api->add_header(c, page, "Settings");
+    bind(onOffline, keep(api->add_toggle(c, page, "Offline Mode", "Keeps ViceWave off the internet: no update check, online lyrics, song names and covers, downloads or server sync. What's already saved on your PC still works.", 0, onOffline, nullptr)));
     api->add_link(c, page, "Player Card", "Card style, position, size and when it shows.", cardPage);
     api->add_link(c, page, "Lyrics", "Synced lyrics and where they sit.", lyricsPage);
     api->add_link(c, page, "Radio Wheel", "Controls, seek strip and seeking inside the radio wheel.", wheelPage);
@@ -3930,7 +4025,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
 
     // ---- Lyrics ----
     carryOver(bind(onLyrics, keep(api->add_toggle(c, lyricsPage, "Synced Lyrics", "Show timed lyrics from a matching .lrc file or the online lookup.", 0, onLyrics, nullptr))), "Lyrics", "Synced Lyrics", onLyrics, kToggle);
-    carryOver(bind(onOnlineLyrics, keep(api->add_toggle(c, lyricsPage, "Find Lyrics Online", "Look up lyrics on LRCLIB (sends the track's title, artist and length) when a song has no .lrc file.", 0, onOnlineLyrics, nullptr))), "Lyrics", "Find Lyrics Online", onOnlineLyrics, kToggle);
+    carryOver(bind(onOnlineLyrics, keep(api->add_toggle(c, lyricsPage, "Find Lyrics Online", "Look up lyrics on LRCLIB (sends the track's title, artist and length) when a song has no .lrc file. With Sing Along picked, Karalyr is asked first.", 0, onOnlineLyrics, nullptr))), "Lyrics", "Find Lyrics Online", onOnlineLyrics, kToggle);
     bind(onLyricsLang, keep(api->add_list(c, lyricsPage, "Lyrics Language", "Prefer Original (matches title and skips fan translations), English, Spanish, or Any.", kLyricsLangs, 4, 0, onLyricsLang, nullptr)));
     carryOver(bind(onLyricsX, keep(api->add_int(c, lyricsPage, "Lyrics X", "Lyrics position from the left edge.", 50, 10, 90, 1, "%d%%", onLyricsX, nullptr))), "Lyrics", "Lyrics X", onLyricsX, kInt);
     carryOver(bind(onLyricsY, keep(api->add_int(c, lyricsPage, "Lyrics Y", "Lyrics position from the top edge.", 82, 10, 95, 1, "%d%%", onLyricsY, nullptr))), "Lyrics", "Lyrics Y", onLyricsY, kInt);
@@ -3940,7 +4035,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
         bind(fn, exp(keep(api->add_list(c, menu, label, about, list, static_cast<int32_t>(std::size(list)), first, fn, nullptr))));
     };
     names(lyricsPage, "Lyrics Font", "Game uses the game's own font, which can only fade in. The others are fonts Windows comes with.", lyrics_fx::kFonts, 1, onLyricsFont);
-    names(lyricsPage, "Lyrics Animation", "How a new line comes in. Move Up with Next Line on scrolls like a music app: the next line slides up and grows into place.", lyrics_fx::kAnimations, lyrics_fx::Fade, onLyricsAnimation);
+    names(lyricsPage, "Lyrics Animation", "How a new line comes in. Sing Along lights up each word as it is sung, for songs that have word-timed lyrics (few do yet); others fade in. Move Up with Next Line on scrolls like a music app: the next line slides up and grows into place.", lyrics_fx::kAnimations, lyrics_fx::Fade, onLyricsAnimation);
     names(lyricsPage, "Lyrics Fade", "How long the fade or animation takes.", lyrics_fx::kFades, 1, onLyricsFade);
     names(lyricsPage, "Lyrics Color", "The color of the words. Cover Color takes it from the song's cover.", lyrics_fx::kColours, 0, onLyricsColour);
     names(lyricsPage, "Behind the Lyrics", "What keeps the words readable over the game.", lyrics_fx::kBackings, 0, onLyricsBacking);
@@ -4020,36 +4115,8 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
 }
 
 KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
-    phone_app::stop();
-    station_icon::stop();
-    dropHeadset();
-    pickUpBoombox();
-    g_phoneTried = g_iconTried = g_boomboxBusy = g_headphonesBusy = g_headphonesTried = false;
-    headphones_guard::owner = 0;
-    if (g_headphonesItem && safeNow() && PLAYER::PLAYER_PED_ID() == g_headphonesPed)
-        phone_headphones::takeOffNow(g_headphonesPed, g_headphonesItem);   // nothing of ours stays on you
-    g_headphonesItem = 0;
-    g_headphonesLost = g_headphonesStopped = g_headphonesSwap = false;
-    g_shuffleItem = g_folderItem = 0;
-    g_items.clear();
-    g_enabled = false;
-    g_nativeAttempted = false;
-    spatial::setExitPauseCallback(nullptr);
-    update_check::stop();
-    native_listening::observe(false);
-    game_radio::set(false, false, 0);
-    online_import::cancel();
-    if (auto* left = downloads::find(downloads::running)) { left->state = downloads::State::Waiting; left->percent = -1; }
-    downloads::running = 0;
-    lyrics::stop();
-    lyrics_fx::stop();
-    folders::stop();
-    vicefx::stop();
-    handStationBack();
-    spatial::stop();
-    player::stop();
+    shutDown();
     g_api = nullptr;
-    media::stop();
 }
 }
 #endif

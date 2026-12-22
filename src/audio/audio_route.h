@@ -10,9 +10,11 @@
 #include <windows.h>
 #include <audiopolicy.h>
 #include <endpointvolume.h>
+#include <propsys.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <mmdeviceapi.h>
 #include <roapi.h>
+#include <tlhelp32.h>
 #include <winstring.h>
 #include <wrl/client.h>
 
@@ -39,11 +41,13 @@ struct SavedApp {
     std::wstring prevConsole;
     std::wstring prevMultimedia;
     std::wstring routedName;
+    std::wstring routedTo;      // the policy's name for the output ViceWave moved it to
 };
 
 struct MutedSink {
     std::wstring id;
     BOOL prevMute = FALSE;
+    std::wstring app;           // the music app it was muted for
 };
 
 namespace detail {
@@ -58,6 +62,113 @@ inline std::map<DWORD, SavedApp>& globalMoved() {
 inline std::map<std::wstring, MutedSink>& globalMuted() {
     static std::map<std::wstring, MutedSink> m;
     return m;
+}
+// Apps still on the output ViceWave moved them to, because they or the game had closed: put back when they next run.
+inline std::vector<SavedApp>& globalLeft() {
+    static std::vector<SavedApp> v;
+    return v;
+}
+inline std::wstring exeOf(DWORD pid) {
+    std::wstring path(1024, L'\0');
+    DWORD size = static_cast<DWORD>(path.size());
+    const HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    const bool ok = p && QueryFullProcessImageNameW(p, 0, path.data(), &size);
+    if (p) CloseHandle(p);
+    if (!ok) return {};
+    path.resize(size);
+    return path.substr(path.find_last_of(L"\\/") + 1);
+}
+inline bool still(DWORD pid, const std::wstring& exe) {
+    return _wcsicmp(exeOf(pid).c_str(), exe.c_str()) == 0;
+}
+// What to undo is kept in a file too: after a crash nothing in memory is left to undo it from.
+inline std::wstring noteFile() {
+    wchar_t local[MAX_PATH]{};
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    if (!n || n >= MAX_PATH) return {};
+    const std::wstring folder = std::wstring(local) + L"\\ViceWave";
+    CreateDirectoryW(folder.c_str(), nullptr);
+    return folder + L"\\sound-outputs.txt";
+}
+inline std::string narrow(const std::wstring& w) {
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(n > 0 ? n : 0, '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+inline std::wstring widen(const std::string& s) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(n > 0 ? n : 0, L'\0');
+    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+// With globalLock held.
+inline void writeNotes() {
+    const auto file = noteFile();
+    if (file.empty()) return;
+    if (globalMoved().empty() && globalMuted().empty() && globalLeft().empty()) { DeleteFileW(file.c_str()); return; }
+    std::string text = "game\t" + std::to_string(GetCurrentProcessId()) + "\n";
+    for (const auto& m : globalMuted()) text += "mute\t" + narrow(m.first) + "\t" + (m.second.prevMute ? "1" : "0") + "\n";
+    const auto app = [&](const SavedApp& a) {
+        text += "app\t" + narrow(a.exe) + "\t" + narrow(a.prevConsole) + "\t" + narrow(a.prevMultimedia) + "\t" + narrow(a.routedTo) + "\n";
+    };
+    for (const auto& m : globalMoved()) app(m.second);
+    for (const auto& a : globalLeft()) app(a);
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, (file + L".new").c_str(), L"wb") || !f) return;
+    const bool ok = fwrite(text.data(), 1, text.size(), f) == text.size();
+    if (fclose(f) == 0 && ok) MoveFileExW((file + L".new").c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+struct Notes { std::vector<MutedSink> muted; std::vector<SavedApp> apps; };
+// The notes of a game that is no longer running.
+inline Notes readNotes() {
+    Notes out;
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, noteFile().c_str(), L"rb") || !f) return out;
+    char line[4096];
+    while (fgets(line, sizeof line, f)) {
+        std::string s(line);
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+        std::vector<std::wstring> part;
+        for (size_t from = 0;;) {
+            const size_t to = s.find('\t', from);
+            part.push_back(widen(s.substr(from, to == std::string::npos ? to : to - from)));
+            if (to == std::string::npos) break;
+            from = to + 1;
+        }
+        if (part[0] == L"game" && part.size() == 2) {
+            const DWORD pid = wcstoul(part[1].c_str(), nullptr, 10);
+            const auto exe = pid == GetCurrentProcessId() ? std::wstring{} : exeOf(pid);
+            if (!exe.empty() && still(GetCurrentProcessId(), exe)) { out = {}; break; }   // another copy of the game is using them
+        } else if (part[0] == L"mute" && part.size() == 3) out.muted.push_back({part[1], part[2] == L"1" ? TRUE : FALSE, L""});
+        else if (part[0] == L"app" && part.size() == 5) {
+            SavedApp a;
+            a.exe = part[1]; a.prevConsole = part[2]; a.prevMultimedia = part[3]; a.routedTo = part[4];
+            out.apps.push_back(std::move(a));
+        }
+    }
+    fclose(f);
+    return out;
+}
+// Whether something other than `app` plays on that output (the game and Windows' own sounds apart).
+inline bool usedByOthers(IMMDevice& dev, const std::wstring& app) {
+    Microsoft::WRL::ComPtr<IAudioSessionManager2> manager;
+    Microsoft::WRL::ComPtr<IAudioSessionEnumerator> sessions;
+    int count = 0;
+    if (FAILED(dev.Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr, reinterpret_cast<void**>(manager.GetAddressOf()))) ||
+        FAILED(manager->GetSessionEnumerator(&sessions)) || FAILED(sessions->GetCount(&count))) return false;
+    for (int i = 0; i < count; ++i) {
+        Microsoft::WRL::ComPtr<IAudioSessionControl> control;
+        Microsoft::WRL::ComPtr<IAudioSessionControl2> identity;
+        AudioSessionState state;
+        DWORD pid = 0;
+        if (FAILED(sessions->GetSession(i, &control)) || FAILED(control->GetState(&state)) || state != AudioSessionStateActive ||
+            FAILED(control.As(&identity)) || FAILED(identity->GetProcessId(&pid)) || !pid || pid == GetCurrentProcessId() ||
+            identity->IsSystemSoundsSession() == S_OK) continue;
+        const auto exe = exeOf(pid);
+        if (!exe.empty() && _wcsicmp(exe.c_str(), L"audiodg.exe") != 0 && _wcsicmp(exe.c_str(), app.c_str()) != 0) return true;
+    }
+    return false;
 }
 inline void restoreMutedFresh(const std::map<std::wstring, MutedSink>& mutedSnap) {
     if (mutedSnap.empty()) return;
@@ -120,6 +231,11 @@ inline bool restoreAllGlobal() {
                     using SetFn = HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, EDataFlow, ERole, HSTRING);
                     auto setFn = reinterpret_cast<SetFn>(vt[25]);
                     for (const auto& kv : snapshot) {
+                        if (!detail::still(kv.first, kv.second.exe)) {   // it closed: put back when it next runs
+                            std::lock_guard<std::mutex> guard(detail::globalLock());
+                            detail::globalLeft().push_back(kv.second);
+                            continue;
+                        }
                         const bool ok0 = detail::writePersistedFresh(kv.first, eConsole, kv.second.prevConsole, raw, setFn);
                         const bool ok1 = detail::writePersistedFresh(kv.first, eMultimedia, kv.second.prevMultimedia, raw, setFn);
                         if (ok0 || ok1) restoredAny = true;
@@ -133,10 +249,15 @@ inline bool restoreAllGlobal() {
     }
     if (roInit) RoUninitialize();
     else if (comInit) CoUninitialize();
+    {
+        std::lock_guard<std::mutex> guard(detail::globalLock());
+        detail::writeNotes();
+    }
     return restoredAny;
 }
 
 class Router {
+private:
     using SetFn = HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, EDataFlow, ERole, HSTRING);
     using GetFn = HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, EDataFlow, ERole, HSTRING*);
 
@@ -255,7 +376,8 @@ public:
         triedInit = false;
     }
 
-    bool pickIdleSink(IMMDeviceEnumerator& devices, const std::wstring& defaultId, const std::wstring& preferredId, Endpoint& out) {
+    bool pickIdleSink(IMMDeviceEnumerator& devices, const std::wstring& defaultId, const std::wstring& preferredId,
+                      const std::wstring& app, Endpoint& out) {
         std::wstring commId;
         {
             Microsoft::WRL::ComPtr<IMMDevice> commDev;
@@ -279,6 +401,7 @@ public:
             if (id == defaultId) continue;
             if (!preferredId.empty() && id != preferredId) continue;
             if (preferredId.empty() && !commId.empty() && id == commId) continue;
+            if (preferredId.empty() && detail::usedByOthers(*dev.Get(), app)) continue;   // a call or a game on your other headset
             const std::wstring name = friendlyName(*dev.Get());
             const int sc = !preferredId.empty() ? 200 : scoreSink(name);
             if (sc > best.score) best = {id, name, sc};
@@ -293,7 +416,12 @@ public:
     bool routeProcess(DWORD pid, const std::wstring& exe, const Endpoint& sink) {
         if (!pid || sink.id.empty() || !init()) return false;
         const auto existing = moved.find(pid);
-        if (existing != moved.end()) return true;   // already routed by us
+        if (existing != moved.end()) {
+            std::lock_guard<std::mutex> guard(detail::globalLock());
+            if (detail::globalMoved().count(pid)) return true;   // already routed by us
+            moved.erase(existing);                               // put back meanwhile (the window's close was cancelled)
+        }
+        recoverApps();                                           // so what is saved below is your own choice, not ours
         SavedApp saved;
         saved.pid = pid;
         saved.exe = exe;
@@ -301,32 +429,87 @@ public:
         saved.prevMultimedia = readPersisted(pid, eMultimedia);
         saved.routedName = sink.name;
         const std::wstring devStr = policyDeviceString(sink.id);
+        saved.routedTo = devStr;
         const bool ok0 = writePersisted(pid, eConsole, devStr);
         const bool ok1 = writePersisted(pid, eMultimedia, devStr);
         if (!ok0 && !ok1) return false;
         {
             std::lock_guard<std::mutex> guard(detail::globalLock());
             detail::globalMoved()[pid] = saved;
+            detail::writeNotes();
         }
         moved[pid] = std::move(saved);
         return true;
     }
 
-    void restoreProcess(DWORD pid) {
-        const auto it = moved.find(pid);
-        if (it == moved.end()) return;
-        if (policy && setFn) {
-            writePersisted(pid, eConsole, it->second.prevConsole);
-            writePersisted(pid, eMultimedia, it->second.prevMultimedia);
+    // At the start: outputs a crashed game left muted sound again now, and its apps are put back as they run.
+    void recover(IMMDeviceEnumerator& devices) {
+        const auto notes = detail::readNotes();
+        for (const auto& m : notes.muted) setMute(devices, m.id, m.prevMute);
+        if (!notes.apps.empty()) {
+            std::lock_guard<std::mutex> guard(detail::globalLock());
+            auto& left = detail::globalLeft();
+            left.insert(left.end(), notes.apps.begin(), notes.apps.end());
         }
-        moved.erase(it);
+        recoverApps();
         std::lock_guard<std::mutex> guard(detail::globalLock());
-        detail::globalMoved().erase(pid);
+        detail::writeNotes();
+    }
+    void recoverApps() {
+        std::vector<SavedApp> left;
+        {
+            std::lock_guard<std::mutex> guard(detail::globalLock());
+            left = detail::globalLeft();
+        }
+        if (left.empty() || !init()) return;
+        std::vector<SavedApp> waiting;
+        std::vector<std::pair<DWORD, std::wstring>> running;
+        const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (all == INVALID_HANDLE_VALUE) return;
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof entry;
+        for (BOOL ok = Process32FirstW(all, &entry); ok; ok = Process32NextW(all, &entry)) running.emplace_back(entry.th32ProcessID, entry.szExeFile);
+        CloseHandle(all);
+        for (const auto& a : left) {
+            bool found = false;
+            for (const auto& r : running) {
+                if (_wcsicmp(r.second.c_str(), a.exe.c_str()) != 0) continue;
+                found = true;
+                // Only where it is still on the output ViceWave picked: you may have moved it since.
+                if (_wcsicmp(readPersisted(r.first, eConsole).c_str(), a.routedTo.c_str()) == 0) writePersisted(r.first, eConsole, a.prevConsole);
+                if (_wcsicmp(readPersisted(r.first, eMultimedia).c_str(), a.routedTo.c_str()) == 0) writePersisted(r.first, eMultimedia, a.prevMultimedia);
+            }
+            if (!found) waiting.push_back(a);
+        }
+        if (waiting.size() == left.size()) return;
+        std::lock_guard<std::mutex> guard(detail::globalLock());
+        detail::globalLeft() = std::move(waiting);
+        detail::writeNotes();
+    }
+
+    static bool setMute(IMMDeviceEnumerator& devices, const std::wstring& id, BOOL mute) {
+        Microsoft::WRL::ComPtr<IMMDevice> dev;
+        Microsoft::WRL::ComPtr<IAudioEndpointVolume> volume;
+        return SUCCEEDED(devices.GetDevice(id.c_str(), &dev)) &&
+            SUCCEEDED(dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_INPROC_SERVER, nullptr, reinterpret_cast<void**>(volume.GetAddressOf()))) &&
+            SUCCEEDED(volume->SetMute(mute, nullptr));
+    }
+    // Something else started playing on an output muted for the music: it has to be heard.
+    void unmuteShared(IMMDeviceEnumerator& devices) {
+        for (auto it = muted.begin(); it != muted.end();) {
+            Microsoft::WRL::ComPtr<IMMDevice> dev;
+            if (FAILED(devices.GetDevice(it->first.c_str(), &dev)) || !detail::usedByOthers(*dev.Get(), it->second.app)) { ++it; continue; }
+            setMute(devices, it->first, it->second.prevMute);
+            std::lock_guard<std::mutex> guard(detail::globalLock());
+            detail::globalMuted().erase(it->first);
+            detail::writeNotes();
+            it = muted.erase(it);
+        }
     }
 
     // Mutes the secondary routing endpoint's master volume (post-loopback) so the app is completely silent
     // on laptop/monitor/secondary speakers while Process Loopback still captures full-volume audio.
-    void muteSink(IMMDeviceEnumerator& devices, const std::wstring& sinkId, const std::wstring& defaultId) {
+    void muteSink(IMMDeviceEnumerator& devices, const std::wstring& sinkId, const std::wstring& defaultId, const std::wstring& app) {
         if (sinkId.empty() || sinkId == defaultId) return;
         if (muted.find(sinkId) != muted.end()) return;
         Microsoft::WRL::ComPtr<IMMDevice> dev;
@@ -335,24 +518,29 @@ public:
             FAILED(dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_INPROC_SERVER, nullptr,
                 reinterpret_cast<void**>(epVol.GetAddressOf()))))
             return;
+        if (detail::usedByOthers(*dev.Get(), app)) return;
         BOOL prev = FALSE;
         if (FAILED(epVol->GetMute(&prev))) return;
-        MutedSink ms{sinkId, prev};
+        MutedSink ms{sinkId, prev, app};
         {
             std::lock_guard<std::mutex> guard(detail::globalLock());
             detail::globalMuted()[sinkId] = ms;
+            detail::writeNotes();                // before it goes quiet
         }
         if (SUCCEEDED(epVol->SetMute(TRUE, nullptr))) {
             muted[sinkId] = ms;
         } else {
             std::lock_guard<std::mutex> guard(detail::globalLock());
             detail::globalMuted().erase(sinkId);
+            detail::writeNotes();
         }
     }
 
     void restoreAll() {
+        std::vector<SavedApp> closed;
         if (policy && setFn) {
             for (const auto& kv : moved) {
+                if (!detail::still(kv.first, kv.second.exe)) { closed.push_back(kv.second); continue; }
                 writePersisted(kv.first, eConsole, kv.second.prevConsole);
                 writePersisted(kv.first, eMultimedia, kv.second.prevMultimedia);
             }
@@ -363,8 +551,10 @@ public:
             muted.clear();
         }
         std::lock_guard<std::mutex> guard(detail::globalLock());
+        for (auto& a : closed) if (detail::globalMoved().count(a.pid)) detail::globalLeft().push_back(std::move(a));
         detail::globalMoved().clear();
         detail::globalMuted().clear();
+        detail::writeNotes();
     }
 
     std::wstring currentTargetName() const {

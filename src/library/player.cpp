@@ -332,7 +332,7 @@ struct Song {
     std::vector<lyrics::Line> lyrics;
     Mood mood = Mood::Normal;
     double seconds = 0;
-    unsigned long long size = 0, modified = 0;
+    unsigned long long size = 0, modified = 0, lyricsAt = 0;   // of the file and its .lrc when they were read
     bool tagged = false;          // the file names itself
 };
 
@@ -439,8 +439,15 @@ std::wstring resolveShortcut(const std::wstring& lnk) {
     return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) ? target : L"";
 }
 
-void walk(const std::wstring& dir, std::vector<std::wstring>& files, std::vector<std::wstring>& linked, std::set<std::wstring>& seen, int depth) {
-    if (depth > 12 || !seen.insert(lower(dir)).second) return;
+struct Found { std::wstring path; unsigned long long size, modified; };
+struct Files {
+    std::vector<Found> songs;
+    std::map<std::wstring, unsigned long long> lyrics;   // lower-case path of a .lrc -> when it last changed
+    std::vector<std::wstring> linked;
+    std::set<std::wstring> seen;
+};
+void walk(const std::wstring& dir, Files& files, int depth) {
+    if (depth > 12 || !files.seen.insert(lower(dir)).second) return;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -448,11 +455,15 @@ void walk(const std::wstring& dir, std::vector<std::wstring>& files, std::vector
         const std::wstring name = fd.cFileName;
         if (name == L"." || name == L"..") continue;
         const std::wstring full = dir + L"\\" + name;
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) walk(full, files, linked, seen, depth + 1);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) walk(full, files, depth + 1);
         else if (extOf(name) == L".lnk") {
             const auto target = resolveShortcut(full);
-            if (!target.empty()) { linked.push_back(target); walk(target, files, linked, seen, depth + 1); }
-        } else if (playable(extOf(name))) files.push_back(full);
+            if (!target.empty()) { files.linked.push_back(target); walk(target, files, depth + 1); }
+        } else {
+            const auto at = (static_cast<unsigned long long>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+            if (playable(extOf(name))) files.songs.push_back({full, (static_cast<unsigned long long>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow, at});
+            else if (extOf(name) == L".lrc") files.lyrics[lower(full)] = at;
+        }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
 }
@@ -494,7 +505,6 @@ public:
     std::map<std::wstring, int> byPath;   // lower-case path -> songs index
     std::vector<int> order;               // play order (song indices)
     int at = -1;                          // place in order of the song being decoded
-    std::vector<int> played;              // history for previous across reshuffles
     std::mt19937 rng{std::random_device{}()};
     bool ready = false, shuffle = true;
     std::atomic<bool> playing{true};
@@ -517,6 +527,7 @@ public:
     std::vector<short> ring = std::vector<short>(kRingFrames * 2);
     std::atomic<unsigned long long> written{0}, consumed{0};   // frames
     std::deque<Segment> segs;
+    std::mutex commandLock;               // only for the next one, so the game never waits for a song being opened
     std::vector<std::function<void()>> commands;
 
     // radio clock
@@ -609,24 +620,32 @@ public:
 
     // ---- library ----
     void scan() {
-        std::vector<std::wstring> files, linked;
-        std::set<std::wstring> seen;
-        walk(music, files, linked, seen, 0);
+        Files files;
+        walk(music, files, 0);
+        const auto lyricsOf = [&](const std::wstring& song) {
+            const auto it = files.lyrics.find(lower(song.substr(0, song.find_last_of(L'.')) + L".lrc"));
+            return it == files.lyrics.end() ? 0ull : it->second;
+        };
         std::set<std::wstring> present;
-        for (auto& f : files) present.insert(lower(f));
-        std::set<std::wstring> known;
-        { std::lock_guard<std::mutex> g(lock); for (auto& kv : byPath) known.insert(kv.first); }
-        std::vector<Song> fresh;
+        for (auto& f : files.songs) present.insert(lower(f.path));
+        struct Seen { unsigned long long size, modified, lyricsAt; };
+        std::map<std::wstring, Seen> known;
+        {
+            std::lock_guard<std::mutex> g(lock);
+            for (auto& kv : byPath) { const auto& s = songs[kv.second]; known[kv.first] = {s.size, s.modified, s.lyricsAt}; }
+        }
+        std::vector<Song> fresh, edited;
         const auto youtube = song_info::load(data);
-        for (auto& f : files) {
-            if (known.count(lower(f))) continue;
+        for (auto& f : files.songs) {
+            const auto before = known.find(lower(f.path));
+            const auto lyricsAt = lyricsOf(f.path);
+            if (before != known.end() && before->second.size == f.size && before->second.modified == f.modified &&
+                before->second.lyricsAt == lyricsAt) continue;
             Song s;
-            s.path = f;
-            WIN32_FILE_ATTRIBUTE_DATA a{};
-            if (GetFileAttributesExW(f.c_str(), GetFileExInfoStandard, &a)) {
-                s.size = (static_cast<unsigned long long>(a.nFileSizeHigh) << 32) | a.nFileSizeLow;
-                s.modified = (static_cast<unsigned long long>(a.ftLastWriteTime.dwHighDateTime) << 32) | a.ftLastWriteTime.dwLowDateTime;
-            }
+            s.path = f.path;
+            s.size = f.size;
+            s.modified = f.modified;
+            s.lyricsAt = lyricsAt;
             readTags(s);   // outside the lock: tags can be slow on big folders
             s.cover = coverBeside(s.path);
             if (const auto id = song_info::videoId(s.path); !id.empty()) {
@@ -635,7 +654,7 @@ public:
             }
             s.lyrics = readLyrics(s.path);
             s.mood = moodFromPath(music, s.path);
-            fresh.push_back(std::move(s));
+            (before == known.end() ? fresh : edited).push_back(std::move(s));
         }
         std::lock_guard<std::mutex> g(lock);
         // gone: drop from the queue (the song decoding finishes)
@@ -652,7 +671,18 @@ public:
             if (nextSong == i && !xfadeActive) clearNext();
             removed = true;
         }
-        if (!fresh.empty() || removed) listed.reset();
+        for (auto& s : edited) {   // new tags, lyrics, or a copy that had not finished: read again, the queue stays
+            const auto it = byPath.find(lower(s.path));
+            if (it == byPath.end()) continue;
+            Song& o = songs[size_t(it->second)];
+            if (s.seconds <= 0) s.seconds = o.seconds;
+            if (o.size != s.size) {
+                loud.erase(it->first);
+                if (std::find(toMeasure.begin(), toMeasure.end(), s.path) == toMeasure.end()) toMeasure.push_back(s.path);
+            }
+            o = std::move(s);
+        }
+        if (!fresh.empty() || !edited.empty() || removed) listed.reset();
         const bool first = !ready;
         for (auto& s : fresh) {
             const int id = int(songs.size());
@@ -664,8 +694,8 @@ public:
         if (first) {
             buildOrder(-1);
             ready = true;
-            say("%d songs in %s%s", int(songs.size()), utf8(music).c_str(), linked.empty() ? "" : " (with linked folders)");
-        } else if (!fresh.empty() || removed) {
+            say("%d songs in %s%s", int(songs.size()), utf8(music).c_str(), files.linked.empty() ? "" : " (with linked folders)");
+        } else if (!fresh.empty() || !edited.empty() || removed) {
             recountMoods();
             say("library: %d new, now %d songs", int(fresh.size()), alive());
         }
@@ -783,12 +813,9 @@ public:
         return false;
     }
     void promoteNext() {
-        const int done = decSong;
         if (repeatLeft >= 0 && nextSong == decSong) {
             if (repeatLeft == 1) repeatLeft = -1;
             else if (repeatLeft > 1) --repeatLeft;
-        } else if (done >= 0) {
-            played.push_back(done);
         }
         dec = std::move(nextDec);
         decSong = nextSong;
@@ -909,14 +936,12 @@ public:
                     promoteNext();
                     continue;
                 }
-                const int done = decSong;
                 if (repeatLeft >= 0) {
                     if (repeatLeft == 1) repeatLeft = -1; else if (repeatLeft > 1) --repeatLeft;
                     dec.reset();
                     const int place = at;
                     if (!openSong(place, 0)) return;
                 } else {
-                    played.push_back(done);
                     dec.reset();
                     if (!openSong(step(1), 0)) return;
                 }
@@ -978,14 +1003,34 @@ public:
         if (!cfg.rememberPosition) return;
         const int si = currentSegment();
         if (si < 0) return;
-        WritePrivateProfileStringW(L"Player", L"Song", songs[segs[si].song].path.c_str(), stateFile().c_str());
-        WritePrivateProfileStringW(L"Player", L"Position", std::to_wstring(heardPos(segs[si])).c_str(), stateFile().c_str());
+        // Written here, as UTF-8: Windows' own .ini calls turn a name in Japanese into question marks.
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, (stateFile() + L".new").c_str(), L"wb") || !f) return;
+        fprintf(f, "\xef\xbb\xbf[Player]\r\nSong=%s\r\nPosition=%.3f\r\n", utf8(songs[segs[si].song].path).c_str(), heardPos(segs[si]));
+        if (fclose(f) == 0) MoveFileExW((stateFile() + L".new").c_str(), stateFile().c_str(), MOVEFILE_REPLACE_EXISTING);
     }
     void restoreState() {
         if (!cfg.rememberPosition) return;
         wchar_t song[2048]{}, pos[64]{};
-        GetPrivateProfileStringW(L"Player", L"Song", L"", song, 2048, stateFile().c_str());
-        GetPrivateProfileStringW(L"Player", L"Position", L"0", pos, 64, stateFile().c_str());
+        std::string text;
+        if (FILE* f = nullptr; !_wfopen_s(&f, stateFile().c_str(), L"rb") && f) {
+            char all[8192];
+            text.assign(all, fread(all, 1, sizeof all, f));
+            fclose(f);
+        }
+        if (text.compare(0, 3, "\xef\xbb\xbf") == 0) {
+            const auto value = [&](const char* key) {
+                const auto at = text.find(std::string("\n") + key + "=");
+                if (at == std::string::npos) return std::string{};
+                const auto from = at + std::strlen(key) + 2;
+                return text.substr(from, text.find_first_of("\r\n", from) - from);
+            };
+            wcsncpy_s(song, song_info::toWide(value("Song")).c_str(), _TRUNCATE);
+            wcsncpy_s(pos, song_info::toWide(value("Position")).c_str(), _TRUNCATE);
+        } else {   // from before 2.0.1
+            GetPrivateProfileStringW(L"Player", L"Song", L"", song, 2048, stateFile().c_str());
+            GetPrivateProfileStringW(L"Player", L"Position", L"0", pos, 64, stateFile().c_str());
+        }
         auto it = byPath.find(lower(song));
         if (it == byPath.end()) return;
         auto o = std::find(order.begin(), order.end(), it->second);
@@ -1009,8 +1054,8 @@ public:
             {
                 std::unique_lock<std::mutex> g(lock);
                 if (quit) break;
-                auto cmds = std::move(commands);
-                commands.clear();
+                std::vector<std::function<void()>> cmds;
+                { const std::lock_guard<std::mutex> c(commandLock); cmds.swap(commands); }
                 for (auto& c : cmds) c();
                 clockTick();
                 fill();
@@ -1047,7 +1092,7 @@ public:
             std::wstring id, path;
             bool needName = false, needCover = false;
             const int count = int(songs.size());
-            for (int n = 0; cfg.lookUp && ready && n < count; ++n) {   // the song playing first
+            for (int n = 0; cfg.lookUp && net::allowed() && ready && n < count; ++n) {   // the song playing first
                 const auto& s = songs[size_t((n + std::max(decSong, 0)) % count)];
                 if (s.path.empty()) continue;
                 id = song_info::videoId(s.path);
@@ -1119,13 +1164,13 @@ public:
 };
 
 Player* g = nullptr;
+unsigned g_run = 0;                       // which player, for the answers kept below
 std::mutex readerLock;
 Player* audioPlayer = nullptr;
 std::atomic<unsigned long long> exclusiveUntil{0};
 template <class F> void post(F f) {
     if (!g) return;
-    std::lock_guard<std::mutex> l(g->lock);
-    g->commands.push_back(f);
+    { const std::lock_guard<std::mutex> l(g->commandLock); g->commands.push_back(f); }
     g->wake.notify_all();
 }
 
@@ -1135,6 +1180,7 @@ void start(const std::wstring& musicFolder, const std::wstring& dataFolder, cons
     if (g) return;
     g_log = log;
     g = new Player();
+    ++g_run;
     g->music = musicFolder;
     g->data = dataFolder;
     g->cfg = s;
@@ -1240,9 +1286,15 @@ void playQueued(int id) {
     });
 }
 std::shared_ptr<const std::vector<SongInfo>> library() {
+    // The player holds its lock while it opens or decodes a song. The game asks from its own thread, so while it is
+    // held these three give their last answer instead of waiting.
     static const auto none = std::make_shared<const std::vector<SongInfo>>();
+    static std::shared_ptr<const std::vector<SongInfo>> last = none;
+    static unsigned run = 0;
     if (!g) return none;
-    std::lock_guard<std::mutex> l(g->lock);
+    if (run != g_run) { run = g_run; last = none; }
+    std::unique_lock<std::mutex> l(g->lock, std::try_to_lock);
+    if (!l) return last;
     if (!g->ready) return none;
     if (!g->listed) {
         auto list = std::make_shared<std::vector<SongInfo>>();
@@ -1253,25 +1305,34 @@ std::shared_ptr<const std::vector<SongInfo>> library() {
         }
         g->listed = std::move(list);
     }
-    return g->listed;
+    last = g->listed;
+    return last;
 }
 Queue queue() {
+    static Queue last;
+    static unsigned run = 0;
     Queue q;
     if (!g) return q;
-    std::lock_guard<std::mutex> l(g->lock);
+    if (run != g_run) { run = g_run; last = {}; }
+    std::unique_lock<std::mutex> l(g->lock, std::try_to_lock);
+    if (!l) return last;
     q.songs = g->order;
     q.scoped = !g->scope.empty();
     const int si = g->currentSegment();
     const int song = si >= 0 ? g->segs[si].song : g->decSong;
     const auto it = std::find(g->order.begin(), g->order.end(), song);
     q.at = song >= 0 && it != g->order.end() ? int(it - g->order.begin()) : -1;
+    last = q;
     return q;
 }
-std::vector<lyrics::Line> songLyrics(const std::wstring& file) {
-    if (!g || file.empty()) return {};
-    std::lock_guard<std::mutex> l(g->lock);
+bool songLyrics(const std::wstring& file, std::vector<lyrics::Line>& out) {
+    out.clear();
+    if (!g || file.empty()) return true;
+    std::unique_lock<std::mutex> l(g->lock, std::try_to_lock);
+    if (!l) return false;
     const auto it = g->byPath.find(lower(file));
-    return it == g->byPath.end() ? std::vector<lyrics::Line>{} : g->songs[it->second].lyrics;
+    if (it != g->byPath.end()) out = g->songs[it->second].lyrics;
+    return true;
 }
 void repeat() {
     post([] {
@@ -1367,9 +1428,13 @@ size_t read(short* out, size_t frames) {
 size_t tryRead(short* out, size_t frames) { return readFrames(out, frames, true); }
 
 Status status() {
+    static Status last;
+    static unsigned run = 0;
     Status s;
     if (!g) return s;
-    std::lock_guard<std::mutex> l(g->lock);
+    if (run != g_run) { run = g_run; last = {}; }
+    std::unique_lock<std::mutex> l(g->lock, std::try_to_lock);
+    if (!l) return last;
     s.ready = g->ready;
     s.songs = g->alive();
     s.playing = g->playing && !g->order.empty();
@@ -1394,6 +1459,7 @@ Status status() {
         s.index = it != g->order.end() ? int(it - g->order.begin()) : -1;
     }
     s.stamp = GetTickCount64();
+    last = s;
     return s;
 }
 

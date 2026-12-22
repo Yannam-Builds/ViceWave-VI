@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { needed, olderThan, withPackage, replaceFile, backupFolder } from './official.mjs';
 
-export const recommendedKerosene = '0.14.5-alpha';
+export { olderThan };
+export const recommendedKerosene = needed.kerosene;
 
 // <build>\ViceWaveTools, beside the mods folder: kept out of mods\ so no loader or asset overlay looks at it.
 export function toolsFolder(mods) {
@@ -64,18 +64,6 @@ export function keroseneVersion(mods) {
     return null;
 }
 
-export function olderThan(version, than) {
-    const parts = value => value.split(/[.-]/).slice(0, 3).map(Number);
-    const a = parts(version), b = parts(than);
-    for (let i = 0; i < 3; ++i) if (a[i] !== b[i]) return a[i] < b[i];
-    return false;
-}
-
-const keroseneAssets = {
-    larp: '499cdbd3e5a0d3d32eba5689a3531c4bdc996dbf641d42320f0de3c4d23463ea',
-    'victory-darner': 'ce689909c35354b866cee9a7a6c0a6d971aae7e514cb49cc9e73d9bf37ecb961',
-};
-
 function hasViseBridge(dir) {
     return fs.existsSync(path.join(dir, 'ViceHook.dll')) &&
         (fs.existsSync(path.join(dir, 'vise.ini')) || fs.existsSync(path.join(dir, 'vise_core.dll')) ||
@@ -127,7 +115,8 @@ export function keroseneTarget(input) {
     const darner = names.some(name => /^darner.*\.exe$/.test(name));
     const victory = names.some(name => /^(victory|foxhound|ocean[ _-]?drive).*\.exe$/.test(name));
     if (darner || victory) {
-        return { build, variant: 'victory-darner', mode: 'vd-bat', vdTarget: darner ? 'darner' : 'victory' };
+        return { build, variant: 'victory-darner', mode: 'vd-bat', vdTarget: darner ? 'darner' : 'victory',
+            modsDir: path.join(process.env.LOCALAPPDATA || os.homedir(), darner ? 'darner' : 'victory', 'mods') };
     }
 
     // VODKA, Kelvaroq standalone, and other local-mods builds.
@@ -135,11 +124,9 @@ export function keroseneTarget(input) {
 }
 
 function copyKeroseneFiles(payloadMods, targetDir, includeViceHook) {
-    fs.mkdirSync(targetDir, { recursive: true });
-    fs.copyFileSync(path.join(payloadMods, 'Kerosene.asi'), path.join(targetDir, 'Kerosene.asi'));
-    if (includeViceHook) {
-        fs.copyFileSync(path.join(payloadMods, 'ViceHook.dll'), path.join(targetDir, 'ViceHook.dll'));
-    }
+    const backup = backupFolder(targetDir);
+    replaceFile(path.join(payloadMods, 'Kerosene.asi'), path.join(targetDir, 'Kerosene.asi'), backup);
+    if (includeViceHook) replaceFile(path.join(payloadMods, 'ViceHook.dll'), path.join(targetDir, 'ViceHook.dll'), backup);
     const srcData = path.join(payloadMods, 'Kerosene');
     const dstData = path.join(targetDir, 'Kerosene');
     if (fs.existsSync(srcData)) {
@@ -149,26 +136,13 @@ function copyKeroseneFiles(payloadMods, targetDir, includeViceHook) {
 
 export async function installKerosene(target) {
     const { build, variant, mode = 'larp-bat', modsDir, vdTarget } = target;
-    const name = 'Kerosene-' + recommendedKerosene + '-' + variant + '.zip';
-    const url = 'https://github.com/ACDevkit/Kerosene/releases/download/v' + recommendedKerosene + '/' + name;
-    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ViceWave-Kerosene-'));
-    const zip = path.join(work, name);
-    const payload = path.join(work, 'payload');
-    try {
-        const response = await fetch(url, { signal: AbortSignal.timeout(120000) });
-        if (!response.ok || !response.body) throw new Error('Kerosene download returned HTTP ' + response.status);
-        await pipeline(response.body, fs.createWriteStream(zip, { flags: 'wx' }));
-        const hash = createHash('sha256').update(fs.readFileSync(zip)).digest('hex');
-        if (hash !== keroseneAssets[variant]) throw new Error('Kerosene download failed SHA-256 verification.');
-        execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-            'Expand-Archive -LiteralPath $env:VW_ZIP -DestinationPath $env:VW_DEST -ErrorAction Stop'],
-            { env: { ...process.env, VW_ZIP: zip, VW_DEST: payload }, stdio: 'inherit' });
+    return withPackage(variant, (payload, version) => {
         const payloadMods = path.join(payload, 'mods');
         if (!fs.statSync(path.join(payloadMods, 'Kerosene.asi'), { throwIfNoEntry: false })?.isFile())
             throw new Error('The Kerosene release did not contain Kerosene.asi.');
         if (mode === 'vise-plugins' || mode === 'direct-mods') {
             copyKeroseneFiles(payloadMods, modsDir || path.join(build, 'mods'), mode === 'direct-mods');
-            return;
+            return version;
         }
         if (!fs.statSync(path.join(payload, 'install.bat'), { throwIfNoEntry: false })?.isFile())
             throw new Error('The Kerosene release did not contain its installer.');
@@ -177,9 +151,8 @@ export async function installKerosene(target) {
             ['/d', '/v:on', '/c', 'install.bat "!VW_BUILD!" /y /nopause'],
             { cwd: payload, env: { ...process.env, VW_BUILD: arg }, stdio: 'inherit', windowsVerbatimArguments: true });
         if (result.error || result.status !== 0) throw new Error('Kerosene setup did not finish. Check its output above.');
-    } finally {
-        fs.rmSync(work, { recursive: true, force: true });
-    }
+        return version;
+    });
 }
 
 export function refreshToolPath() {
@@ -335,10 +308,10 @@ export function testSignIn(mods) {
 // Game Mixer uses packet fingerprints (files\data\custom-index.lsix, built from audio.rpf by tools\build_index.py)
 // alongside live station stream ownership. It goes in the add-on's Kerosene data folder; a fuller copy already there
 // is kept.
-export function installMixerIndex(mods) {
+export function installMixerIndex(mods, edition = 'kerosene') {
     const source = fileURLToPath(new URL('./data/custom-index.lsix', import.meta.url));
     if (!fs.existsSync(source)) return 'not in this ZIP';
-    const target = path.join(path.dirname(valuesFile(mods)), 'custom-index.lsix');
+    const target = path.join(edition === 'standalone' ? path.join(mods, 'ViceWaveData') : path.dirname(valuesFile(mods)), 'custom-index.lsix');
     fs.mkdirSync(path.dirname(target), { recursive: true });
     if (fs.existsSync(target) && fs.statSync(target).size >= fs.statSync(source).size) return 'kept the one already installed';
     const stage = target + '.installing';
@@ -353,7 +326,36 @@ function valuesFile(mods) {
     return path.join(mods, 'Kerosene', 'addons', 'local.pranav.spotify-radio', 'values.ini');
 }
 
-export function musicFolder(mods) {
+// One value of ViceWave.ini, every other line left as it is. Without a value: reads it.
+export function iniValue(file, section, key, value) {
+    const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/) : [];
+    let now = '', last = -1;
+    for (let i = 0; i < lines.length; ++i) {
+        const head = /^\s*\[(.+)\]\s*$/.exec(lines[i]);
+        if (head) { now = head[1].trim().toLowerCase(); if (now === section.toLowerCase()) last = i; continue; }
+        if (now !== section.toLowerCase()) continue;
+        if (lines[i].trim()) last = i;
+        const pair = /^\s*([^=;#]+?)\s*=\s*(.*?)\s*$/.exec(lines[i]);
+        if (pair?.[1].toLowerCase() !== key.toLowerCase()) continue;
+        if (value === undefined) return pair[2];
+        lines[i] = key + '=' + value;
+        last = -2;
+        break;
+    }
+    if (value === undefined) return '';
+    if (last === -1) lines.push('[' + section + ']', key + '=' + value);
+    else if (last >= 0) lines.splice(last + 1, 0, key + '=' + value);
+    const staged = file + '.installing';
+    fs.writeFileSync(staged, lines.join('\r\n').replace(/(\r\n)*$/, '\r\n'));
+    fs.renameSync(staged, file);
+    return value;
+}
+
+export function musicFolder(mods, edition = 'kerosene') {
+    if (edition === 'standalone') {
+        const own = iniValue(path.join(mods, 'ViceWave.ini'), 'MusicLibrary', 'MusicFolder');
+        if (own) return own;
+    }
     try {
         // 1.5 keeps it on the Music Library page; 1.0.2 kept it on the first page.
         const lines = fs.readFileSync(valuesFile(mods), 'utf8').split(/\r?\n/);
@@ -366,11 +368,15 @@ export function musicFolder(mods) {
 }
 
 // Creates the folder and saves it as ViceWave's Music Folder, the way Kerosene keeps the setting.
-export function setMusicFolder(mods, folder) {
+export function setMusicFolder(mods, folder, edition = 'kerosene') {
     const typed = folder.trim().replace(/^"([^"]+)"$/, '$1');
     if (!path.isAbsolute(typed)) return null;   // a whole path only, never one relative to wherever setup runs
     const full = path.resolve(typed);
     fs.mkdirSync(full, { recursive: true });
+    if (edition === 'standalone') {      // ViceWave fills in the rest with its defaults
+        iniValue(path.join(mods, 'ViceWave.ini'), 'MusicLibrary', 'MusicFolder', full);
+        return full;
+    }
     const file = valuesFile(mods);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     let lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split(/\r?\n/) : ['# Kerosene: values this addon asked to keep (page/label = value)'];

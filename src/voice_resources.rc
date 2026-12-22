@@ -15,9 +15,10 @@
 213 RCDATA "assets/controller-icons/playstation-r3.png"
 214 RCDATA "assets/controller-icons/playstation-create.png"
 
+#include "version.h"
 1 VERSIONINFO
-FILEVERSION 1,1,0,0
-PRODUCTVERSION 1,1,0,0
+FILEVERSION VICEWAVE_MAJOR,VICEWAVE_MINOR,VICEWAVE_PATCH,0
+PRODUCTVERSION VICEWAVE_MAJOR,VICEWAVE_MINOR,VICEWAVE_PATCH,0
 FILEFLAGSMASK 0x3F
 FILEFLAGS 0x0
 FILEOS 0x40004
@@ -29,13 +30,13 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName", "Yannam-Builds"
-            VALUE "FileDescription", "ViceWave radio station add-on for Kerosene"
-            VALUE "FileVersion", "1.0.2"
+            VALUE "FileDescription", "ViceWave radio station"
+            VALUE "FileVersion", VICEWAVE_VERSION
             VALUE "InternalName", "SpotifyRadio"
             VALUE "LegalCopyright", "Copyright (c) 2026 Pranav Yannam. GPL-3.0-or-later."
             VALUE "OriginalFilename", "SpotifyRadio.asi"
             VALUE "ProductName", "ViceWave"
-            VALUE "ProductVersion", "1.0.2"
+            VALUE "ProductVersion", VICEWAVE_VERSION
             VALUE "Comments", "https://github.com/Yannam-Builds/spotify-radio-kerosene"
         END
     END

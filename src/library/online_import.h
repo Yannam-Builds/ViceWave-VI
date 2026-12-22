@@ -5,6 +5,8 @@
 #include <vector>
 #include <string>
 
+#include "../net_gate.h"
+
 namespace online_import {
 
 // One explicit download at a time. The child process does all network and conversion work.
@@ -169,6 +171,7 @@ inline void launch(const std::wstring& binary, std::wstring& command, const std:
 }
 
 inline void start(const std::wstring& url, const std::wstring& folder, int playlistLimit = 0) {
+    if (!net::allowed()) { message = "Offline Mode is on. Switch it off to go online."; return; }
     if (process) { message = "A download is already running."; return; }
     if (!supportedUrl(url)) { message = "Choose a YouTube or YouTube Music HTTPS track link."; return; }
     const auto downloader = executable(L"yt-dlp.exe");
@@ -273,6 +276,7 @@ inline std::wstring addonFolder() {
 }
 
 inline void startServer(const wchar_t* kind, const std::wstring& data, const std::wstring& folder) {
+    if (!net::allowed()) { message = "Offline Mode is on. Switch it off to go online."; return; }
     if (process) { message = "An import is already running."; return; }
     if (!kind || (wcscmp(kind, L"plex") != 0 && wcscmp(kind, L"subsonic") != 0)) {
         message = "Unsupported server type.";

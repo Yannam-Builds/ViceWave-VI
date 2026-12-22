@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <string>
@@ -47,6 +48,20 @@ bool              g_localArtPending = false;
 std::atomic<int>  g_seekSeconds{0};
 std::atomic<int>  g_wantVol{-1};  // a volume change waiting, 0..100
 std::wstring      g_lastId;      // the app that was playing most recently (worker thread only)
+
+// Waits for Windows, but not for ever: an app that hangs would keep this thread, and the game waits for it when it stops.
+template <class Op> auto finish(Op const& op, int ms) {
+    using winrt::Windows::Foundation::AsyncStatus;
+    const auto until = GetTickCount64() + static_cast<unsigned long long>(ms);
+    while (op.Status() == AsyncStatus::Started) {
+        if (g_stop.load() || GetTickCount64() > until) {
+            op.Cancel();
+            throw winrt::hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+        }
+        Sleep(3);
+    }
+    return op.GetResults();
+}
 
 std::wstring lower(std::wstring s) {
     for (auto& c : s) c = (wchar_t)towlower(c);
@@ -229,11 +244,13 @@ void publishNone(const char* why = "") {
 
 // ---- cover art ---------------------------------------------------------------------------------------------------------
 // The session's thumbnail is written once per track to %TEMP%\SpotifyRadio, so ViceHook can load it as a texture.
-// ViceHook can't free textures, so the same track always gets the same file, and at most kMaxArt covers are kept.
-constexpr size_t kMaxArt = 64;
+// The same track always gets the same file; the oldest go once there are kMaxArt.
+constexpr size_t kMaxArt = 160;
 std::wstring g_artDir;
 std::map<std::string, std::string> g_artFiles;  // track key -> file (UTF-8)
 int g_artSerial = 0;
+std::deque<std::string> g_artOrder;             // track keys, oldest first
+void forgetCover(const std::string& file);
 
 std::string wideToUtf8(const std::wstring& w) {
     if (w.empty()) return {};
@@ -261,15 +278,15 @@ bool makeCover(const std::wstring& in, const std::wstring& out);
 std::string artFor(GlobalSystemMediaTransportControlsSessionMediaProperties const& p, const std::string& key) {
     auto hit = g_artFiles.find(key);
     if (hit != g_artFiles.end()) return hit->second;
-    if (g_artDir.empty() || g_artFiles.size() >= kMaxArt) return {};
+    if (g_artDir.empty()) return {};
     using namespace winrt::Windows::Storage::Streams;
     auto ref = p.Thumbnail();
     if (!ref) return {};
-    auto stream = ref.OpenReadAsync().get();
+    auto stream = finish(ref.OpenReadAsync(), 3000);
     const uint64_t size = stream.Size();
     if (size < 16 || size > (8u << 20)) return {};
     DataReader reader(stream);
-    reader.LoadAsync(static_cast<uint32_t>(size)).get();
+    finish(reader.LoadAsync(static_cast<uint32_t>(size)), 3000);
     std::vector<uint8_t> bytes(static_cast<size_t>(size));
     reader.ReadBytes(bytes);
     const wchar_t* ext = L".img";
@@ -285,7 +302,13 @@ std::string artFor(GlobalSystemMediaTransportControlsSessionMediaProperties cons
     if (!ok || wrote != bytes.size()) return {};
     std::string out = wideToUtf8(path);
     const std::wstring rounded = g_artDir + L"art-" + std::to_wstring(++g_artSerial) + L"-cover.png";
-    if (makeCover(path, rounded)) out = wideToUtf8(rounded);
+    if (makeCover(path, rounded)) { out = wideToUtf8(rounded); DeleteFileW(path.c_str()); }
+    while (g_artOrder.size() >= kMaxArt) {
+        const auto old = g_artFiles.find(g_artOrder.front());
+        if (old != g_artFiles.end()) { forgetCover(old->second); g_artFiles.erase(old); }
+        g_artOrder.pop_front();
+    }
+    g_artOrder.push_back(key);
     g_artFiles[key] = out;
     return out;
 }
@@ -529,12 +552,29 @@ std::string backgroundFor(const std::string& cover) {
     return out;
 }
 
+// A cover ViceWave made, and its background.
+void forgetCover(const std::string& file) {
+    if (file.empty()) return;
+    const auto bg = g_bgFiles.find(file);
+    if (bg != g_bgFiles.end()) {
+        if (!bg->second.empty()) DeleteFileW(utf8ToWide(bg->second).c_str());
+        g_bgFiles.erase(bg);
+    }
+    DeleteFileW(utf8ToWide(file).c_str());
+}
+
 std::string shellCover(const std::wstring& path) {
     if (path.empty() || g_artDir.empty()) return {};
     static std::map<std::wstring, std::string> cache;
     auto cached = cache.find(path);
     if (cached != cache.end()) return cached->second;
-    if (cache.size() >= kMaxArt) return {};
+    static std::deque<std::wstring> order;
+    while (order.size() >= kMaxArt) {
+        const auto old = cache.find(order.front());
+        if (old != cache.end()) { forgetCover(old->second); cache.erase(old); }
+        order.pop_front();
+    }
+    order.push_back(path);
     std::string answer;
     winrt::com_ptr<IShellItemImageFactory> item;
     HBITMAP image = nullptr;
@@ -604,7 +644,7 @@ void run() {
     while (!g_stop.load()) {
         try { prepareLocalCover(); } catch (...) {}
         try {
-            if (!mgr) mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
+            if (!mgr) mgr = finish(GlobalSystemMediaTransportControlsSessionManager::RequestAsync(), 4000);
             auto s = pick(mgr);
             if (!s) {
                 publishNone();
@@ -633,7 +673,10 @@ void run() {
                 }
                 // The title is read about every second at most, and right after a command or an app change.
                 if ((tick % 2) == 0 || cmd || id != trackOf) {
-                    auto p = s.TryGetMediaPropertiesAsync().get();
+                    GlobalSystemMediaTransportControlsSessionMediaProperties p{nullptr};
+                    try { p = finish(s.TryGetMediaPropertiesAsync(), 1500); }
+                    catch (winrt::hresult_error const& e) { if (e.code() != HRESULT_FROM_WIN32(ERROR_TIMEOUT)) throw; }
+                    if (p) {   // else the app is busy: what was read last stays
                     lastTitle = toUtf8(p.Title());
                     lastArtist = toUtf8(p.Artist());
                     lastTrack = lastArtist.empty() ? lastTitle : lastArtist + " - " + lastTitle;
@@ -644,6 +687,7 @@ void run() {
                     if (lastArt.empty() && artTries++ >= 1 && artTries <= 6) {
                         try { lastArt = artFor(p, key); } catch (...) { lastArt.clear(); }
                         if (!lastArt.empty()) lastBg = backgroundFor(lastArt);
+                    }
                     }
                 }
                 // The app's mixer volume: set when asked, read about every 2 s (and right after a change).
@@ -676,7 +720,7 @@ void run() {
                     }
                     if (out.seekable && delta) {
                         const auto to = std::clamp(pos + 1000ll * delta, 0ll, dur);
-                        if (s.TryChangePlaybackPositionAsync(tl.StartTime().count() + to * 10000).get()) pos = to;
+                        if (finish(s.TryChangePlaybackPositionAsync(tl.StartTime().count() + to * 10000), 1000)) pos = to;
                     }
                     if (dur > 0) {
                         out.durMs = dur;

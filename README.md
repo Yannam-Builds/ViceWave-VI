@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/download-v2.0-ff2e88?style=for-the-badge" alt="Download ViceWave v2.0"></a>
+  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v2.0.1"><img src="https://img.shields.io/badge/download-v2.0.1-ff2e88?style=for-the-badge" alt="Download ViceWave v2.0.1"></a>
 </p>
 
 <p align="center">
@@ -51,10 +51,10 @@ ViceWave puts your own music on a real in-game radio station. Play Spotify, Spot
 > ## VICEHOOK **0.29.2 OR NEWER**
 > ## WINDOWS 10 OR 11, **64-BIT**
 >
-> **OLDER KEROSENE? UPDATE IT BEFORE YOU INSTALL.** ViceWave 2.0 will not start on it.
+> **SETUP CAN GET BOTH FOR YOU**, from their official releases. ViceWave will not start on an older Kerosene.
 
-- **Kerosene** comes with the right ViceHook, so one download covers both: [get Kerosene 0.14.5-alpha](https://github.com/ACDevkit/Kerosene/releases/tag/v0.14.5-alpha). If you have it already, run `update.bat` in your `mods\Kerosene` folder.
-- **Standalone Edition** needs no Kerosene, but it does need **ViceHook 0.29.2**.
+- **Kerosene** comes with the right ViceHook. By hand: [Kerosene releases](https://github.com/ACDevkit/Kerosene/releases), or run `update.bat` in your `mods\Kerosene` folder if you have it already.
+- **Standalone Edition** needs no Kerosene, only ViceHook. By hand: [ViceHook releases](https://github.com/0x000NULL/vicehook/releases).
 - **VISE builds** (LARP More Better, Kelvaroq): the radio works. The phone app and the headphones it puts on need the real ViceHook, so don't expect them there.
 - **Take out other radio mods** that replace WKTT. Setup moves the ones it knows to a backup.
 
@@ -76,15 +76,15 @@ Setup can't replace files the game is using.
 
 | File | Best for |
 |---|---|
-| [**ViceWave-2.0.0-Setup.msi**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.0/ViceWave-2.0.0-Setup.msi) (recommended) | A normal Windows installer, English or Español. Finds your build by itself |
-| [**ViceWave-2.0.0-win64.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.0/ViceWave-2.0.0-win64.zip) | The `.bat` setup. Also installs yt-dlp and FFmpeg for YouTube downloads |
-| [**ViceWave-2.0.0-Kerosene-Workshop.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.0/ViceWave-2.0.0-Kerosene-Workshop.zip) | Installing it from inside Kerosene |
+| [**ViceWave-2.0.1-Setup.msi**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.1/ViceWave-2.0.1-Setup.msi) (recommended) | A normal Windows installer, English or Español. Finds your build by itself |
+| [**ViceWave-2.0.1-win64.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.1/ViceWave-2.0.1-win64.zip) | The `.bat` setup. Also installs yt-dlp and FFmpeg for YouTube downloads |
+| [**ViceWave-2.0.1-Kerosene-Workshop.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.1/ViceWave-2.0.1-Kerosene-Workshop.zip) | Installing it from inside Kerosene |
 
 ### 3. Install
 
-**With the `.msi`:** run it and pick your build under **On this PC**, or **Browse folder...** if it isn't listed. If it says **TOO OLD**, press **Update Kerosene** first. Then press **Install ViceWave**. Windows may warn about an unknown publisher because the file isn't signed: **More info**, then **Run anyway**.
+**With the `.msi`:** run it and pick your build under **On this PC**, or **Browse folder...** if it isn't listed. Pick the Kerosene edition or Standalone. If Kerosene or ViceHook is missing or old, the button on the build's card gets it. Then press **Install ViceWave**. Windows may warn about an unknown publisher because the file isn't signed: **More info**, then **Run anyway**.
 
-**With the `.zip`:** extract it, run **Install ViceWave.bat**, then paste or drag in your game folder and your build folder.
+**With the `.zip`:** extract it, run **Install ViceWave.bat**, pick the edition, then paste or drag in your game folder and your build folder.
 
 Updating from 1.x is the same, and your settings stay.
 
@@ -106,11 +106,12 @@ Something not working, installing by hand, or uninstalling? See [troubleshooting
 - **Plays where the game would.** The car, a car you left running, headphones, a boombox or a Radio on the street, with distance, muffling and panning.
 - **A phone app** with your library, queue, lyrics, volume, seeking and settings.
 - **Headphones** that go on when you play from the phone.
-- **Synced lyrics** on screen, in nine fonts and six colors.
+- **Synced lyrics** on screen, in nine fonts and six colors, word by word for songs that have it.
 - **YouTube links**, for one song or a whole playlist, downloaded into your music folder.
 - **Player card and radio wheel player** with cover art, seek bar and volume, tinted to match the cover.
 - **Local files done properly.** Gapless or crossfade, even loudness, shuffle, repeat and mood playlists.
 - **Controller and keyboard shortcuts** in and out of the radio wheel.
+- **Offline Mode** that keeps ViceWave off the internet.
 
 ## Documentation
 

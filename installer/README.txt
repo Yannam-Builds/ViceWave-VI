@@ -1,5 +1,5 @@
-ViceWave 2.0
-============
+ViceWave 2.0.1
+==============
 
 REQUIREMENTS: READ THIS FIRST
 =============================
@@ -9,11 +9,12 @@ REQUIREMENTS: READ THIS FIRST
   VICEHOOK 0.29.2 OR NEWER
   WINDOWS 10 OR 11, 64-BIT
 
-  OLDER KEROSENE? UPDATE IT FIRST. VICEWAVE 2.0 WILL NOT START ON IT.
-  Run update.bat in your mods\Kerosene folder, or get it here:
-  https://github.com/ACDevkit/Kerosene/releases/tag/v0.14.5-alpha
+  SETUP CAN GET BOTH FOR YOU, from their official releases:
+  https://github.com/ACDevkit/Kerosene/releases
+  https://github.com/0x000NULL/vicehook/releases
+  VICEWAVE WILL NOT START ON AN OLDER KEROSENE.
 
-- Standalone Edition needs no Kerosene, but it does need ViceHook 0.29.2.
+- Standalone Edition needs no Kerosene, only ViceHook.
 - VISE builds (LARP More Better, Kelvaroq): the radio works. The phone app
   and the headphones it puts on need the real ViceHook.
 - YouTube downloads need yt-dlp and FFmpeg. Setup offers to install both.
@@ -26,16 +27,18 @@ SETUP
 =====
 1. CLOSE THE GAME and extract the ZIP.
 2. Run "Install ViceWave.bat". It needs Node.js and offers to install it.
-3. Paste or drag in your game folder and your build folder. Setup finds the
-   right place for the add-on, and Kerosene if it is missing.
+3. Pick the Kerosene edition or Standalone, then paste or drag in your game
+   folder and your build folder. If ViceHook or Kerosene is missing or old,
+   setup offers the newest official release. It asks before each download.
 4. Check what it found and confirm. Old radio add-ons go to a backup.
 5. Start the game, open Kerosene > Addons > ViceWave and switch on Enabled.
+   Standalone has its own menu: Ctrl+F7, or RB + D-pad down.
 6. Tune a car to Vice Spotify (it takes WKTT's place) and play something.
 
 To play your own files, open ViceWave on the in-game phone and pick your
 folder under Apps > Settings > Music.
 
-Updating from any 1.x is the same. Your settings stay, and the add-on you
+Updating is the same. Your settings stay, and the add-on you
 had is kept as SpotifyRadio.asi.previous (it never loads).
 
 If ViceWave says "Waiting" in Kerosene, your Kerosene is too old.

@@ -291,11 +291,25 @@ struct Painter::Parts {
                     break;
                 }
                 case SingAlong: {
-                    // The file only times whole lines, so the pace within one is even.
-                    const double sung = std::min(length * .92, std::max(1.0, double(n) * .11));
-                    const double done = std::clamp((song - s.begin) / sung, 0.0, 1.0) * double(n + 3);
-                    if (s.playing && song - s.begin < sung) moving = true;
-                    if (done < double(n + 3)) amount = [done](size_t i) { return .38f + .62f * unit((done - double(i)) / 3); };
+                    if (s.words.empty()) break;
+                    // Each word fills from its first letter to its last while it is sung, a long one no slower than 1.2 s.
+                    std::vector<std::pair<double, double>> when(now.letters.size(), {1e9, 1e9});
+                    for (size_t i = 0; i < now.letters.size(); ++i) {
+                        size_t w = s.words.size();
+                        while (w > 0 && s.words[w - 1].at > now.letters[i].at) --w;
+                        if (!w) { when[i] = {0, 0}; continue; }
+                        const auto& word = s.words[w - 1];
+                        const bool last = w == s.words.size();
+                        const double end = std::min(word.time + 1.2, last ? s.begin + std::max(length, .5) : s.words[w].time);
+                        const double from = word.at, to = last ? double(now.words.size()) : double(s.words[w].at);
+                        const double step = (end - word.time) / std::max(1.0, to - from), at = word.time + (double(now.letters[i].at) - from) * step;
+                        when[i] = {at, at + std::max(step, .06)};
+                    }
+                    const double done = when.empty() ? 0 : when.back().second;
+                    if (s.playing && song < done) moving = true;
+                    if (song < done) amount = [when, song](size_t i) {
+                        return .38f + .62f * unit((song - when[i].first) / std::max(.001, when[i].second - when[i].first));
+                    };
                     break;
                 }
                 default: break;

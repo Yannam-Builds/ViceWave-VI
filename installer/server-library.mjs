@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
@@ -206,7 +206,12 @@ export async function syncLibrary(kind, config, music, progress = console.log) {
     return { downloaded, skipped };
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+// By the real path: the mods folder may be a link to another drive.
+const startedAsProgram = async () => {
+    try { return Boolean(process.argv[1]) && await fs.realpath(process.argv[1]) === await fs.realpath(fileURLToPath(import.meta.url)); }
+    catch { return false; }
+};
+if (await startedAsProgram()) {
     const [kind, settings, music] = process.argv.slice(2);
     try {
         if (!settings || !music) throw new Error('Usage: node server-library.mjs plex|subsonic settings.json music-folder');

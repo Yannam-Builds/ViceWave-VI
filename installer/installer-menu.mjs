@@ -7,8 +7,10 @@ import { printBanner, terminal } from './installer-banner.mjs';
 import { installRadioIcon, restoreRadioIcon, loadCustomIcon } from './installer-radio-icon.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import * as extras from './installer-extras.mjs';
+import { installViceHook, needed, newest, olderThan, startedAs, viceHookDetails } from './official.mjs';
 
 const addon = 'SpotifyRadio.asi';
+const files = { kerosene: addon, standalone: 'ViceWaveStandalone.asi' };
 const competitors = ['SpotifyRadioAmbient.asi', 'SpotifyRadioVise.asi', 'zSpotifyRadioTrial.dll', 'SpotifyRadioTrial.dll'];
 // Helpers an older Spotify Radio / ViceWave install keeps next to its adapter. Moved only with an adapter.
 const companions = ['SpotifyRadioMetadata.exe', 'SpotifySpatialAudio.exe', 'SpotifyRadio.ini'];
@@ -28,19 +30,19 @@ export function savePaths(game, build, file = pathsFile) {
 }
 
 // Asks for the game and build folders (Enter keeps the saved ones), finds the mods folder.
-export async function chooseFolders(ui, answer, saved = loadPaths()) {
+export async function chooseFolders(ui, answer, saved = loadPaths(), edition = 'any') {
     const ask = async (label, fallback) => {
         const value = (await answer(fallback ? label + ' [Enter: ' + fallback + ']' : label)).replace(/^"([^"]+)"$/, '$1');
         return value || fallback;
     };
     const game = await ask('Game folder', saved.game);
     const build = await ask('Build folder (VODKA, LARP, LarpMoreBetter, SHADDER, Kelvaroq, etc.)', saved.build);
-    return resolveFolders(ui, answer, game, build);
+    return resolveFolders(ui, answer, game, build, edition);
 }
 
-async function resolveFolders(ui, answer, game, build) {
+async function resolveFolders(ui, answer, game, build, edition) {
     let found;
-    try { found = discover(game, build); }
+    try { found = discover(game, build, edition === 'kerosene'); }
     catch (error) { error.inputs = { game, build }; throw error; }
     let mods = found.mods[0];
     if (found.mods.length > 1) {
@@ -72,7 +74,6 @@ function checkBinary(file, dll) {
 }
 
 const gameExe = 'game_scarlett_master.exe';
-const requiredPlugins = ['ViceHook.dll', 'Kerosene.asi'];
 
 function folderOf(input, acceptFile) {
     if (!input) throw new Error('Paste a folder path.');
@@ -103,11 +104,11 @@ function viceHookFor(mods) {
     return null;
 }
 
-function checkMods(mods) {
+function checkMods(mods, needsKerosene = true) {
     const vh = viceHookFor(mods);
     if (!vh) throw new Error('Could not find ViceHook.dll for ' + mods);
     checkBinary(vh, true);
-    checkBinary(path.join(mods, 'Kerosene.asi'), true);
+    if (needsKerosene) checkBinary(path.join(mods, 'Kerosene.asi'), true);
 }
 
 // Older station adapters (and their helpers) in mods\ and/or plugins\ beside the runner.
@@ -217,7 +218,7 @@ export function detectBuildName(mods) {
     return isVise ? label + ' (VISE)' : label;
 }
 
-export function discover(gameInput, buildInput) {
+export function discover(gameInput, buildInput, needsKerosene = true) {
     const game = findGame(gameInput);
     const build = normalizeBuildRoot(folderOf(buildInput, name => name.endsWith('.exe')));
     const leaf = path.basename(build).toLowerCase();
@@ -245,26 +246,26 @@ export function discover(gameInput, buildInput) {
         seen.add(key);
         return true;
     });
-    const candidates = locations.filter(dir => fs.existsSync(path.join(dir, 'Kerosene.asi')) && Boolean(viceHookFor(dir)));
+    const candidates = locations.filter(dir => fs.existsSync(dir) && (!needsKerosene || fs.existsSync(path.join(dir, 'Kerosene.asi'))) && Boolean(viceHookFor(dir)));
     if (!candidates.length) {
-        throw new Error('Could not find ViceHook.dll and Kerosene.asi together. Checked ' +
+        throw new Error('Could not find ' + (needsKerosene ? 'ViceHook.dll and Kerosene.asi together' : 'ViceHook.dll') + '. Checked ' +
             locations.join(', ') + '. Install both in the build first.');
     }
     const mods = candidates.map(dir => {
         checkedDir(dir);
-        checkMods(dir);
+        checkMods(dir, needsKerosene);
         return dir;
     });
     return { game, mods };
 }
 
-export function installAddon(mods, source) {
+export function installAddon(mods, source, name = addon) {
     checkBinary(source, true);
-    const target = path.join(mods, addon);
-    const staged = path.join(mods, addon + '.installing');
-    const previous = path.join(mods, addon + '.previous');
+    const target = path.join(mods, name);
+    const staged = path.join(mods, name + '.installing');
+    const previous = path.join(mods, name + '.previous');
     const old = fs.existsSync(previous) ? previous + '.' + crypto.randomUUID() : previous;
-    if (fs.existsSync(staged)) throw new Error('A previous staging file remains: ' + staged);
+    if (fs.existsSync(staged)) fs.unlinkSync(staged);   // from a setup that was closed half-way
     if (fs.existsSync(target) && (!fs.lstatSync(target).isFile() || fs.lstatSync(target).isSymbolicLink()))
         throw new Error('The existing add-on path is linked.');
     if (fs.existsSync(target) && fs.readFileSync(target).equals(fs.readFileSync(source))) return;
@@ -317,21 +318,21 @@ export function saveStationAppearance(appearance) {
     }
 }
 
-export function install(game, mods, source, onProgress = () => {}, icon = { mode: 'vicewave' }) {
+export function install(game, mods, source, onProgress = () => {}, icon = { mode: 'vicewave' }, name = addon) {
     onProgress("Checking the station's radio-wheel icon…");
     let changed = null;
     if (icon.mode === 'vicewave' || icon.mode === 'custom') changed = installRadioIcon(game, icon.texture);
     else if (icon.mode === 'restore') changed = restoreRadioIcon(game);
     try {
-        onProgress("Installing the Kerosene add-on…");
-        installAddon(mods, source);
+        onProgress("Installing " + name + "…");
+        installAddon(mods, source, name);
         const helper = path.join(mods, 'server-library.mjs');
         const supplied = path.join(local, 'server-library.mjs');
         if (fs.existsSync(supplied)) {
             if (fs.existsSync(helper) && (!fs.lstatSync(helper).isFile() || fs.lstatSync(helper).isSymbolicLink()))
                 throw new Error('The server helper path is linked.');
             const stage = helper + '.installing';
-            fs.copyFileSync(supplied, stage, fs.constants.COPYFILE_EXCL);
+            fs.copyFileSync(supplied, stage);
             try { fs.renameSync(stage, helper); }
             finally { if (fs.existsSync(stage)) fs.unlinkSync(stage); }
         }
@@ -390,30 +391,49 @@ async function main() {
     try {
         printBanner();
         ui.section('Choose folders');
-        ui.note('Close the game. Keep Kerosene and ViceHook installed.');
-        ui.note('ViceRPF is not required.');
+        ui.note('Close the game first.');
         ui.write('');
+        let edition = 'any';
+        if (!stationOnly && !signInOnly) {
+            ui.row('[1]', 'Kerosene edition: its menu is a page inside Kerosene');
+            ui.row('[2]', 'Standalone: no Kerosene needed, its menu opens with Ctrl+F7');
+            edition = (await answer('Which ViceWave? [Enter: 1]')) === '2' ? 'standalone' : 'kerosene';
+            ui.note('Setup gets ViceHook' + (edition === 'kerosene' ? ' and Kerosene' : '') + ' for you if you don\'t have ' + (edition === 'kerosene' ? 'them' : 'it') + ' yet.');
+            ui.write('');
+        }
         let chosen;
-        try { chosen = await chooseFolders(ui, answer); }
+        try { chosen = await chooseFolders(ui, answer, loadPaths(), edition); }
         catch (error) {
-            if (!error.inputs || !/Could not find ViceHook\.dll and Kerosene\.asi/.test(error.message)) throw error;
+            if (!error.inputs || !/^Could not find ViceHook\.dll/.test(error.message)) throw error;
             if (stationOnly || signInOnly) throw error;
             const target = extras.keroseneTarget(error.inputs.build);
-            if (extras.runningFrom(target.build).length)
-                throw new Error('Close the selected game build before installing Kerosene.');
-            ui.section('Kerosene and ViceHook');
-            ui.row('Install into', target.modsDir || target.build);
-            ui.row('Official release', extras.recommendedKerosene + ' (' + target.variant + ')');
-            if (!/^y(?:es)?$/i.test(await answer('Download and install Kerosene and ViceHook? [y/N]'))) return;
-            prompts.pause();
-            try { await extras.installKerosene(target); }
-            finally { prompts.resume(); }
-            chosen = await resolveFolders(ui, answer, error.inputs.game, error.inputs.build);
+            if (extras.runningFrom(target.build).length) throw new Error('Close the selected game build first.');
+            if (edition === 'standalone') {
+                if (target.mode === 'vise-plugins' || detectBuildName(target.modsDir).startsWith('Kelvaroq'))
+                    throw new Error('This build loads mods through VISE or a launcher of its own. Set ViceHook up there first, then run setup again.');
+                const release = await newest('vicehook');
+                ui.section('ViceHook');
+                ui.row('Install into', target.modsDir);
+                ui.row('Official release', (release?.version ?? needed.vicehook) + ', github.com/0x000NULL/vicehook');
+                if (!/^y(?:es)?$/i.test(await answer('Download and install ViceHook? [y/N]'))) return;
+                const done = await installViceHook(target.modsDir, target.mode === 'larp-bat' ? path.dirname(target.modsDir) : null);
+                ui.row('ViceHook', done.version + ', installed');
+            } else {
+                const release = await newest('kerosene');
+                ui.section('Kerosene and ViceHook');
+                ui.row('Install into', target.modsDir || target.build);
+                ui.row('Official release', (release?.version ?? extras.recommendedKerosene) + ' (' + target.variant + '), github.com/ACDevkit/Kerosene');
+                if (!/^y(?:es)?$/i.test(await answer('Download and install Kerosene and ViceHook? [y/N]'))) return;
+                prompts.pause();
+                try { await extras.installKerosene(target); }
+                finally { prompts.resume(); }
+            }
+            chosen = await resolveFolders(ui, answer, error.inputs.game, error.inputs.build, edition);
         }
-        if (!chosen) { ui.note('Cancelled. No files changed.'); return; }
+        if (!chosen) { ui.note('Cancelled. ViceWave wasn\'t installed.'); return; }
         const found = { game: chosen.game };
         const mods = chosen.mods;
-        checkMods(mods);
+        checkMods(mods, edition === 'kerosene');
         const running = [...new Set([...extras.runningFrom(path.resolve(mods, '..')), ...extras.runningFrom(path.resolve(mods, '..', '..'))])];
         if (running.length) throw new Error('Close the game first (' + running.join(', ') + ' is running), then run setup again.');
         if (signInOnly) {
@@ -424,26 +444,47 @@ async function main() {
             await askSignIn(ui, answer, mods);
             return;
         }
-        const keroseneHas = extras.keroseneVersion(mods);
-        if (!stationOnly && keroseneHas && extras.olderThan(keroseneHas, extras.recommendedKerosene)) {
-            ui.section('KEROSENE IS TOO OLD');
-            ui.row('Installed', keroseneHas);
-            ui.row('Needed', extras.recommendedKerosene + ' or newer');
-            ui.note('ViceWave 2.0 will not start on an older Kerosene.');
-            const updater = path.join(mods, 'Kerosene', 'update.bat');
-            if (fs.existsSync(updater) && /^y(?:es)?$/i.test(await answer("Run Kerosene's own updater now? [y/N]"))) {
-                prompts.pause();
-                try { spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'update.bat'], { cwd: path.dirname(updater), stdio: 'inherit' }); }
-                finally { prompts.resume(); }
+        if (edition === 'kerosene') {
+            const has = extras.keroseneVersion(mods), latest = (await newest('kerosene'))?.version ?? extras.recommendedKerosene;
+            const tooOld = has && olderThan(has, extras.recommendedKerosene);
+            if (has && olderThan(has, latest)) {
+                ui.section(tooOld ? 'KEROSENE IS TOO OLD' : 'A newer Kerosene is out');
+                ui.row('Installed', has);
+                ui.row('Newest', latest);
+                if (tooOld) ui.note('ViceWave will not start on an older one than ' + extras.recommendedKerosene + '.');
+                const updater = path.join(mods, 'Kerosene', 'update.bat');
+                if (/^y(?:es)?$/i.test(await answer('Update Kerosene from its official release now? [y/N]'))) {
+                    prompts.pause();
+                    try {
+                        // Its own updater keeps settings and backs up; older ones don't have it.
+                        if (fs.existsSync(updater)) spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'update.bat'], { cwd: path.dirname(updater), stdio: 'inherit' });
+                        else await extras.installKerosene(extras.keroseneTarget(chosen.buildInput));
+                    } finally { prompts.resume(); }
+                }
+                const now = extras.keroseneVersion(mods);
+                if (now && olderThan(now, extras.recommendedKerosene))
+                    ui.note('Still on ' + now + '. Update it before you play: https://github.com/ACDevkit/Kerosene/releases');
+                else ui.row('Kerosene', (now || latest) + ', ready');
             }
-            const now = extras.keroseneVersion(mods);
-            if (now && extras.olderThan(now, extras.recommendedKerosene))
-                ui.note('Still on ' + now + '. Update it before you play: https://github.com/ACDevkit/Kerosene/releases/tag/v' + extras.recommendedKerosene);
-            else ui.row('Kerosene', (now || extras.recommendedKerosene) + ', ready');
+        }
+        if (edition !== 'any') {
+            const dll = viceHookFor(mods), has = viceHookDetails(dll);
+            // Kerosene brings the ViceHook it was made with, so there only one that is too old is replaced.
+            const latest = edition === 'standalone' ? (await newest('vicehook'))?.version ?? needed.vicehook : needed.vicehook;
+            if (has?.official && path.dirname(dll) === path.resolve(mods) && olderThan(has.version, latest)) {
+                ui.section(olderThan(has.version, needed.vicehook) ? 'VICEHOOK IS TOO OLD' : 'A newer ViceHook is out');
+                ui.row('Installed', has.version);
+                ui.row('Newest', latest);
+                if (/^y(?:es)?$/i.test(await answer('Update ViceHook from its official release now? [y/N]'))) {
+                    const done = await installViceHook(mods);
+                    ui.row('ViceHook', done.version + ', ready');
+                    if (done.backup) ui.row('The old one', done.backup);
+                }
+            }
         }
         const appearance = stationAppearance(mods);
         if (stationOnly) {
-            checkBinary(path.join(mods, addon), true);
+            if (!Object.values(files).some(name => fs.existsSync(path.join(mods, name)))) throw new Error('ViceWave is not installed in ' + mods);
             ui.section('Update station artwork');
             ui.row('Station name', appearance.name);
             ui.row('Artwork', appearance.files[1].source);
@@ -481,24 +522,26 @@ async function main() {
             ui.note('Setup can move it to a backup folder in the build. Nothing is deleted.');
             ui.write('');
             if (!/^y(?:es)?$/i.test(await answer('Move it to a backup folder? [y/N]'))) {
-                ui.note('Cancelled. No files changed. Remove it yourself, then run setup again.');
+                ui.note('Cancelled. ViceWave wasn\'t installed. Remove it yourself, then run setup again.');
                 return;
             }
         }
         const target = { game: found.game, mods };
+        const file = files[edition], other = path.join(mods, files[edition === 'kerosene' ? 'standalone' : 'kerosene']);
+        if (fs.existsSync(other)) old.push(other);   // the two can't run together
         ui.section('Review installation');
         ui.row('Build', detectBuildName(mods));
         ui.row('Game', target.game);
         ui.row('Target', mods);
-        ui.row('Found', 'ViceHook.dll + Kerosene.asi');
-        ui.row('Installs', addon);
+        ui.row('Found', 'ViceHook ' + (viceHookDetails(viceHookFor(mods))?.version || '') + (edition === 'kerosene' ? ' and Kerosene ' + (extras.keroseneVersion(mods) || '') : ''));
+        ui.row('Installs', file);
         ui.row('Station name', appearance.name);
         ui.row('Station folder', appearance.folder);
         if (old.length) ui.row('Backs up', old.length + ' old add-on file' + (old.length > 1 ? 's' : ''));
         ui.note('The icon is shared by builds using this game folder.');
         ui.write('');
         if (!/^y(?:es)?$/i.test(await answer('Install ViceWave? [y/N]'))) {
-            ui.note('Cancelled. No files changed.');
+            ui.note('Cancelled. ViceWave wasn\'t installed.');
             return;
         }
 
@@ -511,7 +554,7 @@ async function main() {
         let icon;
         try {
             saveStationAppearance(appearance);
-            icon = install(target.game, target.mods, path.join(local, addon), ui.progress, { mode: 'vicewave', texture: appearance.texture });
+            icon = install(target.game, target.mods, path.join(local, file), ui.progress, { mode: 'vicewave', texture: appearance.texture }, file);
         } catch (error) {
             restoreOldAddons(backup, mods);
             throw error;
@@ -521,14 +564,14 @@ async function main() {
         savePaths(chosen.gameInput, chosen.buildInput);
 
         extras.prepareImportFolder(mods);
-        ui.row('Game Mixer', 'packet index ' + extras.installMixerIndex(mods));
+        ui.row('Game Mixer', 'packet index ' + extras.installMixerIndex(mods, edition));
 
         ui.section('Local Files');
-        const music = extras.musicFolder(mods);
+        const music = extras.musicFolder(mods, edition);
         ui.note('Your own music, and tracks imported from YouTube (in its Online folder).');
         let folder = null;
         while (!folder) {
-            folder = extras.setMusicFolder(mods, (await answer('Music folder [Enter: ' + music + ']')) || music);
+            folder = extras.setMusicFolder(mods, (await answer('Music folder [Enter: ' + music + ']')) || music, edition);
             if (!folder) ui.note('Type the whole path, like C:\\Users\\you\\Music.');
         }
         ui.row('Music Folder', folder);
@@ -536,20 +579,19 @@ async function main() {
         await askSignIn(ui, answer, mods);
 
         ui.section('Ready to play');
-        ui.row('Open', 'Kerosene > Addons > ViceWave, switch on Enabled');
+        ui.row('Open', edition === 'kerosene' ? 'Kerosene > Addons > ViceWave, switch on Enabled' : 'its menu with Ctrl+F7, or RB + D-pad down');
         ui.row('Tune', appearance.name + ' (it takes WKTT\'s place on the wheel).');
         ui.section('Audio routing');
         ui.note('Player starts on Any Music: whatever plays on Windows (Spotify, YouTube, VLC...).');
         ui.note('Auto-Route App Audio is on by default: ViceWave moves your music app to an unused output while playing and restores it on pause or exit.');
         ui.note('For your own files and YouTube imports, set Player to Local Files: the Music Folder is set.');
-        ui.note('Kerosene > Addons > ViceWave > Now Playing shows what plays and whether it\'s playing.');
         ui.note('Change the station name or logo: edit ViceWaveStation in the target folder, then run "Update Station Artwork.bat".');
     } finally {
         prompts.close();
     }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
+if (startedAs(import.meta.url))
     main().catch(error => {
         const ui = terminal(process.stderr);
         ui.section('Setup could not continue');

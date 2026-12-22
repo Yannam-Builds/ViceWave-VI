@@ -155,9 +155,44 @@ HWND findGame(HWND own) {
     return s.area > 0 ? s.best : nullptr;
 }
 
+// What a window shows. Not a swap chain: ViceHook hooks Present for the whole process and takes every one for the game's,
+// so each picture of ours made it throw away and rebuild what it draws with.
+struct Picture {
+    ComPtr<ID3D11Texture2D> texture;            // drawn on
+    ComPtr<IDCompositionSurface> surface;       // shown
+    UINT w = 0, h = 0;
+
+    explicit operator bool() const { return texture && surface; }
+    void size(ID3D11Device& device, IDCompositionDevice& comp, IDCompositionVisual& visual, UINT width, UINT height) {
+        reset();
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = width; desc.Height = height; desc.MipLevels = desc.ArraySize = 1; desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        check(device.CreateTexture2D(&desc, nullptr, &texture), "Create overlay picture");
+        check(comp.CreateSurface(width, height, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, &surface), "Create composition surface");
+        check(visual.SetContent(surface.Get()), "Set composition content");
+        w = width; h = height;
+    }
+    ComPtr<IDXGISurface> canvas() const {
+        ComPtr<IDXGISurface> out;
+        check(texture.As(&out), "Get overlay picture");
+        return out;
+    }
+    HRESULT show(ID3D11DeviceContext& context) {   // seen with the next Commit
+        ComPtr<ID3D11Texture2D> place;
+        POINT at{};
+        const HRESULT hr = surface->BeginDraw(nullptr, IID_PPV_ARGS(&place), &at);
+        if (FAILED(hr)) return hr;
+        const D3D11_BOX all{0, 0, 0, w, h, 1};
+        context.CopySubresourceRegion(place.Get(), 0, UINT(at.x), UINT(at.y), 0, texture.Get(), 0, &all);
+        return surface->EndDraw();
+    }
+    void reset() { surface.Reset(); texture.Reset(); w = h = 0; }
+};
+
 class Renderer {
     HWND hwnd = nullptr, game = nullptr, seekWindow = nullptr, editorWindow = nullptr;
-    ComPtr<IDXGISwapChain1> seekSwap, editorSwap;
+    Picture picture, seekPicture, editorPicture;
     ComPtr<IDCompositionTarget> seekWindowTarget, editorWindowTarget;
     ComPtr<IDCompositionVisual> seekVisual, editorVisual;
     ComPtr<ID2D1Bitmap1> seekBitmap, editorBitmap;
@@ -171,7 +206,6 @@ class Renderer {
     double recoverAt = 0, nextPlace = 0;
     ComPtr<ID3D11Device> d3d;
     ComPtr<ID3D11DeviceContext> immediate;
-    ComPtr<IDXGISwapChain1> swap;
     ComPtr<IDCompositionDevice> comp;
     ComPtr<IDCompositionTarget> windowTarget;
     ComPtr<IDCompositionVisual> visual;
@@ -236,28 +270,15 @@ class Renderer {
         const float s = std::clamp(std::min(h / 1080.f, w / seek_strip::width), .4f, 4.f);
         const auto width = UINT(std::ceil(seek_strip::width * s));
         const auto height = UINT(std::ceil(seek_strip::height * s));
-        if (!seekSwap || seekWidth != width || seekHeight != height || std::abs(s - seekScale) > .001f) {
+        if (!seekPicture || seekWidth != width || seekHeight != height || std::abs(s - seekScale) > .001f) {
             seekBitmap.Reset();
-            if (seekSwap) {
-                immediate->ClearState();
-                immediate->Flush();
-                check(seekSwap->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0), "Resize seek strip");
-            } else {
-                ComPtr<IDXGIFactory2> factory;
-                check(swap->GetParent(IID_PPV_ARGS(&factory)), "Seek strip DXGI factory");
-                DXGI_SWAP_CHAIN_DESC1 desc{};
-                check(swap->GetDesc1(&desc), "Seek strip swap chain settings");
-                desc.Width = width;
-                desc.Height = height;
-                check(factory->CreateSwapChainForComposition(d3d.Get(), &desc, nullptr, &seekSwap), "Create seek strip swap chain");
+            if (!seekVisual) {
                 check(comp->CreateTargetForHwnd(seekWindow, TRUE, &seekWindowTarget), "Create seek strip window target");
                 check(comp->CreateVisual(&seekVisual), "Create seek strip visual");
-                check(seekVisual->SetContent(seekSwap.Get()), "Bind seek strip swap chain");
                 check(seekWindowTarget->SetRoot(seekVisual.Get()), "Set seek strip composition root");
-                check(comp->Commit(), "Commit seek strip");
             }
-            ComPtr<IDXGISurface> surface;
-            check(seekSwap->GetBuffer(0, IID_PPV_ARGS(&surface)), "Seek strip back buffer");
+            seekPicture.size(*d3d.Get(), *comp.Get(), *seekVisual.Get(), width, height);
+            const auto surface = seekPicture.canvas();
             const auto flags = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
             const auto props = bitmapProps(flags, 96 * s);
             check(dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &seekBitmap), "Bind seek strip bitmap");
@@ -299,28 +320,15 @@ class Renderer {
         const float s = std::clamp(std::min({h / 1080.f, (w * .46f) / editorWinW, (h * .88f) / editorWinH}), .55f, 2.5f);
         const auto bw = UINT(std::ceil(editorWinW * s));
         const auto bh = UINT(std::ceil(editorWinH * s));
-        if (!editorSwap || editorWidth != bw || editorHeight != bh || std::abs(s - editorScale) > .001f) {
+        if (!editorPicture || editorWidth != bw || editorHeight != bh || std::abs(s - editorScale) > .001f) {
             editorBitmap.Reset();
-            if (editorSwap) {
-                immediate->ClearState();
-                immediate->Flush();
-                check(editorSwap->ResizeBuffers(0, bw, bh, DXGI_FORMAT_UNKNOWN, 0), "Resize editor swap chain");
-            } else {
-                ComPtr<IDXGIFactory2> dxFactory;
-                check(swap->GetParent(IID_PPV_ARGS(&dxFactory)), "Editor DXGI factory");
-                DXGI_SWAP_CHAIN_DESC1 desc{};
-                check(swap->GetDesc1(&desc), "Editor swap chain settings");
-                desc.Width = bw;
-                desc.Height = bh;
-                check(dxFactory->CreateSwapChainForComposition(d3d.Get(), &desc, nullptr, &editorSwap), "Create editor swap chain");
+            if (!editorVisual) {
                 check(comp->CreateTargetForHwnd(editorWindow, TRUE, &editorWindowTarget), "Create editor window target");
                 check(comp->CreateVisual(&editorVisual), "Create editor visual");
-                check(editorVisual->SetContent(editorSwap.Get()), "Bind editor swap chain");
                 check(editorWindowTarget->SetRoot(editorVisual.Get()), "Set editor composition root");
-                check(comp->Commit(), "Commit editor");
             }
-            ComPtr<IDXGISurface> surface;
-            check(editorSwap->GetBuffer(0, IID_PPV_ARGS(&surface)), "Editor back buffer");
+            editorPicture.size(*d3d.Get(), *comp.Get(), *editorVisual.Get(), bw, bh);
+            const auto surface = editorPicture.canvas();
             const auto flags = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
             const auto props = bitmapProps(flags, 96 * s);
             check(dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &editorBitmap), "Bind editor bitmap");
@@ -369,12 +377,7 @@ class Renderer {
         scale = s;
         pxW = w;
         pxH = h;
-        if (!swap) return;
-        dc->SetTarget(nullptr);
-        target.Reset();
-        immediate->ClearState();
-        immediate->Flush();
-        check(swap->ResizeBuffers(0, pxW, pxH, DXGI_FORMAT_UNKNOWN, 0), "Resize swap chain");
+        if (!picture) return;
         bindTarget();
         dirty = true;
     }
@@ -390,10 +393,12 @@ class Renderer {
         return BitmapProperties1(flags, PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), resolution, resolution);
     }
     void bindTarget() {
-        ComPtr<IDXGISurface> surface;
-        check(swap->GetBuffer(0, IID_PPV_ARGS(&surface)), "Get swap-chain surface");
+        dc->SetTarget(nullptr);
+        target.Reset();
+        picture.size(*d3d.Get(), *comp.Get(), *visual.Get(), pxW, pxH);
+        const auto surface = picture.canvas();
         const auto props = bitmapProps(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, 96 * scale);
-        check(dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &target), "Create Direct2D swap target");
+        check(dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &target), "Create Direct2D target");
         dc->SetTarget(target.Get());
         dc->SetDpi(96 * scale, 96 * scale);
     }
@@ -416,28 +421,16 @@ class Renderer {
         if (FAILED(hr)) check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, &immediate), "Create D3D11 device");
         ComPtr<IDXGIDevice> dxgi;
         check(d3d.As(&dxgi), "Query DXGI device");
-        ComPtr<IDXGIAdapter> adapter;
-        check(dxgi->GetAdapter(&adapter), "Get adapter");
-        ComPtr<IDXGIFactory2> dxFactory;
-        check(adapter->GetParent(IID_PPV_ARGS(&dxFactory)), "Get DXGI factory");
-        DXGI_SWAP_CHAIN_DESC1 desc{};
-        desc.Width = pxW; desc.Height = pxH; desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; desc.SampleDesc.Count = 1;
-        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; desc.BufferCount = 2;
-        desc.Scaling = DXGI_SCALING_STRETCH; desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-        desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-        check(dxFactory->CreateSwapChainForComposition(d3d.Get(), &desc, nullptr, &swap), "Create composition swap chain");
         check(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf()), "Create D2D factory");
         ComPtr<ID2D1Device> device;
         check(factory->CreateDevice(dxgi.Get(), &device), "Create D2D device");
         check(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc), "Create D2D context");
-        bindTarget();
-        dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         check(DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&comp)), "Create DirectComposition device");
         check(comp->CreateTargetForHwnd(hwnd, TRUE, &windowTarget), "Create DirectComposition window target");
         check(comp->CreateVisual(&visual), "Create DirectComposition visual");
-        check(visual->SetContent(swap.Get()), "Set composition content");
         check(windowTarget->SetRoot(visual.Get()), "Set composition root");
-        check(comp->Commit(), "Commit DirectComposition");
+        bindTarget();
+        dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         check(dc->CreateSolidColorBrush(color(0xffffff), &ink), "Create solid brush");
         prevGeo = triangle(true);
         nextGeo = triangle(false);
@@ -461,13 +454,13 @@ class Renderer {
         seekBitmap.Reset();
         seekVisual.Reset();
         seekWindowTarget.Reset();
-        seekSwap.Reset();
+        seekPicture.reset();
         if (editorVisual) editorVisual->SetContent(nullptr);
         if (editorWindowTarget) editorWindowTarget->SetRoot(nullptr);
         editorBitmap.Reset();
         editorVisual.Reset();
         editorWindowTarget.Reset();
-        editorSwap.Reset();
+        editorPicture.reset();
         if (visual) visual->SetContent(nullptr);
         if (windowTarget) windowTarget->SetRoot(nullptr);
         if (comp) comp->Commit();
@@ -478,7 +471,7 @@ class Renderer {
         for (auto& button : buttons) button.Reset();
         ink.Reset(); prevGeo.Reset(); nextGeo.Reset(); gaussian.Reset();
         target.Reset(); dc.Reset(); factory.Reset();
-        visual.Reset(); windowTarget.Reset(); comp.Reset(); swap.Reset();
+        visual.Reset(); windowTarget.Reset(); picture.reset(); comp.Reset();
         immediate.Reset(); d3d.Reset();
     }
     void scheduleRecovery(HRESULT hr, const char* source) noexcept {
@@ -1469,7 +1462,7 @@ public:
                     if (g_hasState) { next = g_pending; g_hasState = false; fresh = true; }
                 }
                 if (fresh) apply(next);
-                if (now >= nextPlace || fresh || (st.showSeek && !seekSwap) || (editorOnScreen() && !editorSwap)) {
+                if (now >= nextPlace || fresh || (st.showSeek && !seekPicture) || (editorOnScreen() && !editorPicture)) {
                     nextPlace = now + .1;
                     const bool where = place();
                     setShown(where && onScreen() && hasTrack);
@@ -1493,31 +1486,18 @@ public:
                     say("drawing stopped (0x%08lx)", static_cast<unsigned long>(drawn));
                     return;
                 }
-                HRESULT hr = (shown && swap) ? swap->Present(0, DXGI_PRESENT_DO_NOT_WAIT) : S_OK;
-                if (seekShown && seekSwap && seekBitmap && (SUCCEEDED(hr) || hr == DXGI_ERROR_WAS_STILL_DRAWING)) {
-                    const HRESULT result = drawSeek();
-                    if (FAILED(result)) hr = result;
-                    else {
-                        const HRESULT presented = seekSwap->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
-                        if (FAILED(presented)) hr = presented;
-                    }
-                }
-                if (editorShown && editorSwap && editorBitmap && (SUCCEEDED(hr) || hr == DXGI_ERROR_WAS_STILL_DRAWING)) {
-                    const HRESULT result = drawEditor();
-                    if (FAILED(result)) hr = result;
-                    else {
-                        const HRESULT presented = editorSwap->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
-                        if (FAILED(presented)) hr = presented;
-                    }
-                }
-                if (FAILED(hr) && hr != DXGI_ERROR_WAS_STILL_DRAWING) {
-                    if (lostDevice(hr)) { scheduleRecovery(hr, "Present"); continue; }
-                    say("present stopped (0x%08lx)", static_cast<unsigned long>(hr));
+                HRESULT hr = shown && picture ? picture.show(*immediate.Get()) : S_OK;
+                if (SUCCEEDED(hr) && seekShown && seekPicture && seekBitmap && SUCCEEDED(hr = drawSeek())) hr = seekPicture.show(*immediate.Get());
+                if (SUCCEEDED(hr) && editorShown && editorPicture && editorBitmap && SUCCEEDED(hr = drawEditor())) hr = editorPicture.show(*immediate.Get());
+                if (SUCCEEDED(hr)) hr = comp->Commit();
+                if (FAILED(hr)) {
+                    if (lostDevice(hr)) { scheduleRecovery(hr, "Show"); continue; }
+                    say("showing stopped (0x%08lx)", static_cast<unsigned long>(hr));
                     return;
                 }
                 lastFrame = now;
                 lastProgress = now;
-                dirty = hr == DXGI_ERROR_WAS_STILL_DRAWING;
+                dirty = false;
                 // Fully gone: hide the window so the compositor has nothing to blend.
                 if (!st.showWheel && !st.show && !entry.active() && entry.x <= 0) setShown(false);
                 if (!st.editor.open && !editorEntry.active() && editorEntry.x <= .005f) editorVisibility(false);

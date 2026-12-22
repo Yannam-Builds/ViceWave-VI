@@ -31,6 +31,15 @@ inline std::wstring trimmed(std::wstring s) {
     const auto to = s.find_first_of(L" \t\r\n\"<>", from);   // only the first word of what was copied
     return s.substr(from, to == std::wstring::npos ? to : to - from);
 }
+// A copied folder: the whole first line (paths have spaces), without the quotes "Copy as path" puts around it.
+inline std::wstring copiedPath(std::wstring s) {
+    const auto from = s.find_first_not_of(L" \t\r\n\"");
+    if (from == std::wstring::npos) return {};
+    s = s.substr(from);
+    s.resize(std::min(s.size(), s.find_first_of(L"\r\n\"")));
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'\t')) s.pop_back();
+    return s;
+}
 // https://open.spotify.com/track/<id>?si=... or spotify:track:<id>, as spotify:track:<id>. Empty when it is neither.
 inline std::wstring spotifyUri(const std::wstring& link) {
     std::wstring rest;
@@ -186,6 +195,7 @@ inline void tick(const std::wstring& folder, int playlistLimit) {
         if (Item* i = find(running)) readProgress(logTail(), *i);
         return;
     }
+    if (!net::allowed()) return;                         // they wait until Offline Mode is off
     if (online_import::process) return;                  // the mod menu's own import goes first
     for (size_t n = items.size(); n-- > 0;) {
         auto& i = items[n];

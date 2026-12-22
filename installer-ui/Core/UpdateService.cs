@@ -21,7 +21,7 @@ namespace ViceWaveStudio.Core
 
     public static class UpdateService
     {
-        public const string CurrentVersion = "2.0.0";
+        public static readonly string CurrentVersion = typeof(UpdateService).Assembly.GetName().Version.ToString(3);
         private const string RepoReleasesPrefix = "https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/";
         private const string LatestReleaseApi = "https://api.github.com/repos/Yannam-Builds/spotify-radio-kerosene/releases/latest";
 

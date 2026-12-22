@@ -25,6 +25,7 @@ namespace ViceWaveStudio.Core
         public int PlayOn { get; set; } = 4;
         public int Player { get; set; } = 0;
         public bool PauseOnExit { get; set; } = true;
+        public bool OfflineMode { get; set; } = false;
         public bool GameMixer { get; set; } = true;
         public bool AutoRoute { get; set; } = true;
         public string RouteApp { get; set; } = "";
@@ -407,6 +408,7 @@ namespace ViceWaveStudio.Core
                     case "vicewave/playon": if (hasInt) s.PlayOn = iv; break;
                     case "vicewave/player": if (hasInt) s.Player = iv; break;
                     case "vicewave/pauseonexit": if (hasInt) s.PauseOnExit = iv != 0; break;
+                    case "vicewave/offlinemode": if (hasInt) s.OfflineMode = iv != 0; break;
                     case "vicewave/gamemixer": if (hasInt) s.GameMixer = iv != 0; break;
                     case "vicewave/autoroute": if (hasInt) s.AutoRoute = iv != 0; break;
                     case "vicewave/routeapp": s.RouteApp = val; break;
@@ -457,10 +459,65 @@ namespace ViceWaveStudio.Core
             return s;
         }
 
+        // The values of `changes` in `text`; every line it says nothing about stays (settings made in the game, comments).
+        public static string MergeIni(string text, string changes)
+        {
+            List<string> Lines(string t) => t.Replace("\r\n", "\n").Split('\n').ToList();
+            var lines = Lines(text);
+            while (lines.Count > 0 && lines[lines.Count - 1].Trim() == "") lines.RemoveAt(lines.Count - 1);
+            string section = "";
+            foreach (string line in Lines(changes))
+            {
+                string t = line.Trim();
+                if (t.StartsWith("[") && t.EndsWith("]")) { section = t; continue; }
+                int eq = t.IndexOf('=');
+                if (eq <= 0 || t[0] == ';' || t[0] == '#') continue;
+                string key = t.Substring(0, eq);
+                int head = lines.FindIndex(l => string.Equals(l.Trim(), section, StringComparison.OrdinalIgnoreCase));
+                if (head < 0) { lines.Add(""); lines.Add(section); lines.Add(t); continue; }
+                int last = head, at = -1;
+                for (int i = head + 1; i < lines.Count && !lines[i].TrimStart().StartsWith("["); i++)
+                {
+                    if (lines[i].Trim() != "") last = i;
+                    int e = lines[i].IndexOf('=');
+                    if (e > 0 && string.Equals(lines[i].Substring(0, e).Trim(), key, StringComparison.OrdinalIgnoreCase)) { at = i; break; }
+                }
+                if (at >= 0) lines[at] = t; else lines.Insert(last + 1, t);
+            }
+            return string.Join("\r\n", lines) + "\r\n";
+        }
+
+        private static IEnumerable<string> KeroseneValues(string targetDir)
+        {
+            string file = Path.Combine(targetDir, "Kerosene", "addons", "local.pranav.spotify-radio", "values.ini");
+            try { return File.Exists(file) ? File.ReadAllLines(file, Encoding.UTF8) : new string[0]; } catch { return new string[0]; }
+        }
+
+        // The music folder that build uses now: the edition's own setting, else the other edition's. Null: none yet.
+        public static string ReadMusicFolder(string targetDir, ViceWaveEdition edition)
+        {
+            string kerosene = null;
+            foreach (string key in new[] { "Music Library/Music Folder=", "ViceWave/Music Folder=" })
+                kerosene = kerosene ?? KeroseneValues(targetDir).FirstOrDefault(l => l.StartsWith(key, StringComparison.Ordinal) && l.Length > key.Length)?.Substring(key.Length);
+            string own = null;
+            try { own = LoadStandaloneSettings(targetDir).MusicFolder; } catch { }
+            if (string.IsNullOrWhiteSpace(own)) own = null;
+            return edition == ViceWaveEdition.Kerosene ? kerosene ?? own : own ?? kerosene;
+        }
+
+        // Offline Mode is on in that build: setup then asks no server anything by itself.
+        public static bool OfflineWanted(string targetDir)
+        {
+            if (string.IsNullOrEmpty(targetDir)) return false;
+            if (File.Exists(Path.Combine(targetDir, StandaloneAsi))) { try { return LoadStandaloneSettings(targetDir).OfflineMode; } catch { return false; } }
+            return KeroseneValues(targetDir).Any(l => l.Trim() == "ViceWave/Offline Mode=1");
+        }
+
         public static void SaveStandaloneSettings(string targetDir, StandaloneSettings s)
         {
             Directory.CreateDirectory(targetDir);
             string ini = Path.Combine(targetDir, "ViceWave.ini");
+            string before = File.Exists(ini) ? File.ReadAllText(ini, Encoding.UTF8) : null;
             int B(bool v) => v ? 1 : 0;
             string F(double v) => v.ToString("0.0", CultureInfo.InvariantCulture);
             var sb = new StringBuilder();
@@ -472,6 +529,7 @@ namespace ViceWaveStudio.Core
             sb.AppendLine($"PlayOn={s.PlayOn}");
             sb.AppendLine($"Player={s.Player}");
             sb.AppendLine($"PauseOnExit={B(s.PauseOnExit)}");
+            sb.AppendLine($"OfflineMode={B(s.OfflineMode)}");
             sb.AppendLine($"GameMixer={B(s.GameMixer)}");
             sb.AppendLine($"AutoRoute={B(s.AutoRoute)}");
             sb.AppendLine($"RouteApp={s.RouteApp ?? ""}");
@@ -524,7 +582,7 @@ namespace ViceWaveStudio.Core
             sb.AppendLine("[OnFoot]");
             sb.AppendLine($"RadioPropRange={s.RadioPropRange}");
             string tmp = ini + ".tmp";
-            File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+            File.WriteAllText(tmp, before == null ? sb.ToString() : MergeIni(before, sb.ToString()), new UTF8Encoding(false));
             if (File.Exists(ini)) File.Replace(tmp, ini, null, true);
             else File.Move(tmp, ini);
         }
@@ -552,6 +610,14 @@ namespace ViceWaveStudio.Core
                         sb.AppendLine($"Installed: {p} ({fi.Length} bytes, sha256 {Sha256File(p)})");
                     }
                 }
+                string hook = RunnerDiscovery.ViceHookFor(targetDir);
+                if (hook != null)
+                {
+                    string version = OfficialReleases.ViceHookVersion(hook, out bool official);
+                    sb.AppendLine($"ViceHook: {version ?? "unknown version"}{(official ? "" : " (not ViceHook's own, VISE's perhaps)")}, {hook}");
+                }
+                string kerosene = RunnerDiscovery.ReadKeroseneVersion(targetDir);
+                if (kerosene != null) sb.AppendLine("Kerosene: " + kerosene);
                 sb.AppendLine();
 
                 string parent = Path.GetDirectoryName(Path.GetFullPath(targetDir)) ?? targetDir;

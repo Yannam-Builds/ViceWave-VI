@@ -19,6 +19,8 @@ namespace ViceWaveStudio.Core
         public string TargetDir { get; set; }
         public string ViceHookPath { get; set; }
         public string BuildName { get; set; }
+        public string ViceHookVersion { get; set; }
+        public bool ViceHookOfficial { get; set; }   // ViceHook's own, in the mods folder: setup may update it
         public bool IsVise { get; set; }
         public bool HasKerosene { get; set; }
         public string KeroseneVersion { get; set; }
@@ -278,8 +280,11 @@ namespace ViceWaveStudio.Core
                               !File.Exists(Path.Combine(dir, "ViceHook.dll"));
 
                 // For Standalone on a VODKA build that has BOTH mods\ (ViceHook) and plugins\ (VISE): prefer whichever already has plugins/Kerosene or show both.
+                string hookVersion = OfficialReleases.ViceHookVersion(vh, out bool hookOfficial);
                 results.Add(new RunnerCandidate
                 {
+                    ViceHookVersion = hookVersion,
+                    ViceHookOfficial = hookOfficial && string.Equals(Path.GetDirectoryName(vh), dir, StringComparison.OrdinalIgnoreCase),
                     BuildRoot = build,
                     TargetDir = dir,
                     ViceHookPath = vh,

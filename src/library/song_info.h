@@ -13,6 +13,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "../net_gate.h"
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
@@ -135,7 +136,7 @@ inline void cancel() {
 inline std::string get(const wchar_t* server, const std::wstring& path, DWORD& status) {
     status = 0;
     struct Handle { HINTERNET h; ~Handle() { if (h) WinHttpCloseHandle(h); } };
-    if (stopping) return {};
+    if (stopping || !net::allowed()) return {};
     if (!session) {
         HINTERNET s = WinHttpOpen(L"ViceWave", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!s) return {};
@@ -154,7 +155,7 @@ inline std::string get(const wchar_t* server, const std::wstring& path, DWORD& s
         !WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &size, nullptr)) { status = 0; return {}; }
     std::string body;
     char chunk[16384];
-    for (DWORD got = 0; !stopping && status == 200;) {
+    for (DWORD got = 0; !stopping && net::allowed() && status == 200;) {
         if (!WinHttpReadData(request.h, chunk, sizeof chunk, &got)) { status = 0; return {}; }
         if (!got) return body;
         body.append(chunk, got);

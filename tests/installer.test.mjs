@@ -6,6 +6,31 @@ import path from 'node:path';
 import { detectBuildName, discover, inspect, installAddon, findOldAddons, backupOldAddons, restoreOldAddons } from '../installer/installer-menu.mjs';
 import { keroseneTarget } from '../installer/installer-extras.mjs';
 import { uninstallPlan, uninstall, buildReport, iconFiles } from '../installer/installer-tools.mjs';
+import { installRadioIcon, radioIconMatches } from '../installer/installer-radio-icon.mjs';
+import { forget, olderThan, readRelease, replaceFile, source, startedAs, withPackage } from '../installer/official.mjs';
+import { iniValue, setMusicFolder, musicFolder } from '../installer/installer-extras.mjs';
+import { deflateSync } from 'node:zlib';
+import { spawnSync } from 'node:child_process';
+
+// The smallest texture archive with a WKTT logo in it that setup accepts; the last block is the game's own business.
+function archiveWith(logo, rest) {
+    const pad = bytes => Buffer.concat([bytes, Buffer.alloc((256 - bytes.length % 256) % 256)]);
+    const packed = deflateSync(logo), block = pad(packed), tail = pad(Buffer.from(rest));
+    const count = 4, metadata = 256;
+    const directory = Buffer.alloc(256);
+    directory.write('ETPF', 0, 'ascii');
+    directory.writeUInt32LE(1, 8);
+    directory.writeUInt32LE(0x103fc0ff, 16);
+    directory.writeUInt32LE(0x01200238, 20);
+    directory.writeBigUInt64LE(0x1f5a153c36033d58n, 32);
+    const at = (physical, virtual, slack = 0) => BigInt(slack) << 52n | BigInt(virtual / 4096) << 30n | 8n << 26n | BigInt(physical / 256);
+    const start = metadata + directory.length, next = start + block.length, size = next + tail.length;
+    const head = Buffer.alloc(256);
+    head.write('RDS5', 0, 'ascii');
+    head.writeUInt32LE(count + 1, 4);
+    [at(metadata, 4096 * 100), at(start, 0, block.length - packed.length), at(next, 32768), at(size, 65536)].forEach((entry, i) => head.writeBigUInt64LE(entry, 24 + i * 8));
+    return Buffer.concat([head, directory, block, tail]);
+}
 
 test('installs, updates, backs up the old add-on and refuses duplicate adapters', t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spotify-radio-test-'));
@@ -68,8 +93,13 @@ test('uninstall removes the add-on, restores the icon, and the log report lists 
     fs.mkdirSync(mods, {recursive: true});
     const { archive, backup } = iconFiles(game);
     fs.mkdirSync(path.dirname(archive), {recursive: true});
-    fs.writeFileSync(archive, 'patched');
-    fs.writeFileSync(backup, 'original');
+    const original = Buffer.alloc(32768, 7), ours = Buffer.alloc(32768, 9);
+    fs.writeFileSync(archive, archiveWith(original, 'the game as it was'));
+    installRadioIcon(game, ours);
+    assert.ok(radioIconMatches(archive, ours) && fs.existsSync(backup));
+    const updated = archiveWith(ours, 'the game after an update');   // the backup is older than this
+    fs.writeFileSync(archive, updated);
+    fs.writeFileSync(path.join(mods, 'ViceWaveStandalone.asi'), 'addon');
     fs.writeFileSync(path.join(mods, 'SpotifyRadio.asi'), 'addon');
     fs.writeFileSync(path.join(mods, 'SpotifyRadio.asi.previous'), 'old');
     fs.writeFileSync(path.join(mods, 'Kerosene.asi'), 'keep');
@@ -81,13 +111,15 @@ test('uninstall removes the add-on, restores the icon, and the log report lists 
     assert.match(report, /Icon backup: present/);
 
     const plan = uninstallPlan(game, mods);
-    assert.equal(plan.files.length, 2);
+    assert.equal(plan.files.length, 3);
     assert.ok(plan.restoreIcon);
     assert.equal(uninstall(plan), true);
     assert.ok(!fs.existsSync(path.join(mods, 'SpotifyRadio.asi')));
     assert.ok(fs.existsSync(path.join(mods, 'Kerosene.asi')));
-    assert.equal(fs.readFileSync(archive, 'utf8'), 'original');
-    assert.ok(!fs.existsSync(backup));
+    assert.ok(!fs.existsSync(path.join(mods, 'ViceWaveStandalone.asi')));
+    assert.ok(radioIconMatches(archive, original));
+    assert.ok(fs.readFileSync(archive).includes('the game after an update'), 'the updated game file stays');
+    assert.deepEqual(fs.readdirSync(path.dirname(archive)), [path.basename(archive)]);
     assert.match(buildReport(game, mods), /NOT INSTALLED/);
 });
 
@@ -177,4 +209,58 @@ test('discovers and handles LARP, LarpMoreBetter (VISE), SHADDER, and Kelvaroq (
     const kelvReport = buildReport(game, kelvPlugins);
     assert.match(kelvReport, /vise\.log/);
     assert.match(kelvReport, /vicewave: WKTT replaced at slot 20/);
+});
+
+test('official releases: newest one, only from its own repository, only with the right checksum', async t => {
+    const sum = 'a'.repeat(64), base = 'https://github.com/0x000NULL/vicehook/releases/download/v0.30.0/';
+    const asset = (name, url = base + name, digest = 'sha256:' + sum) => ({ name, browser_download_url: url, digest });
+    const release = { tag_name: 'v0.30.0', assets: [asset('ViceHook-0.30.0-windows-x64.zip'),
+        asset('elsewhere.zip', 'https://example.com/elsewhere.zip'), asset('unsigned.zip', base + 'unsigned.zip', null)] };
+    const read = readRelease('vicehook', release);
+    assert.equal(read.version, '0.30.0');
+    assert.deepEqual([...read.files.keys()], ['ViceHook-0.30.0-windows-x64.zip']);
+    assert.equal(readRelease('vicehook', { ...release, prerelease: true }), null);
+    assert.equal(readRelease('vicehook', { message: 'rate limit' }), null);
+    assert.ok(olderThan('0.29.2', '0.30.0') && !olderThan('0.29.2', '0.29.2') && olderThan('0.14.2-alpha', '0.14.5-alpha') && !olderThan('0.15.0', '0.14.5-alpha'));
+
+    const answer = body => async url => url.includes('api.github.com') ? new Response(JSON.stringify(release)) : new Response(body);
+    forget();
+    assert.equal((await source('vicehook', answer(''))).version, '0.30.0');
+    await assert.rejects(withPackage('vicehook', () => assert.fail('must not get this far'), answer('something else')), /SHA-256/);
+    forget();
+    const fallback = await source('vicehook', async () => new Response('{}', { status: 403 }));
+    assert.equal(fallback.version, '0.29.2');
+    assert.match(fallback.url, /^https:\/\/github\.com\/0x000NULL\/vicehook\/releases\/download\/v0\.29\.2\//);
+    forget();
+});
+
+test('replaced files are kept, settings survive, and a linked folder still runs', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vicewave-setup-test-'));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    const mods = path.join(dir, 'mods'), backup = path.join(dir, 'backup');
+    fs.mkdirSync(mods);
+    fs.writeFileSync(path.join(mods, 'ViceHook.dll'), 'old');
+    fs.writeFileSync(path.join(dir, 'new.dll'), 'new');
+    replaceFile(path.join(dir, 'new.dll'), path.join(mods, 'ViceHook.dll'), backup);
+    assert.equal(fs.readFileSync(path.join(mods, 'ViceHook.dll'), 'utf8'), 'new');
+    assert.equal(fs.readFileSync(path.join(backup, 'ViceHook.dll'), 'utf8'), 'old');
+
+    const ini = path.join(mods, 'ViceWave.ini');
+    fs.writeFileSync(ini, '; mine\r\n[Lyrics]\r\nLyricsFont=5\r\n\r\n[MusicLibrary]\r\nMusicFolder=\r\nShuffle=0\r\n[OnFoot]\r\nPhoneApp=0\r\n');
+    const music = path.join(dir, 'My Music');
+    setMusicFolder(mods, music, 'standalone');
+    assert.equal(musicFolder(mods, 'standalone'), music);
+    assert.equal(fs.readFileSync(ini, 'utf8'), '; mine\r\n[Lyrics]\r\nLyricsFont=5\r\n\r\n[MusicLibrary]\r\nMusicFolder=' + music + '\r\nShuffle=0\r\n[OnFoot]\r\nPhoneApp=0\r\n');
+    iniValue(ini, 'Lyrics', 'LyricsColor', '2');
+    iniValue(ini, 'New', 'Key', '1');
+    assert.equal(iniValue(ini, 'lyrics', 'lyricscolor'), '2');
+    assert.equal(iniValue(ini, 'Lyrics', 'LyricsFont'), '5');
+    assert.equal(iniValue(ini, 'New', 'Key'), '1');
+
+    const real = path.join(dir, 'real'), link = path.join(dir, 'link');
+    fs.mkdirSync(real);
+    fs.copyFileSync(new URL('../installer/server-library.mjs', import.meta.url), path.join(real, 'server-library.mjs'));
+    fs.symlinkSync(real, link, 'junction');
+    for (const folder of [real, link]) assert.equal(spawnSync(process.execPath, [path.join(folder, 'server-library.mjs')]).status, 1, 'it runs and asks for its settings');
+    assert.equal(startedAs(new URL('../installer/official.mjs', import.meta.url).href), false);
 });

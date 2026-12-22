@@ -70,7 +70,7 @@
 
                     <!-- Subtle bottom metadata -->
                     <DockPanel VerticalAlignment="Bottom" Margin="24,0,24,22" LastChildFill="False">
-                        <TextBlock x:Name="RailVersionText" DockPanel.Dock="Left" Text="v2.0.0" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="RailVersionText" DockPanel.Dock="Left" Text="" FontFamily="{StaticResource MonoFont}" FontSize="12" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"/>
                         <TextBlock DockPanel.Dock="Right" Text="vicewave" FontFamily="{StaticResource UiFont}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
                     </DockPanel>
                 </Grid>
@@ -112,7 +112,7 @@
                     <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="40,6,40,16">
                         <StackPanel>
                             <TextBlock x:Name="TxtHomeHeadline" Text="SET UP VICEWAVE" FontFamily="{StaticResource DisplayFont}" FontSize="34" FontWeight="Bold" Foreground="{StaticResource TextPrimary}"/>
-                            <TextBlock x:Name="TxtHomeSubtitle" Text="Custom music radio for offline story mode, version 2.0.0. You'll see every change before Setup makes it." FontSize="13.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,6,0,22"/>
+                            <TextBlock x:Name="TxtHomeSubtitle" Text="Custom music radio for offline story mode. You'll see every change before Setup makes it." FontSize="13.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,6,0,22"/>
 
                             <!-- On this PC -->
                             <TextBlock x:Name="LblOnThisPc" Text="On this PC" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,10"/>
@@ -250,7 +250,7 @@
                             <!-- Live Detection Card -->
                             <Border x:Name="DetectionCard" Visibility="Collapsed" Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="7" Padding="14,11" Margin="0,0,0,12">
                                 <DockPanel LastChildFill="True">
-                                    <Button x:Name="BtnInstallKerosene" DockPanel.Dock="Right" Visibility="Collapsed" Style="{StaticResource SecondaryButton}" Content="Install Kerosene 0.14.5" Margin="12,0,0,0" VerticalAlignment="Center" Click="InstallKerosene_Click"/>
+                                    <Button x:Name="BtnInstallKerosene" DockPanel.Dock="Right" Visibility="Collapsed" Style="{StaticResource SecondaryButton}" Content="Install Kerosene" Margin="12,0,0,0" VerticalAlignment="Center" Click="InstallKerosene_Click"/>
                                     <StackPanel>
                                         <TextBlock x:Name="DetectTitle" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AccentAmber}"/>
                                         <TextBlock x:Name="DetectDetail" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,0" TextWrapping="Wrap"/>
@@ -379,7 +379,8 @@
                                             <CheckBox x:Name="ChkAutoRoute" Style="{StaticResource SwitchToggle}" Content="Auto-route app audio" IsChecked="True" Margin="0,0,0,10"/>
                                             <CheckBox x:Name="ChkAccent" Style="{StaticResource SwitchToggle}" Content="Album art accent" IsChecked="True" Margin="0,0,0,10"/>
                                             <CheckBox x:Name="ChkMood" Style="{StaticResource SwitchToggle}" Content="Dynamic mood playlists" IsChecked="True" Margin="0,0,0,10"/>
-                                            <CheckBox x:Name="ChkPauseExit" Style="{StaticResource SwitchToggle}" Content="Pause on car exit" IsChecked="True"/>
+                                            <CheckBox x:Name="ChkPauseExit" Style="{StaticResource SwitchToggle}" Content="Pause on car exit" IsChecked="True" Margin="0,0,0,10"/>
+                                            <CheckBox x:Name="ChkOffline" Style="{StaticResource SwitchToggle}" Content="Offline mode (add-on stays off the internet)"/>
                                         </StackPanel>
                                         <StackPanel Grid.Column="2">
                                             <CheckBox x:Name="ChkLyrics" Style="{StaticResource SwitchToggle}" Content="Synced lyrics" Margin="0,0,0,10"/>

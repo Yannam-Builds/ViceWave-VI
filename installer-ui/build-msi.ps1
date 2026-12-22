@@ -1,15 +1,19 @@
 ﻿param(
-    [string]$Version = '2.0.0',
-    [string]$OutDir = 'Z:\Codex\workspaces\Kerosene-Addon\dist\vicewave-2.0.0'
+    [string]$OutDir,                       # default: dist\vicewave-<version> beside the repository
+    [string]$KeroseneRepo                  # a copy of github.com/ACDevkit/Kerosene; default: Kerosene beside the repository
 )
 
 $ErrorActionPreference = 'Stop'
 $uiRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $uiRoot
+$Version = [regex]::Match((Get-Content -Raw (Join-Path $repo 'src\version.h')), 'VICEWAVE_VERSION "([^"]+)"').Groups[1].Value
+if (-not $OutDir) { $OutDir = Join-Path (Split-Path -Parent $repo) "dist\vicewave-$Version" }
+if (-not $KeroseneRepo) { $KeroseneRepo = Join-Path (Split-Path -Parent $repo) 'Kerosene' }
+New-Item -ItemType Directory -Force $OutDir | Out-Null
 
 Write-Host "=== 1. Building C++ ASIs (Kerosene + Standalone) ==="
-if (-not $env:VICEHOOK_SDK) { $env:VICEHOOK_SDK = 'Z:\Codex\workspaces\Kerosene-Addon\Kerosene\sdk\vicehook' }
-$keroInc = 'Z:\Codex\workspaces\Kerosene-Addon\Kerosene\include'
+if (-not $env:VICEHOOK_SDK) { $env:VICEHOOK_SDK = Join-Path $KeroseneRepo 'sdk\vicehook' }
+$keroInc = Join-Path $KeroseneRepo 'include'
 if ($env:INCLUDE -notlike "*$keroInc*") { $env:INCLUDE = "$keroInc;$env:INCLUDE" }
 Push-Location (Join-Path $repo 'src')
 cmd /c "build.bat < nul"
@@ -38,9 +42,7 @@ Copy-Item -Force (Join-Path $repo 'installer\assets\*') (Join-Path $payload 'ass
 Copy-Item -Force (Join-Path $repo 'installer\data\custom-index.lsix') (Join-Path $payload 'data')
 Copy-Item -Force (Join-Path $repo 'installer\ViceWaveStation\*') (Join-Path $payload 'ViceWaveStation')
 Copy-Item -Force (Join-Path $repo 'src\third_party\LICENSE-stb.txt') (Join-Path $payload 'licenses\stb_vorbis-LICENSE.txt')
-$kenney = 'Z:\Codex\workspaces\Kerosene-Addon\dist\vicewave-1.5.1\stage\ViceWave-1.5.1\files\licenses\Kenney-input-prompts-CC0.txt'
-if (Test-Path $kenney) { Copy-Item -Force $kenney (Join-Path $payload 'licenses\Kenney-input-prompts-CC0.txt') }
-else { [System.IO.File]::WriteAllText((Join-Path $payload 'licenses\Kenney-input-prompts-CC0.txt'), "Kenney Input Prompts — Creative Commons Zero (CC0 1.0 Universal)`r`nhttps://kenney.nl/assets/input-prompts`r`n") }
+[System.IO.File]::WriteAllText((Join-Path $payload 'licenses\Kenney-input-prompts-CC0.txt'), "Kenney Input Prompts, Creative Commons Zero (CC0 1.0 Universal)`r`nhttps://kenney.nl/assets/input-prompts`r`n")
 
 $notices = @"
 ViceWave $Version third-party notices
@@ -50,7 +52,7 @@ ViceWave itself is GPL-3.0 (LICENSE). Both editions are included:
   - Standalone Edition: payload\ViceWaveStandalone.asi (no Kerosene required, live ViceWave.ini)
 
 Optional external tools installed separately:
-  Kerosene with ViceHook: https://github.com/ACDevkit/Kerosene/releases/tag/v0.14.5-alpha
+  Kerosene with ViceHook: https://github.com/ACDevkit/Kerosene/releases
   yt-dlp: https://github.com/yt-dlp/yt-dlp/releases
   FFmpeg: https://ffmpeg.org/download.html
 

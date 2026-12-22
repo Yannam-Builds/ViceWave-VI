@@ -5,13 +5,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { execFileSync, spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { printBanner, terminal } from './installer-banner.mjs';
-import { radioIconMatches } from './installer-radio-icon.mjs';
+import { radioIconMatches, restoreRadioIcon } from './installer-radio-icon.mjs';
 import { chooseFolders, findOldAddons, loadPaths } from './installer-menu.mjs';
 import { toolsFolder } from './installer-extras.mjs';
+import { startedAs, viceHookDetails } from './official.mjs';
 
 const addon = 'SpotifyRadio.asi';
+const standalone = 'ViceWaveStandalone.asi';
 
 export function iconFiles(game) {
     const archive = path.join(game, 'data', 'ttdb', 'ui', 'ttdb_ui.ttpf');
@@ -21,11 +22,11 @@ export function iconFiles(game) {
 // What an uninstall would touch: the add-on (and the copies setup kept of older versions), and the icon.
 export function uninstallPlan(game, mods) {
     const files = fs.readdirSync(mods)
-        .filter(name => name === addon || name.startsWith(addon + '.previous') || name === 'server-library.mjs')
+        .filter(name => [addon, standalone].some(own => name === own || name.startsWith(own + '.previous')) || name === 'server-library.mjs')
         .map(name => path.join(mods, name));
     const { archive, backup } = iconFiles(game);
     const tools = toolsFolder(mods);
-    return { files, archive, backup, restoreIcon: fs.existsSync(backup) && fs.existsSync(archive),
+    return { game, files, archive, backup, restoreIcon: fs.existsSync(backup) && fs.existsSync(archive),
         tools: fs.existsSync(tools) ? tools : null };
 }
 
@@ -40,13 +41,10 @@ export function uninstall(plan) {
         plan.toolsBackup = target;
     }
     if (!plan.restoreIcon) return false;
-    // Keep the patched archive until the original is back in place.
-    const patched = plan.archive + '.vicewave-uninstalling';
-    if (fs.existsSync(patched)) fs.unlinkSync(patched);
-    fs.renameSync(plan.archive, patched);
-    try { fs.renameSync(plan.backup, plan.archive); }
-    catch (error) { fs.renameSync(patched, plan.archive); throw error; }
-    fs.unlinkSync(patched);
+    // Only the icon goes back, into the file as it is now: the game may have been updated since the backup was made.
+    const replaced = restoreRadioIcon(plan.game);
+    if (replaced) fs.unlinkSync(replaced.backup);
+    fs.unlinkSync(plan.backup);
     return true;
 }
 
@@ -87,7 +85,13 @@ export function buildReport(game, mods, now = new Date()) {
     if (fs.existsSync(asi)) {
         const stat = fs.statSync(asi);
         add('Add-on: ' + asi, '  size ' + stat.size + ', modified ' + stat.mtime.toISOString(), '  sha256 ' + sha256(asi));
-    } else add('Add-on: NOT INSTALLED (' + asi + ' is missing)');
+    } else add('Kerosene edition: NOT INSTALLED (' + asi + ' is missing)');
+    const alone = path.join(mods, standalone);
+    if (fs.existsSync(alone)) add('Standalone: ' + alone, '  size ' + fs.statSync(alone).size, '  sha256 ' + sha256(alone));
+    for (const dll of [path.join(mods, 'ViceHook.dll'), path.resolve(mods, '..', 'ViceHook.dll')]) {
+        const details = viceHookDetails(dll);
+        if (details) add('ViceHook: ' + (details.version || 'unknown version') + (details.official ? '' : ' (not ViceHook\'s own, VISE\'s perhaps)') + ', ' + dll);
+    }
     const old = findOldAddons(mods);
     add('Other station add-ons: ' + (old.length ? old.join(', ') : 'none'), '');
 
@@ -184,7 +188,7 @@ async function main(mode) {
     }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
+if (startedAs(import.meta.url))
     main(process.argv[2] === 'uninstall' ? 'uninstall' : 'log').catch(error => {
         const ui = terminal(process.stderr);
         ui.section('Could not continue');

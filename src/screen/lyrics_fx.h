@@ -10,13 +10,15 @@
 namespace lyrics_fx {
 
 constexpr const char* kFonts[] = {"Game", "Bahnschrift", "Segoe UI", "Trebuchet", "Georgia", "Impact", "Consolas", "Segoe Print", "Ink Free"};
-constexpr const char* kAnimations[] = {"None", "Fade", "Move Up", "Zoom"};
+constexpr const char* kAnimations[] = {"None", "Fade", "Move Up", "Zoom", "Sing Along"};
 constexpr const char* kFades[] = {"Quick", "Normal", "Slow", "Very Slow"};
 constexpr const char* kColours[] = {"White", "Cover Color", "Yellow", "Pink", "Blue", "Green"};
 constexpr const char* kBackings[] = {"Shadow", "Outline", "Dark Box", "None"};
 enum { GameFont = 0 };
-// The last four are on hold, so no menu lists them: they need the time of every word, and lyrics files only give whole lines.
-enum Animation { None, Fade, Rise, Zoom, Words, Letters, Typewriter, SingAlong };
+// Sing Along lights up each word as it is sung, for songs whose lyrics time every word; other songs fade in.
+// The last three are on hold, so no menu lists them.
+enum Animation { None, Fade, Rise, Zoom, SingAlong, Words, Letters, Typewriter };
+struct Word { double time; unsigned at; };   // at: its first letter's place in State::line
 double fadeSeconds(int fade);
 
 struct Look {
@@ -30,6 +32,7 @@ struct Look {
 };
 struct State {
     std::wstring line, next, art;  // line: "" shows nothing. art: the cover, for Cover Color
+    std::vector<Word> words;       // when each word of the line starts, if the song's lyrics say
     double begin = 0, length = 0;  // when the line starts in the song, and how long it lasts
     double position = 0;           // of the song, at stamp
     unsigned long long stamp = 0;  // GetTickCount64()

@@ -4,6 +4,7 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Data.Json.h>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cmath>
 #include <cstdint>
@@ -13,6 +14,8 @@
 #include <thread>
 #include "synced_lyrics.h"
 
+#include "../net_gate.h"
+#include "../version.h"
 #pragma comment(lib, "winhttp.lib")
 
 namespace lyrics {
@@ -23,9 +26,10 @@ struct Track {
     std::string title, artist, album;
     int duration = 0;
     int language = 0;  // 0=Original, 1=English, 2=Spanish, 3=Any
+    bool words = false;
     bool operator==(const Track& other) const {
         return directory == other.directory && title == other.title && artist == other.artist &&
-            album == other.album && duration == other.duration && language == other.language;
+            album == other.album && duration == other.duration && language == other.language && words == other.words;
     }
 };
 
@@ -35,10 +39,12 @@ std::mutex lock;
 std::condition_variable changed;
 Track current;
 std::vector<Line> lines;
+unsigned version = 1;                  // changes with the lines
 std::thread* thread = nullptr;
 bool queued = false, finish = false;
 std::atomic<bool> stopping{false};
 std::atomic<HINTERNET> activeHttp{nullptr};
+bool unreached = false;               // the lookup going on couldn't reach a server (the lookup thread's own)
 
 std::wstring encoded(const std::string& text) {
     constexpr wchar_t hex[] = L"0123456789ABCDEF";
@@ -60,12 +66,13 @@ std::mutex statusLock;
 std::string lastStatus;
 void setStatus(std::string text) { const std::lock_guard<std::mutex> guard(statusLock); lastStatus = std::move(text); }
 
-// One GET to lrclib.net; the body on 200, empty otherwise.
-std::string fetch(const std::wstring& query) {
-    if (stopping.load(std::memory_order_acquire)) return {};
-    HINTERNET rawSession = WinHttpOpen(L"ViceWave/2.0 (ViceWave Kerosene add-on)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+// One GET; the body on 200, empty otherwise.
+std::string fetch(const std::wstring& query, const wchar_t* server = L"lrclib.net") {
+    if (stopping.load(std::memory_order_acquire) || !net::allowed()) return {};
+    HINTERNET rawSession = WinHttpOpen(L"ViceWave/" VICEWAVE_VERSION L" (https://github.com/Yannam-Builds/spotify-radio-kerosene)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!rawSession) return {};
+    struct Reached { bool ok = false; ~Reached() { if (!ok) unreached = true; } } reached;
     activeHttp.store(rawSession, std::memory_order_release);
     struct SessionGuard {
         HINTERNET s;
@@ -75,7 +82,7 @@ std::string fetch(const std::wstring& query) {
         }
     } sessionGuard{rawSession};
     WinHttpSetTimeouts(rawSession, 2500, 2500, 2500, 2500);
-    const HttpHandle host{WinHttpConnect(rawSession, L"lrclib.net", INTERNET_DEFAULT_HTTPS_PORT, 0)};
+    const HttpHandle host{WinHttpConnect(rawSession, server, INTERNET_DEFAULT_HTTPS_PORT, 0)};
     if (!host.value) return {};
     const HttpHandle request{WinHttpOpenRequest(host.value, L"GET", query.c_str(), nullptr,
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)};
@@ -86,19 +93,22 @@ std::string fetch(const std::wstring& query) {
         !WinHttpSendRequest(request.value, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(request.value, nullptr)) return {};
     DWORD code = 0, size = sizeof(code);
-    if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &size, nullptr) ||
-        code != 200) return {};
+    if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &size, nullptr)) return {};
+    reached.ok = code != 429 && code < 500;
+    if (code != 200) return {};
+    reached.ok = false;                // until all of it is here
     char chunk[4096];
     std::string response;
     const auto deadline = GetTickCount64() + 6000;
     for (;;) {
         if (stopping.load(std::memory_order_acquire)) return {};
         DWORD count = 0;
-        if (!WinHttpReadData(request.value, chunk, sizeof chunk, &count) || GetTickCount64() > deadline) return {};
+        if (!WinHttpReadData(request.value, chunk, sizeof chunk, &count) || GetTickCount64() > deadline || !net::allowed()) return {};
         if (!count) break;
         response.append(chunk, count);
         if (response.size() > 2 * 1024 * 1024) return {};
     }
+    reached.ok = true;
     return response;
 }
 
@@ -363,29 +373,49 @@ std::string download(const Track& track) {
     return {};
 }
 
-std::wstring cacheName(const Track& track) {
+// Karalyr has lyrics that time every word, for few songs so far. Asked only while Sing Along is picked.
+std::string wordTimed(const Track& track) {
+    if (track.title.empty() || track.artist.empty()) return {};
+    const auto ask = [&](const std::string& title, const std::string& artist) -> std::string {
+        const auto body = fetch(L"/api/get?track_name=" + encoded(title) + L"&artist_name=" + encoded(artist) +
+            (track.duration > 0 && track.duration <= 3600 ? L"&duration=" + std::to_wstring(track.duration) : L""), L"www.karalyr.com");
+        if (body.empty()) return {};
+        try {
+            auto lrc = syncedOf(winrt::Windows::Data::Json::JsonObject::Parse(winrt::to_hstring(body)));
+            for (const auto& line : parse(lrc)) if (!line.words.empty()) return lrc;
+        } catch (...) {}
+        return {};
+    };
+    if (auto found = ask(track.title, track.artist); !found.empty()) return found;
+    const auto title = cleanTitle(track.title), artist = cleanArtist(track.artist);
+    if (title.empty() || artist.empty() || (title == track.title && artist == track.artist)) return {};
+    return ask(title, artist);
+}
+
+std::wstring cacheName(const Track& track, bool words = false) {
     // Versioned with language so changing Lyrics Language or upgrading bypasses stale translated caches.
     uint64_t id = 14695981039346656037ull;
     const std::string key = track.title + '\n' + track.artist + '\n' + track.album + '\n' +
-        std::to_string(track.duration) + "\nv2lang=" + std::to_string(track.language);
+        std::to_string(track.duration) + "\nv2lang=" + std::to_string(track.language) + (words ? "\nwords" : "");
     for (unsigned char c : key)
         id = (id ^ c) * 1099511628211ull;
     return track.directory + L"\\" + std::to_wstring(id) + L".lrc";
 }
 
-std::string load(const Track& track) {
-    const auto path = cacheName(track);
-    constexpr size_t limit = 128 * 1024;
+constexpr size_t limit = 128 * 1024;
+std::string saved(const std::wstring& path) {
     FILE* file = nullptr;
-    if (_wfopen_s(&file, path.c_str(), L"rb") == 0) {
-        std::string contents(limit, '\0');
-        const size_t count = fread(contents.data(), 1, contents.size(), file);
-        const bool ok = feof(file) != 0;
-        fclose(file);
-        if (ok && count) { contents.resize(count); setStatus("lyrics: found in the cache"); return contents; }
-    }
-    auto contents = download(track);
-    if (contents.empty() || contents.size() >= limit) return {};
+    if (_wfopen_s(&file, path.c_str(), L"rb") != 0) return {};
+    std::string contents(limit, '\0');
+    const size_t count = fread(contents.data(), 1, contents.size(), file);
+    const bool ok = feof(file) != 0;
+    fclose(file);
+    contents.resize(ok ? count : 0);
+    return contents;
+}
+void save(const Track& track, const std::wstring& path, const std::string& contents) {
+    if (contents.empty() || contents.size() >= limit) return;
+    FILE* file = nullptr;
     CreateDirectoryW(track.directory.c_str(), nullptr);
     const auto staged = path + L".new";
     if (_wfopen_s(&file, staged.c_str(), L"wb") == 0) {
@@ -394,25 +424,47 @@ std::string load(const Track& track) {
         if (written && closeResult == 0) MoveFileExW(staged.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
         DeleteFileW(staged.c_str());
     }
-    return contents;
+}
+
+std::string load(const Track& track) {
+    unreached = false;
+    if (track.words) {
+        const auto path = cacheName(track, true);
+        if (auto found = saved(path); !found.empty()) { setStatus("lyrics: word by word, found in the cache"); return found; }
+        if (net::allowed())
+            if (auto found = wordTimed(track); !found.empty()) { save(track, path, found); setStatus("lyrics: word by word, from Karalyr"); return found; }
+        unreached = false;             // the usual lookup says how it went
+    }
+    const auto path = cacheName(track);
+    if (auto found = saved(path); !found.empty()) { setStatus("lyrics: found in the cache"); return found; }
+    if (!net::allowed()) { setStatus("lyrics: Offline Mode is on, and none are saved for this song"); return {}; }
+    auto found = download(track);
+    if (found.empty() && unreached && !stopping) setStatus("lyrics: couldn't reach LRCLIB, trying again in a moment");
+    save(track, path, found);
+    return found.size() < limit ? found : std::string{};
 }
 
 void run() {
     try { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
     catch (...) { return; }
+    int failures = 0;                  // of the same song, for want of a connection
     for (;;) {
         Track track;
         {
             std::unique_lock<std::mutex> guard(lock);
-            changed.wait(guard, [] { return finish || queued; });
+            const auto due = [] { return finish || queued; };
+            if (!failures) changed.wait(guard, due);
+            else if (!changed.wait_for(guard, std::chrono::seconds(std::min(300, 10 << failures)), due) && current.title.empty()) { failures = 0; continue; }
             if (finish) break;
+            if (queued) failures = 0;
             track = current;
             queued = false;
         }
         try {
             auto result = parse(load(track));
+            failures = result.empty() && unreached && net::allowed() ? std::min(failures + 1, 6) : 0;
             const std::lock_guard<std::mutex> guard(lock);
-            if (current == track) lines = std::move(result);
+            if (current == track) { lines = std::move(result); ++version; }
         } catch (...) {}
     }
     winrt::uninit_apartment();
@@ -425,9 +477,9 @@ void setLanguage(int lang) {
 }
 
 void request(const std::wstring& dataDir, const std::string& title, const std::string& artist,
-    const std::string& album, int duration) {
+    const std::string& album, int duration, bool words) {
     if (dataDir.empty() || title.empty()) { clear(); return; }   // no artist tag: found by title search
-    Track track{dataDir + L"\\lyrics", title, artist, album, duration, preferredLang.load(std::memory_order_relaxed)};
+    Track track{dataDir + L"\\lyrics", title, artist, album, duration, preferredLang.load(std::memory_order_relaxed), words};
     const std::lock_guard<std::mutex> guard(lock);
     if (track == current) return;
     if (!thread) {
@@ -437,6 +489,7 @@ void request(const std::wstring& dataDir, const std::string& title, const std::s
     }
     current = std::move(track);
     lines.clear();
+    ++version;
     queued = true;
     changed.notify_one();
 }
@@ -453,9 +506,12 @@ std::string lineAt(double seconds) {
     return next == lines.begin() ? std::string{} : std::prev(next)->text;
 }
 
-std::vector<Line> all() {
+bool changedSince(unsigned& seen, std::vector<Line>& out) {
     const std::lock_guard<std::mutex> guard(lock);
-    return lines;
+    if (seen == version) return false;
+    seen = version;
+    out = lines;
+    return true;
 }
 
 void clear() {
@@ -463,6 +519,7 @@ void clear() {
     if (current.title.empty()) return;
     current = {};
     lines.clear();
+    ++version;
     queued = false;
 }
 

@@ -5,6 +5,7 @@
 static int bad = 0;
 static void check(bool ok, const char* what) { printf("  %s  %s\n", ok ? "PASS" : "FAIL", what); bad += !ok; }
 int main() {
+    net::allow(true);
     using namespace downloads;
     const std::wstring id = L"4uLU6hMCjMI75M1A2tKUQC";
     check(spotifyUri(L"https://open.spotify.com/track/" + id + L"?si=abc") == L"spotify:track:" + id, "track link");
