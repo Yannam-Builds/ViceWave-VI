@@ -34,10 +34,10 @@ Use your runner's `mods\` folder, or `plugins\` on VISE builds. The files are in
 
 | File | SHA-256 |
 |---|---|
-| `ViceWave-2.0.1-Setup.msi` | `3bec133bcd3f97f962f4184edb31cc7b9f797afbc12df01c4e1facfe56dea73a` |
-| `ViceWave-2.0.1-Kerosene-Workshop.zip` | `6f0d3d4c15a89465d111537a12d52aff064a2a8ae39679ce8e2d9bee5b7500bf` |
-| `ViceWave-2.0.1-win64.zip` | `c03c91c09ce93ca9e44b5a956f98be6d72146e669c44225460d2033bb4126147` |
-| `SpotifyRadio.asi` | `5872dcef870baa097e0ec7d798f08cf44cd1ab1dac5c3722df684f7dfd0e19ac` |
-| `ViceWaveStandalone.asi` | `471e99da3288841a310a1550eb68162fed919d14a47c300be709ee33ae946b5e` |
-| `ViceWaveStudio.exe` | `20e6ac7f090765c1c384ddb2941317beaf1608f267b9123f99a9a95f83804eb8` |
+| `ViceWave-2.0.2-Setup.msi` | `56f761babf28965a4c92251487d44c06f0aa24c4e7bb9b45b25f522c3e33c199` |
+| `ViceWave-2.0.2-Kerosene-Workshop.zip` | `ee57d852a79ef2c9a09bf2c490ee0b4a6f5a56a83686de6f0622316d7355a255` |
+| `ViceWave-2.0.2-win64.zip` | `fa2874446fe9bafff9c846d80976f6329bcfe2975d3a9e860406267bee5310bd` |
+| `SpotifyRadio.asi` | `0af9668365212aebae11be7df24c17a977e97560dde8516b3dc08e68b3a8f46c` |
+| `ViceWaveStandalone.asi` | `1254489aaf308ebdf2885671d0872f53e115396b01b5089a5742186018b1bd4e` |
+| `ViceWaveStudio.exe` | `d7259e6b700b418ca92bc2c595fe65c2a0f3300d2d983fc407d8afe0cb465947` |
 | `custom-index.lsix` | `168c7aa6f509d99be57b4357eda9532d20d39670937266fb7b17df131b10963c` |

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v2.0.1"><img src="https://img.shields.io/badge/download-v2.0.1-ff2e88?style=for-the-badge" alt="Download ViceWave v2.0.1"></a>
+  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v2.0.2"><img src="https://img.shields.io/badge/download-v2.0.2-ff2e88?style=for-the-badge" alt="Download ViceWave v2.0.2"></a>
 </p>
 
 <p align="center">
@@ -76,9 +76,9 @@ Setup can't replace files the game is using.
 
 | File | Best for |
 |---|---|
-| [**ViceWave-2.0.1-Setup.msi**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.1/ViceWave-2.0.1-Setup.msi) (recommended) | A normal Windows installer, English or Español. Finds your build by itself |
-| [**ViceWave-2.0.1-win64.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.1/ViceWave-2.0.1-win64.zip) | The `.bat` setup. Also installs yt-dlp and FFmpeg for YouTube downloads |
-| [**ViceWave-2.0.1-Kerosene-Workshop.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.1/ViceWave-2.0.1-Kerosene-Workshop.zip) | Installing it from inside Kerosene |
+| [**ViceWave-2.0.2-Setup.msi**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.2/ViceWave-2.0.2-Setup.msi) (recommended) | A normal Windows installer, English or Español. Finds your build by itself |
+| [**ViceWave-2.0.2-win64.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.2/ViceWave-2.0.2-win64.zip) | The `.bat` setup. Also installs yt-dlp and FFmpeg for YouTube downloads |
+| [**ViceWave-2.0.2-Kerosene-Workshop.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.2/ViceWave-2.0.2-Kerosene-Workshop.zip) | Installing it from inside Kerosene |
 
 ### 3. Install
 
