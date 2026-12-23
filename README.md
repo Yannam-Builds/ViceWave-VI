@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v2.0.2"><img src="https://img.shields.io/badge/download-v2.0.2-ff2e88?style=for-the-badge" alt="Download ViceWave v2.0.2"></a>
+  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v2.0.3"><img src="https://img.shields.io/badge/download-v2.0.3-ff2e88?style=for-the-badge" alt="Download ViceWave v2.0.3"></a>
 </p>
 
 <p align="center">
@@ -62,7 +62,7 @@ ViceWave puts your own music on a real in-game radio station. Play Spotify, Spot
 
 | You want | You also need |
 |---|---|
-| YouTube downloads | **yt-dlp** and **FFmpeg** (the `.bat` setup installs them, or put both on your PATH) |
+| YouTube downloads | **yt-dlp**, **FFmpeg** and **QuickJS**. Setup downloads them for you (139 MB, takes 131 MB) |
 | Spotify, a browser or another app through the car | **Nothing to set up.** ViceWave moves the app to a spare Windows output by itself and puts it back when you pause or quit. Your PC only has to have a spare one: a monitor with sound, unused speakers or a virtual cable all count. Local Files doesn't need it |
 | The `.bat` setup | **Node.js** (it offers to install it). The `.msi` doesn't need it |
 
@@ -76,9 +76,9 @@ Setup can't replace files the game is using.
 
 | File | Best for |
 |---|---|
-| [**ViceWave-2.0.2-Setup.msi**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.2/ViceWave-2.0.2-Setup.msi) (recommended) | A normal Windows installer, English or Español. Finds your build by itself |
-| [**ViceWave-2.0.2-win64.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.2/ViceWave-2.0.2-win64.zip) | The `.bat` setup. Also installs yt-dlp and FFmpeg for YouTube downloads |
-| [**ViceWave-2.0.2-Kerosene-Workshop.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.2/ViceWave-2.0.2-Kerosene-Workshop.zip) | Installing it from inside Kerosene |
+| [**ViceWave-2.0.3-Setup.msi**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.3/ViceWave-2.0.3-Setup.msi) (recommended) | A normal Windows installer, English or Español. Finds your build by itself |
+| [**ViceWave-2.0.3-win64.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.3/ViceWave-2.0.3-win64.zip) | The `.bat` setup, in a console window |
+| [**ViceWave-2.0.3-Kerosene-Workshop.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.3/ViceWave-2.0.3-Kerosene-Workshop.zip) | Installing it from inside Kerosene |
 
 ### 3. Install
 
