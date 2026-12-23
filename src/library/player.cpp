@@ -461,7 +461,9 @@ void walk(const std::wstring& dir, Files& files, int depth) {
             if (!target.empty()) { files.linked.push_back(target); walk(target, files, depth + 1); }
         } else {
             const auto at = (static_cast<unsigned long long>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
-            if (playable(extOf(name))) files.songs.push_back({full, (static_cast<unsigned long long>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow, at});
+            const auto low = lower(name);   // "song.temp.mp3": left by an import from before 2.0.3
+            const bool leftover = low.size() > 9 && low.compare(low.size() - 9, 9, L".temp.mp3") == 0;
+            if (playable(extOf(name)) && !leftover) files.songs.push_back({full, (static_cast<unsigned long long>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow, at});
             else if (extOf(name) == L".lrc") files.lyrics[lower(full)] = at;
         }
     } while (FindNextFileW(h, &fd));

@@ -10,8 +10,6 @@
 
 #include "../net_gate.h"
 
-#pragma comment(lib, "advapi32.lib")
-
 namespace online_import {
 
 // One explicit download at a time. The child process does all network and conversion work.
@@ -42,7 +40,7 @@ inline bool supportedUrl(const std::wstring& url) {
 
 inline std::wstring addonFolder();
 
-// Check <build>\ViceWaveTools beside the mods folder, then PATH.
+// <build>\ViceWaveTools, beside the mods folder.
 inline std::wstring toolsFolder() {
     const auto install = addonFolder();
     return install.empty() ? std::wstring{} : install + L"..\\ViceWaveTools\\";
@@ -70,86 +68,17 @@ inline std::wstring checkFileInDir(const std::wstring& dir, const wchar_t* name)
     return {};
 }
 
-// PATH as Windows has it now. The game keeps the PATH from when its launcher started, so a tool installed since isn't in it.
-inline std::wstring savedPath(HKEY root, const wchar_t* key) {
-    DWORD bytes = 0;
-    if (RegGetValueW(root, key, L"Path", RRF_RT_REG_SZ, nullptr, nullptr, &bytes) != ERROR_SUCCESS || bytes < sizeof(wchar_t)) return {};
-    std::wstring out(bytes / sizeof(wchar_t) + 1, L'\0');
-    bytes = static_cast<DWORD>(out.size() * sizeof(wchar_t));
-    if (RegGetValueW(root, key, L"Path", RRF_RT_REG_SZ, nullptr, out.data(), &bytes) != ERROR_SUCCESS) return {};
-    out.resize(wcsnlen(out.c_str(), out.size()));
-    return out;
-}
+// The tools setup downloaded, in ViceWave's own folder. Nowhere else on the PC is looked at.
+inline std::wstring executable(const wchar_t* name) { return checkFileInDir(toolsFolder(), name); }
 
-inline std::wstring findInPaths(const std::wstring& paths, const wchar_t* name) {
-    for (size_t at = 0; at < paths.size();) {
-        const auto end = std::min(paths.find(L';', at), paths.size());
-        auto dir = paths.substr(at, end - at);
-        at = end + 1;
-        dir.erase(std::remove(dir.begin(), dir.end(), L'"'), dir.end());
-        if (dir.size() < 3 || (dir[1] != L':' && dir[0] != L'\\')) continue;   // full paths only
-        if (auto found = checkFileInDir(dir, name); !found.empty()) return found;
-    }
-    return {};
-}
-
-inline std::vector<std::wstring> subfolders(const std::wstring& dir, const wchar_t* pattern) {
-    std::vector<std::wstring> out;
-    WIN32_FIND_DATAW data{};
-    const HANDLE find = FindFirstFileW((dir + L"\\" + pattern).c_str(), &data);
-    if (find == INVALID_HANDLE_VALUE) return out;
-    do {
-        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && data.cFileName[0] != L'.') out.push_back(dir + L"\\" + data.cFileName);
-    } while (FindNextFileW(find, &data));
-    FindClose(find);
-    return out;
-}
-
-// WinGet's own package folders: without the right to make links it puts nothing in WinGet/Links.
-inline std::wstring findInWinget(const std::wstring& packages, const wchar_t* name) {
-    for (const wchar_t* pattern : {L"*yt-dlp*", L"*ffmpeg*"}) {
-        for (const auto& package : subfolders(packages, pattern)) {
-            if (auto found = checkFileInDir(package, name); !found.empty()) return found;
-            for (const auto& sub : subfolders(package, L"*")) {
-                if (auto found = checkFileInDir(sub, name); !found.empty()) return found;
-                if (auto found = checkFileInDir(sub + L"\\bin", name); !found.empty()) return found;
-            }
-        }
-    }
-    return {};
-}
-
-// Setup looks in the same places (FindToolOnPath): keep the two alike, or it says "installed" and the game doesn't.
-inline std::wstring executable(const wchar_t* name) {
-    if (const auto tools = toolsFolder(); !tools.empty()) {
-        if (auto found = checkFileInDir(tools, name); !found.empty()) return found;
-    }
-    if (const auto paths = envVar(L"PATH"); !paths.empty()) {
-        std::wstring result(32768, L'\0');
-        const auto size = SearchPathW(paths.c_str(), name, nullptr, static_cast<DWORD>(result.size()), result.data(), nullptr);
-        if (size && size < result.size()) { result.resize(size); return result; }
-    }
-    if (auto found = findInPaths(savedPath(HKEY_CURRENT_USER, L"Environment"), name); !found.empty()) return found;
-    if (auto found = findInPaths(savedPath(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"), name); !found.empty()) return found;
-    // Fall back to common Windows package-manager install locations in case PATH is stale.
-    const auto localApp = envVar(L"LOCALAPPDATA");
-    const auto profile = envVar(L"USERPROFILE");
-    const auto progFiles = envVar(L"ProgramFiles");
-    const auto progData = envVar(L"ProgramData");
-    const std::wstring fallbacks[] = {
-        localApp.empty() ? std::wstring{} : localApp + L"\\Microsoft\\WinGet\\Links",
-        localApp.empty() ? std::wstring{} : localApp + L"\\Microsoft\\WindowsApps",
-        profile.empty() ? std::wstring{} : profile + L"\\scoop\\shims",
-        progData.empty() ? std::wstring{} : progData + L"\\chocolatey\\bin",
-        L"C:\\ffmpeg\\bin",
-        progFiles.empty() ? std::wstring{} : progFiles + L"\\ffmpeg\\bin",
-        progFiles.empty() ? std::wstring{} : progFiles + L"\\yt-dlp",
-        localApp.empty() ? std::wstring{} : localApp + L"\\Programs\\yt-dlp",
-    };
-    for (const auto& dir : fallbacks) {
-        if (auto found = checkFileInDir(dir, name); !found.empty()) return found;
-    }
-    return localApp.empty() ? std::wstring{} : findInWinget(localApp + L"\\Microsoft\\WinGet\\Packages", name);
+// Node.js, for the music server helper only.
+inline std::wstring nodeOnPath() {
+    if (auto own = executable(L"node.exe"); !own.empty()) return own;
+    std::wstring result(32768, L'\0');
+    const auto size = SearchPathW(nullptr, L"node.exe", nullptr, static_cast<DWORD>(result.size()), result.data(), nullptr);
+    if (!size || size >= result.size()) return {};
+    result.resize(size);
+    return result;
 }
 
 inline void argument(std::wstring& command, const std::wstring& value) {
@@ -264,10 +193,9 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
     if (!supportedUrl(url)) { message = "Choose a YouTube or YouTube Music HTTPS track link."; return; }
     const auto downloader = executable(L"yt-dlp.exe");
     const auto ffmpeg = executable(L"ffmpeg.exe");
-    if (downloader.empty() || ffmpeg.empty()) {
-        message = downloader.empty() && ffmpeg.empty() ? "YouTube imports need yt-dlp and FFmpeg. Install them from ViceWave setup, Tools." :
-            downloader.empty() ? "yt-dlp.exe wasn't found. Put it in the ViceWaveTools folder beside mods." :
-            "ffmpeg.exe wasn't found. Put it in the ViceWaveTools folder beside mods.";
+    const auto quickjs = executable(L"qjs.exe"), node = executable(L"node.exe");   // YouTube needs one to solve its puzzles
+    if (downloader.empty() || ffmpeg.empty() || (quickjs.empty() && node.empty())) {
+        message = "YouTube tools are missing. Run ViceWave setup and choose to download them (about 140 MB).";
         return;
     }
 
@@ -300,11 +228,15 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
             argument(command, have);
         }
     } else argument(command, L"--no-playlist");
-    const auto node = executable(L"node.exe");
-    if (!node.empty()) {
-        argument(command, L"--js-runtimes");
-        argument(command, L"node:" + node);
+    // Made in a folder of its own and moved over when it's done: the library opens a new song as soon as it sees one, and
+    // the tool couldn't finish it then (a second copy, "song.temp.mp3", was left behind).
+    wchar_t temp[MAX_PATH + 1]{};
+    if (const DWORD length = GetTempPathW(MAX_PATH + 1, temp); length && length <= MAX_PATH) {
+        argument(command, L"--paths");
+        argument(command, std::wstring(L"temp:") + temp + L"ViceWave-download");
     }
+    argument(command, L"--js-runtimes");
+    argument(command, quickjs.empty() ? L"node:" + node : L"quickjs:" + quickjs);
     // YouTube sign-in chosen in setup: allowlist only --cookies / --cookies-from-browser from yt-dlp.conf
     // so untrusted config lines cannot inject --exec or override safety flags.
     if (const auto tools = toolsFolder(); !tools.empty()) {
@@ -357,7 +289,7 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
 
     wholeList = playlistLimit > 0;
     paused = false;
-    launch(downloader, command, folder, "Downloading...", "Import failed. Check the URL and update yt-dlp if needed.");
+    launch(downloader, command, folder, "Downloading...", "Import failed. Check the link, or update the YouTube tools in ViceWave setup.");
 }
 
 inline std::wstring addonFolder() {
@@ -386,7 +318,7 @@ inline void startServer(const wchar_t* kind, const std::wstring& data, const std
         message = "Open or create the Music Folder first.";
         return;
     }
-    const auto node = executable(L"node.exe");
+    const auto node = nodeOnPath();
     if (node.empty()) { message = "Install Node.js on PATH for Plex and Subsonic."; return; }
     const auto install = addonFolder();
     if (install.empty()) { message = "Could not find the server import helper."; return; }
@@ -483,7 +415,7 @@ inline void explainFailure() {
     }
     if (line.empty()) return;
     const auto has = [&](const char* what) { return line.find(what) != std::string::npos; };
-    if (has("403")) snprintf(detail, sizeof detail, "YouTube refused the download. Update yt-dlp (run: yt-dlp -U) and try again.");
+    if (has("403")) snprintf(detail, sizeof detail, "YouTube refused the download. Run ViceWave setup to update the YouTube tools, then try again.");
     else if (has("timed out") || has("getaddrinfo") || has("Unable to connect") || has("Connection"))
         snprintf(detail, sizeof detail, "Couldn't reach YouTube's servers. Check your connection and try again.");
     else if (has("Sign in")) snprintf(detail, sizeof detail, "YouTube wants a sign-in for this video. Choose YouTube sign-in in ViceWave setup.");

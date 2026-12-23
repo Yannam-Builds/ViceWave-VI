@@ -54,7 +54,8 @@ ViceWave itself is GPL-3.0 (LICENSE). Both editions are included:
 Optional external tools installed separately:
   Kerosene with ViceHook: https://github.com/ACDevkit/Kerosene/releases
   yt-dlp: https://github.com/yt-dlp/yt-dlp/releases
-  FFmpeg: https://ffmpeg.org/download.html
+  FFmpeg: https://github.com/GyanD/codexffmpeg/releases
+  QuickJS: https://github.com/quickjs-ng/quickjs/releases
 
 stb_vorbis by Sean Barrett (compiled into both .asi files): payload\licenses\stb_vorbis-LICENSE.txt
 Controller glyphs by Kenney, CC0 (compiled into both .asi files): payload\licenses\Kenney-input-prompts-CC0.txt

@@ -1,4 +1,4 @@
-// ViceHook and Kerosene from their own GitHub releases, and nowhere else: the newest one, checked against the SHA-256
+// ViceHook, Kerosene and the YouTube tools from their own GitHub releases, and nowhere else: the newest one, checked against the SHA-256
 // GitHub lists for it. When GitHub can't be asked, the version ViceWave was tested with, whose SHA-256 is below.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,21 +8,34 @@ import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
-export const needed = { vicehook: '0.29.2', kerosene: '0.14.5-alpha' };
-const repos = { vicehook: '0x000NULL/vicehook', kerosene: 'ACDevkit/Kerosene' };
+// What YouTube imports need, all in <build>\\ViceWaveTools. download and disk are in MB.
+export const importTools = [
+    { part: 'yt-dlp', name: 'yt-dlp', exe: 'yt-dlp.exe', download: 23, disk: 23 },
+    { part: 'ffmpeg', name: 'FFmpeg', exe: 'ffmpeg.exe', download: 114, disk: 106 },
+    { part: 'quickjs', name: 'QuickJS', exe: 'qjs.exe', download: 2, disk: 2 },
+];
+export const needed = { vicehook: '0.29.2', kerosene: '0.14.5-alpha', 'yt-dlp': '2026.12.12', ffmpeg: '9.1', quickjs: '0.18.0' };
+const repos = { vicehook: '0x000NULL/vicehook', kerosene: 'ACDevkit/Kerosene', 'yt-dlp': 'yt-dlp/yt-dlp', ffmpeg: 'GyanD/codexffmpeg', quickjs: 'quickjs-ng/quickjs' };
 const fileName = {
     vicehook: version => 'ViceHook-' + version + '-windows-x64.zip',
     loader: version => 'ViceHook-loader-' + version + '-x64.zip',
     larp: version => 'Kerosene-' + version + '-larp.zip',
     'victory-darner': version => 'Kerosene-' + version + '-victory-darner.zip',
+    'yt-dlp': () => 'yt-dlp.exe',
+    ffmpeg: version => 'ffmpeg-' + version + '-essentials_build.zip',
+    quickjs: () => 'qjs-windows-x86_64.exe',
 };
 const tested = {
     vicehook: 'b259d1b9e0b840665075d0ab5bfd0a53a9cb8e09b28ffa24d266009676b8dd56',
     loader: '7e34e53047e9b10548a04ed6bd7e41703572ba1be6b72ec93abf4ab92b4474c2',
     larp: '499cdbd3e5a0d3d32eba5689a3531c4bdc996dbf641d42320f0de3c4d23463ea',
     'victory-darner': 'ce689909c35354b866cee9a7a6c0a6d971aae7e514cb49cc9e73d9bf37ecb961',
+    'yt-dlp': '4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6',
+    ffmpeg: 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd',
+    quickjs: 'ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7',
 };
-const projectOf = part => part === 'vicehook' || part === 'loader' ? 'vicehook' : 'kerosene';
+const projectOf = part => part === 'loader' ? 'vicehook' : part in repos ? part : 'kerosene';
+const tagOf = (project, version) => (project === 'yt-dlp' || project === 'ffmpeg' ? '' : 'v') + version;
 
 // Whether a script was started by itself. The real path counts: a build folder can be a link to another drive.
 export function startedAs(moduleUrl) {
@@ -39,7 +52,7 @@ export function olderThan(version, than) {
 
 // What a release says about itself: its version, and for each file its address and SHA-256. Null when it isn't usable.
 export function readRelease(project, release) {
-    const version = /^v?(\d+\.\d+\.\d+(?:-[0-9a-z.]+)?)$/i.exec(release?.tag_name ?? '')?.[1];
+    const version = /^v?(\d+\.\d+(?:\.\d+){0,2}(?:-[0-9a-z.]+)?)$/i.exec(release?.tag_name ?? '')?.[1];
     if (!version || release.draft || release.prerelease) return null;
     const files = new Map();
     const from = 'https://github.com/' + repos[project] + '/releases/download/';
@@ -72,7 +85,15 @@ export async function source(part, get = fetch) {
     if (file && !olderThan(release.version, needed[project])) return { version: release.version, ...file };
     const version = needed[project];
     return { version, sha256: tested[part],
-        url: 'https://github.com/' + repos[project] + '/releases/download/v' + version + '/' + fileName[part](version) };
+        url: 'https://github.com/' + repos[project] + '/releases/download/' + tagOf(project, version) + '/' + fileName[part](version) };
+}
+
+async function download(from, file, get) {
+    const response = await get(from.url, { signal: AbortSignal.timeout(900000) });
+    if (!response.ok || !response.body) throw new Error('The download returned HTTP ' + response.status + ': ' + from.url);
+    await pipeline(response.body, fs.createWriteStream(file, { flags: 'wx' }));
+    if (createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== from.sha256)
+        throw new Error('The download failed its SHA-256 check, so nothing was installed: ' + from.url);
 }
 
 // Downloads, checks and unpacks it into a folder of its own, hands that to `use`, and deletes it after.
@@ -81,14 +102,60 @@ export async function withPackage(part, use, get = fetch) {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ViceWave-setup-'));
     try {
         const zip = path.join(work, 'package.zip'), unpacked = path.join(work, 'package');
-        const response = await get(from.url, { signal: AbortSignal.timeout(300000) });
-        if (!response.ok || !response.body) throw new Error('The download returned HTTP ' + response.status + ': ' + from.url);
-        await pipeline(response.body, fs.createWriteStream(zip, { flags: 'wx' }));
-        if (createHash('sha256').update(fs.readFileSync(zip)).digest('hex') !== from.sha256)
-            throw new Error('The download failed its SHA-256 check, so nothing was installed: ' + from.url);
+        await download(from, zip, get);
         unpack(zip, unpacked);
         return await use(unpacked, from.version);
     } finally { fs.rmSync(work, { recursive: true, force: true }); }
+}
+
+// ---- the YouTube tools ----
+
+export const missingTools = folder => importTools.filter(tool => !fs.existsSync(path.join(folder, tool.exe)));
+
+// MB to download, to keep, and to have free while it runs (the ZIP and what comes out of it are both there for a moment).
+export function toolSpace(tools) {
+    const sum = key => tools.reduce((all, tool) => all + tool[key], 0);
+    return { download: sum('download'), disk: sum('disk'), free: sum('download') + sum('disk') + 20 };
+}
+
+// Whether there is a newer yt-dlp than the one in `folder`: YouTube changes often, and an old one stops working.
+export async function newerDownloader(folder, get = fetch) {
+    const has = viceHookDetails(path.join(folder, 'yt-dlp.exe'))?.version;
+    const latest = (await newest('yt-dlp', get))?.version;
+    return has && latest && olderThan(has, latest) ? latest : null;
+}
+
+export async function installTools(folder, tools, step = () => {}, get = fetch) {
+    fs.mkdirSync(folder, { recursive: true });
+    const { free } = toolSpace(tools);
+    const disk = fs.statfsSync(folder), left = Math.floor(disk.bavail * disk.bsize / 1048576);
+    if (left < free) throw new Error('Not enough space: this needs ' + free + ' MB free, and the drive has ' + left + ' MB.');
+    const work = fs.mkdtempSync(path.join(folder, 'download-'));
+    try {
+        for (const tool of tools) {
+            const from = await source(tool.part, get);
+            step(tool, from.version);
+            const got = path.join(work, tool.part), target = path.join(folder, tool.exe);
+            await download(from, got, get);
+            let exe = got;
+            if (from.url.endsWith('.zip')) { exe = path.join(work, tool.exe); unpackOne(got, tool.exe, exe); fs.unlinkSync(got); }
+            try { fs.renameSync(exe, target); }
+            catch (error) {
+                if (['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw new Error(tool.exe + ' is in use. Close the game, then try again.');
+                throw error;
+            }
+        }
+    } finally { fs.rmSync(work, { recursive: true, force: true }); }
+}
+
+// One file out of a ZIP, wherever it is in there.
+function unpackOne(zip, name, target) {
+    if (process.platform !== 'win32') { fs.writeFileSync(target, execFileSync('unzip', ['-p', zip, '*/' + name], { maxBuffer: 1 << 29 })); return; }
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip = [IO.Compression.ZipFile]::OpenRead($env:VW_ZIP); " +
+        "try { $entry = @($zip.Entries | Where-Object { $_.Name -eq $env:VW_NAME })[0]; if (-not $entry) { throw 'not in the ZIP' }; " +
+        '[IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $env:VW_DEST) } finally { $zip.Dispose() }'],
+        { env: { ...process.env, VW_ZIP: zip, VW_NAME: name, VW_DEST: target }, stdio: ['ignore', 'ignore', 'inherit'] });
 }
 
 function unpack(zip, folder) {

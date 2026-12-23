@@ -7,7 +7,7 @@ import { printBanner, terminal } from './installer-banner.mjs';
 import { installRadioIcon, restoreRadioIcon, loadCustomIcon } from './installer-radio-icon.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import * as extras from './installer-extras.mjs';
-import { installViceHook, needed, newest, olderThan, startedAs, viceHookDetails } from './official.mjs';
+import { importTools, installTools, installViceHook, missingTools, needed, newerDownloader, toolSpace, newest, olderThan, startedAs, viceHookDetails } from './official.mjs';
 
 const addon = 'SpotifyRadio.asi';
 const files = { kerosene: addon, standalone: 'ViceWaveStandalone.asi' };
@@ -346,6 +346,35 @@ export function install(game, mods, source, onProgress = () => {}, icon = { mode
     return changed;
 }
 
+// yt-dlp, FFmpeg and QuickJS into ViceWave's own folder, after saying how much space they take.
+async function askTools(ui, answer, prompts, mods) {
+    const folder = extras.toolsFolder(mods);
+    ui.section('YouTube tools (optional)');
+    let tools = missingTools(folder), question = '';
+    if (tools.length) {
+        const space = toolSpace(tools);
+        ui.row('Missing', tools.map(tool => tool.name).join(', '));
+        ui.row('Download', space.download + ' MB');
+        ui.row('Space it takes', space.disk + ' MB (' + space.free + ' MB free while it installs)');
+        ui.row('Goes in', folder);
+        ui.note('Only for downloading songs from YouTube. They come from their official releases and are checked. Nothing else on your PC changes.');
+        question = 'Download them now? [y/N]';
+    } else {
+        const latest = await newerDownloader(folder);
+        if (!latest) { ui.row('YouTube tools', 'ready in ' + folder); return; }
+        tools = importTools.filter(tool => tool.part === 'yt-dlp');
+        ui.row('Newer yt-dlp', latest + ' (' + tools[0].download + ' MB). An old one stops working with YouTube.');
+        question = 'Update it now? [y/N]';
+    }
+    if (!/^y(?:es)?$/i.test(await answer(question))) { ui.note('Skipped. Run setup again when you want them.'); return; }
+    prompts.pause();
+    try {
+        await installTools(folder, tools, (tool, version) => ui.progress('Downloading ' + tool.name + ' ' + version + ' (' + tool.download + ' MB)...'));
+        ui.row('YouTube tools', 'ready');
+    } catch (error) { ui.note('The YouTube tools weren\'t installed: ' + (error?.message || String(error))); }
+    finally { prompts.resume(); }
+}
+
 // The YouTube sign-in step: in setup, and alone through "YouTube Sign-in.bat".
 async function askSignIn(ui, answer, mods) {
     ui.section('YouTube sign-in for imports (optional)');
@@ -437,9 +466,8 @@ async function main() {
         const running = [...new Set([...extras.runningFrom(path.resolve(mods, '..')), ...extras.runningFrom(path.resolve(mods, '..', '..'))])];
         if (running.length) throw new Error('Close the game first (' + running.join(', ') + ' is running), then run setup again.');
         if (signInOnly) {
-            try { extras.refreshToolPath(); } catch {}
-            if (!extras.findImportTool(mods, 'yt-dlp.exe'))
-                throw new Error('Install yt-dlp from https://github.com/yt-dlp/yt-dlp/releases and add it to PATH or ' + extras.toolsFolder(mods));
+            await askTools(ui, answer, prompts, mods);
+            if (!extras.findImportTool(mods, 'yt-dlp.exe')) throw new Error('The sign-in is for the YouTube tools, so download those first.');
             extras.prepareImportFolder(mods);
             await askSignIn(ui, answer, mods);
             return;
@@ -497,23 +525,7 @@ async function main() {
             ui.note('Station appearance is ready for the next launch.');
             return;
         }
-        extras.refreshToolPath();
-        ui.section('Optional YouTube import tools');
-        const missing = extras.importPackages.filter(tool => !extras.findImportTool(mods, tool.exe));
-        if (missing.length) {
-            ui.row('Install through WinGet', missing.map(tool => tool.name).join(' and '));
-            ui.note('Only needed for YouTube imports. Press N to skip and install ViceWave anyway.');
-            if (/^y(?:es)?$/i.test(await answer('Install the missing tools? [y/N]'))) {
-                prompts.pause();
-                try {
-                    for (const tool of missing)
-                        if (!extras.findImportTool(mods, tool.exe)) extras.installImportTool(mods, tool);
-                } catch (error) {
-                    ui.note('Skipped import tools: ' + (error?.message || String(error)));
-                } finally { prompts.resume(); }
-            }
-        }
-        for (const tool of extras.importPackages) ui.row(tool.name, extras.findImportTool(mods, tool.exe) || 'not installed (optional)');
+        await askTools(ui, answer, prompts, mods);
         const old = findOldAddons(mods);
         if (old.length) {
             ui.section('Old Spotify Radio add-on found');

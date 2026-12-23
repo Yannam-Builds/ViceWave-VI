@@ -54,8 +54,6 @@ int main() {
     const auto root = std::wstring(temp) + L"vicewave-find-test", pack = root + L"\\Gyan.FFmpeg_x", build = pack + L"\\ffmpeg-8-full_build", bin = build + L"\\bin";
     for (const auto& dir : {root, pack, build, bin}) CreateDirectoryW(dir.c_str(), nullptr);
     CloseHandle(CreateFileW((bin + L"\\ffmpeg.exe").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr));
-    check(online_import::findInWinget(root, L"ffmpeg.exe") == bin + L"\\ffmpeg.exe" && online_import::findInWinget(root, L"yt-dlp.exe").empty(), "found in WinGet's package folder");
-    check(online_import::findInPaths(L"relative;;\"" + bin + L"\"", L"ffmpeg.exe") == bin + L"\\ffmpeg.exe", "found in a quoted PATH entry");
     const auto deep = root + L"\\Gyan.FFmpeg_x\\ffmpeg-8";
     check(uncutFolder(deep, build) == build && uncutFolder(pack, build) == pack && uncutFolder(deep, build + L"no") == deep, "a folder the menu cut is made whole");
     CloseHandle(CreateFileW((bin + L"\\x [dQw4w9WgXcQ].mp3").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr));
@@ -63,10 +61,6 @@ int main() {
     DeleteFileW((bin + L"\\x [dQw4w9WgXcQ].mp3").c_str());
     DeleteFileW((bin + L"\\ffmpeg.exe").c_str());
     for (const auto& dir : {bin, build, pack, root}) RemoveDirectoryW(dir.c_str());
-    check(!online_import::savedPath(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment").empty(), "Windows' saved PATH is read");
-    printf("  here: %ls | %ls\n", online_import::executable(L"yt-dlp.exe").c_str(), online_import::executable(L"ffmpeg.exe").c_str());
-    SetEnvironmentVariableW(L"PATH", L"C:\\Windows");
-    printf("  with an old PATH: %ls | %ls\n", online_import::executable(L"yt-dlp.exe").c_str(), online_import::executable(L"ffmpeg.exe").c_str());
     printf("%d failure(s)\n", bad);
     return bad;
 }

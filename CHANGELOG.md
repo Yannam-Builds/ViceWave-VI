@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.3
+
+- **Setup downloads the YouTube tools for you**: yt-dlp, FFmpeg and QuickJS, from their official releases, after telling you how much space they take. They go in ViceWave's own folder, and the game looks nowhere else on your PC. No WinGet and no PATH. If you have them from an earlier version, run setup once and let it download them.
+- **Fixed**: YouTube downloads could fail on PCs without Node.js.
+- **Fixed**: importing left a second copy of some songs in your library. The old copies are hidden now.
+
 ## 2.0.2
 
 - **Playlists up to 2,000 songs**, from 200. Songs you already have are skipped, so a long playlist can go on where it stopped. When YouTube refuses more for now, ViceWave stops and says so instead of failing song after song.

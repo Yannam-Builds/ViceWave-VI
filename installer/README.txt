@@ -1,4 +1,4 @@
-ViceWave 2.0.2
+ViceWave 2.0.3
 ==============
 
 REQUIREMENTS: READ THIS FIRST
@@ -17,7 +17,8 @@ REQUIREMENTS: READ THIS FIRST
 - Standalone Edition needs no Kerosene, only ViceHook.
 - VISE builds (LARP More Better, Kelvaroq): the radio works. The phone app
   and the headphones it puts on need the real ViceHook.
-- YouTube downloads need yt-dlp and FFmpeg. Setup offers to install both.
+- YouTube downloads need yt-dlp, FFmpeg and QuickJS. Setup downloads them for
+  you: 139 MB, and 131 MB of space (290 MB free while it installs).
 - Spotify, a browser or another app: nothing to set up. ViceWave moves the
   app to a spare Windows sound output by itself and puts it back when you
   pause or quit. Your PC only has to have a spare one, such as a monitor
@@ -114,11 +115,10 @@ packet-index approach comes from the custom radio work by kunaiss and masterswor
 
 YouTube imports
 ---------------
-Use Kerosene > ViceWave > Import Music. Setup checks yt-dlp and FFmpeg before
-installing ViceWave. It searches Windows PATH and <build>\ViceWaveTools.
-Manual downloads are available from https://github.com/yt-dlp/yt-dlp/releases
-and https://ffmpeg.org/download.html. Keep the FFmpeg DLLs and ffprobe beside
-ffmpeg.exe when using a shared build. Download Status shows import errors.
+Use Kerosene > ViceWave > Import Music. Setup downloads yt-dlp, FFmpeg and
+QuickJS into <build>\ViceWaveTools, beside your mods folder. ViceWave only
+looks there, not in Windows PATH. If downloads stop working, run setup again:
+it offers a newer yt-dlp. Download Status shows import errors.
 
 YouTube sign-in is only needed when an import says YouTube wants one (a bot
 check or an age-restricted video). Run "YouTube Sign-in.bat". Chrome and Edge

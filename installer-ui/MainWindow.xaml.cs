@@ -755,6 +755,18 @@ namespace ViceWaveStudio
                 string edText = Strings.T(key);
                 if (!string.IsNullOrEmpty(backup)) edText += Strings.T("MsgBackedUp");
                 ReportOp(fromManage, edText, false, true);
+
+                // The YouTube tools, once ViceWave itself is in: without them only the imports are missing.
+                var tools = OfficialReleases.MissingTools(target);
+                if (tools.Count > 0)
+                {
+                    try
+                    {
+                        if (await DownloadToolsAsync(target, tools, msg => ReportOp(fromManage, msg, false)))
+                            ReportOp(fromManage, edText + " " + Strings.T("MsgToolsReady"), false, true);
+                    }
+                    catch (Exception ex) { ReportOp(fromManage, edText + " " + ex.Message, true); }
+                }
             }
             catch (Exception ex)
             {
@@ -960,24 +972,22 @@ namespace ViceWaveStudio
 
         private void RefreshToolStatus()
         {
-            string target = _selected?.TargetDir;
-            bool hasYt = ViceWaveInstaller.FindToolOnPath("yt-dlp.exe", target);
-            bool hasFf = ViceWaveInstaller.FindToolOnPath("ffmpeg.exe", target);
-            if (hasYt && hasFf)
-            {
-                ToolsDepStatus.Text = Strings.T("ToolDepsInstalled");
-                BtnInstallDeps.IsEnabled = false;
-                BtnInstallDeps.Content = Strings.T("BtnInstalled");
-            }
-            else
-            {
-                var missing = new List<string>();
-                if (!hasYt) missing.Add("yt-dlp");
-                if (!hasFf) missing.Add("FFmpeg");
-                ToolsDepStatus.Text = Strings.F("ToolDepsMissing", string.Join(", ", missing));
-                BtnInstallDeps.IsEnabled = true;
-                BtnInstallDeps.Content = Strings.T("BtnInstallWinget");
-            }
+            var missing = _selected == null ? new List<ImportTool>(OfficialReleases.ImportTools) : OfficialReleases.MissingTools(_selected.TargetDir);
+            OfficialReleases.Space(missing, out int download, out int disk, out int free);
+            ToolsDepStatus.Text = missing.Count == 0 ? Strings.T("ToolDepsInstalled")
+                : Strings.F("ToolDepsMissing", string.Join(", ", missing.ConvertAll(tool => tool.Name)), download, disk, free);
+            BtnInstallDeps.Content = Strings.T(missing.Count == 0 ? "BtnToolsUpdate" : "BtnToolsDownload");
+            BtnInstallDeps.IsEnabled = _selected != null && !_busy;
+        }
+
+        // Asks first, with the space they take. True when they were downloaded.
+        private async Task<bool> DownloadToolsAsync(string target, List<ImportTool> tools, Action<string> say)
+        {
+            OfficialReleases.Space(tools, out int download, out int disk, out int free);
+            string text = Strings.F("AskTools", string.Join(", ", tools.ConvertAll(tool => tool.Name)), download, disk, free, OfficialReleases.ToolsFolder(target));
+            if (MessageBox.Show(this, text, Strings.T("AskToolsTitle"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return false;
+            await Task.Run(() => OfficialReleases.InstallToolsAsync(target, tools, msg => SafeUi(() => say(msg))));
+            return true;
         }
 
         private async Task CheckForUpdatesAsync(bool silent)
@@ -1105,46 +1115,37 @@ namespace ViceWaveStudio
 
         private async void InstallImportTools_Click(object sender, RoutedEventArgs e)
         {
+            if (_busy || _selected == null) return;
+            string target = _selected.TargetDir;
+            void Say(string text, string brush)
+            {
+                ToolsStatusText.Text = text;
+                ToolsStatusText.Foreground = (Brush)FindResource(brush);
+            }
+            _busy = true;
+            RefreshManageCard();
             BtnInstallDeps.IsEnabled = false;
-            ToolsStatusText.Text = Strings.T("MsgWingetRunning");
-            ToolsStatusText.Foreground = (Brush)FindResource("TextSecondary");
+            Say(Strings.T("MsgToolsChecking"), "TextSecondary");
             try
             {
-                string target = _selected?.TargetDir;
-                string wingetExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe");
-                if (!File.Exists(wingetExe)) wingetExe = "winget.exe";
-
-                bool allOk = await Task.Run(() =>
+                var tools = OfficialReleases.MissingTools(target);
+                if (tools.Count == 0)
                 {
-                    bool ok = true;
-                    if (!ViceWaveInstaller.FindToolOnPath("ffmpeg.exe", target))
-                    {
-                        using (var p = Process.Start(new ProcessStartInfo(wingetExe, "install --id Gyan.FFmpeg --exact --source winget --no-upgrade") { UseShellExecute = true }))
-                        {
-                            p?.WaitForExit();
-                            if (p == null || p.ExitCode != 0) ok = false;
-                        }
-                    }
-                    if (!ViceWaveInstaller.FindToolOnPath("yt-dlp.exe", target))
-                    {
-                        using (var p = Process.Start(new ProcessStartInfo(wingetExe, "install --id yt-dlp.yt-dlp --exact --source winget --no-upgrade") { UseShellExecute = true }))
-                        {
-                            p?.WaitForExit();
-                            if (p == null || p.ExitCode != 0) ok = false;
-                        }
-                    }
-                    return ok;
-                });
-                ToolsStatusText.Text = Strings.T(allOk ? "MsgWingetDone" : "MsgWingetFailed");
-                ToolsStatusText.Foreground = (Brush)FindResource(allOk ? "SuccessBrush" : "ErrorBrush");
+                    if (await OfficialReleases.NewerDownloaderAsync(target) == null) { Say(Strings.T("MsgToolsCurrent"), "SuccessBrush"); return; }
+                    tools.Add(OfficialReleases.ImportTools[0]);
+                }
+                bool done = await DownloadToolsAsync(target, tools, msg => Say(msg, "TextSecondary"));
+                Say(done ? Strings.T("MsgToolsReady") : "", "SuccessBrush");
             }
             catch (Exception ex)
             {
-                ToolsStatusText.Text = ex.Message;
-                ToolsStatusText.Foreground = (Brush)FindResource("ErrorBrush");
+                Say(ex.Message, "ErrorBrush");
             }
             finally
             {
+                _busy = false;
+                UpdateDetectionCard();
+                RefreshManageCard();
                 RefreshToolStatus();
             }
         }

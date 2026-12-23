@@ -111,7 +111,11 @@ Set **Player** to **Local Files** and pick a folder under **Music Library > Musi
 
 The quickest way is **Add a link** in the [phone app](#phone-app). From the menu: open **Import Music**, paste a single YouTube or YouTube Music track URL and choose **Download to Music Folder**. Completed MP3s go in the music folder's `Online` subfolder and appear in Local Files on their own. **Cancel Download** stops it, and **Download Status** says what happened, including why a download failed (YouTube refused it, a sign-in is needed, the video is unavailable, a timeout, or the file is too big).
 
-Setup checks [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) and [FFmpeg](https://ffmpeg.org/download.html) before installing the add-on. Copies on Windows PATH, from WinGet, or in `<build>\ViceWaveTools` (beside your mods folder, not in it) are used.
+Downloads need three programs: [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases), [FFmpeg](https://github.com/GyanD/codexffmpeg/releases) and [QuickJS](https://github.com/quickjs-ng/quickjs/releases), which YouTube needs since late 2025. Both setups download them from their official releases into `<build>\ViceWaveTools`, beside your mods folder, and tell you the size first: a 139 MB download that takes 131 MB, with 290 MB free while it installs. ViceWave looks only in that folder, so copies elsewhere on your PC aren't used.
+
+By hand: put `yt-dlp.exe`, `ffmpeg.exe` and `qjs.exe` (rename `qjs-windows-x86_64.exe`) in `ViceWaveTools`.
+
+If downloads stop working, YouTube has usually changed something. Run setup again and take the newer yt-dlp it offers.
 
 If YouTube asks for a sign-in (a bot check or an age-restricted video), run **YouTube Sign-in.bat**. Chrome and Edge lock their cookies, so sign in with Firefox, or save a youtube.com cookies file. A spare Google account is safer.
 

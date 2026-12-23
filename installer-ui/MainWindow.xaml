@@ -464,9 +464,9 @@
                             <!-- YouTube import tools -->
                             <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="16,12">
                                 <DockPanel LastChildFill="True">
-                                    <Button x:Name="BtnInstallDeps" DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Content="Install via WinGet" MinWidth="136" Click="InstallImportTools_Click"/>
+                                    <Button x:Name="BtnInstallDeps" DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Content="Download" MinWidth="136" Click="InstallImportTools_Click"/>
                                     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                                        <TextBlock x:Name="ToolDepsTitle" Text="YouTube import tools" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                        <TextBlock x:Name="ToolDepsTitle" Text="YouTube tools" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
                                         <TextBlock x:Name="ToolsDepStatus" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </DockPanel>

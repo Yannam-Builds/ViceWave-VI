@@ -876,6 +876,20 @@ void wheelSeek(unsigned char trigger, unsigned long long now, unsigned long long
     }
 }
 
+// Names the part of a frame that held the game up, in the log. step("name") starts a part and ends the one before.
+void step(const char* name, int detail = -1) {
+    static const char* part = nullptr;
+    static int partDetail = -1;
+    static ULONGLONG since = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (part && now - since >= 200) {
+        char line[160];
+        if (partDetail >= 0) snprintf(line, sizeof line, "vicewave: slow: %s %d took %llu ms", part, partDetail, now - since);
+        else snprintf(line, sizeof line, "vicewave: slow: %s took %llu ms", part, now - since);
+        logInfo(line);
+    }
+    part = name; partDetail = detail; since = now;
+}
 bool gameFocused() {
     DWORD pid = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);
@@ -1216,6 +1230,8 @@ void handStationBack() {
 
 void KEROSENE_CALL onTick(void*, double dt) {
     g_clock += dt;
+    struct End { ~End() { step(nullptr); } } end;
+    step("update check");
     {
         char upMsg[160];
         if (update_check::consumeToast(upMsg, sizeof upMsg)) {
@@ -1223,13 +1239,16 @@ void KEROSENE_CALL onTick(void*, double dt) {
             toast(upMsg);
         }
     }
+    step("import poll");
     if (online_import::poll()) {
         char line[260];
         snprintf(line, sizeof line, "vicewave: import: %s", online_import::status());
         logInfo(line);
         downloads::ended();
     }
+    step("window size");
     if (g_clock - g_winCheck > 2.0) { g_winCheck = g_clock; readWindow(); }
+    step("station");
     keepStockQuiet();
     if (g_station.hasCarrier() && safeNow()) {
         std::uint32_t ids[8]{};
@@ -1248,6 +1267,7 @@ void KEROSENE_CALL onTick(void*, double dt) {
             logInfo(line);
         }
     }
+    step("wheel and keys");
 #ifdef VICEWAVE_STANDALONE
     if (!standaloneEditorBlocking()) {
         trackWheelHold(GetTickCount64());
@@ -1262,6 +1282,7 @@ void KEROSENE_CALL onTick(void*, double dt) {
     if (g_enabled && g_keyboard) readKeyboard();
 #endif
     phoneTick(GetTickCount64());
+    step("card and lyrics");
     drawCard();
     const auto now = GetTickCount64();
     if ((g_style == 1 && viceWheelOpen(now) != g_fxLast.wheelActive) ||
@@ -1277,7 +1298,9 @@ void KEROSENE_CALL onTick(void*, double dt) {
     g_timer += dt;
     if (g_timer < 0.25) return;
     g_timer = 0;
+    step("rules");
     rules();
+    step("card state");
     pushCard();
     for (const auto& line : vicefx::takeLog()) logInfo(line.c_str());
 }
@@ -1287,6 +1310,7 @@ void rules() {
         startLibrary();
         g_libraryStatus = player::status();
     }
+    step("rules: player state");
     const media::State st = sourceState();
     if (std::strcmp(st.title, g_st.title) || std::strcmp(st.artist, g_st.artist) || st.status != g_st.status)
         native_listening::publishTrack(st.status == media::NOT_RUNNING ? "" : st.title,
@@ -1294,6 +1318,7 @@ void rules() {
     if (g_nativeReady && viceWheelOpen(GetTickCount64()))
         native_listening::refreshLiveTrack();
     g_st = st;
+    step("rules: lyrics");
     const bool lyricsWanted = (g_showLyrics && mediaHere()) || phone_app::open();
     if (g_enabled && lyricsWanted && g_onlineLyrics && st.posMs >= 0 &&
         (!localSource() || !g_libraryStatus.hasLyrics)) {
@@ -1307,6 +1332,7 @@ void rules() {
         }
     }
     if (lyricsWanted) readWords();
+    step("rules: the rest");
     if (st.status != g_lastStatus || strcmp(st.track, g_lastTrack) != 0) {
         g_lastStatus = st.status;
         if (mediaHere()) g_showUntil = g_clock + 5.0;
@@ -2847,6 +2873,7 @@ void phoneAction(const phone_ui::Action& action) {
     g_timer = 1.0;   // the rules run this frame, so the screen follows at once
 }
 void phoneTick(unsigned long long now) {
+    step("phone: start");
     if (!g_iconTried && !g_libraryData.empty()) {
         g_iconTried = true;
         std::wstring logo;
@@ -2860,18 +2887,22 @@ void phoneTick(unsigned long long now) {
         g_phoneTried = true;
         phone_app::start(logInfo);
     }
+    step("phone: app");
     phone_app::Input input;
     Pad pad{};
     if (g_getPad && g_getPad(&pad)) input.buttons = pad.buttons;
     input.keyboard = gameFocused();
     phone_app::tick(now, input);
     phone_ui::Action action;
-    while (phone_app::take(action)) phoneAction(action);
+    while (phone_app::take(action)) { step("phone: pressed", static_cast<int>(action.act)); phoneAction(action); }
+    step("phone: downloads");
     if (downloads::pending() && g_clock >= g_downloadsAt) {   // they go on with the phone put away
         g_downloadsAt = g_clock + .4;
         downloads::tick(g_libraryFolder, g_playlistLimit);
     }
+    step("phone: lists");
     if (phone_app::wantsModel(now)) phone_app::setModel(phoneModel());
+    step("phone: headphones");
     headphonesTick();
 }
 
@@ -4087,7 +4118,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
 
     // ---- Import Music ----
     api->add_text_input(c, importPage, "Track Link", "Copy a YouTube or YouTube Music link on your PC, then paste it here. Long ones look cut off, but the whole link is used.", "Track URL", "", onImportUrl, nullptr);
-    api->add_action(c, importPage, "Download to Music Folder", "Download one track with yt-dlp and FFmpeg. The library picks it up automatically.", onImportTrack, nullptr);
+    api->add_action(c, importPage, "Download to Music Folder", "Download one track. The library picks it up by itself. Needs the YouTube tools from ViceWave setup.", onImportTrack, nullptr);
     api->add_action(c, importPage, "Cancel Download", "Stop the current download.", onCancelImport, nullptr);
     api->add_info(c, importPage, "Download Status", "Online imports are optional. Local Files works offline.", txtImport, nullptr);
     exp(api->add_action(c, importPage, "Import Playlist", "Download a playlist link into the Music Folder, up to Playlist Track Limit tracks.", onImportPlaylist, nullptr));

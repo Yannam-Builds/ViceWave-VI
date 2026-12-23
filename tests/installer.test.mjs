@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,7 +8,7 @@ import { detectBuildName, discover, inspect, installAddon, findOldAddons, backup
 import { keroseneTarget } from '../installer/installer-extras.mjs';
 import { uninstallPlan, uninstall, buildReport, iconFiles } from '../installer/installer-tools.mjs';
 import { installRadioIcon, radioIconMatches } from '../installer/installer-radio-icon.mjs';
-import { forget, olderThan, readRelease, replaceFile, source, startedAs, withPackage } from '../installer/official.mjs';
+import { forget, importTools, installTools, missingTools, olderThan, toolSpace, readRelease, replaceFile, source, startedAs, withPackage } from '../installer/official.mjs';
 import { iniValue, setMusicFolder, musicFolder } from '../installer/installer-extras.mjs';
 import { deflateSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
@@ -232,6 +233,37 @@ test('official releases: newest one, only from its own repository, only with the
     assert.equal(fallback.version, '0.29.2');
     assert.match(fallback.url, /^https:\/\/github\.com\/0x000NULL\/vicehook\/releases\/download\/v0\.29\.2\//);
     forget();
+});
+
+test('the YouTube tools: only the missing ones, checked, all in one folder', async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vicewave-tools-test-'));
+    t.after(() => { forget(); fs.rmSync(dir, {recursive: true, force: true}); });
+    const folder = path.join(dir, 'ViceWaveTools');
+    assert.deepEqual(missingTools(folder).map(tool => tool.exe), ['yt-dlp.exe', 'ffmpeg.exe', 'qjs.exe']);
+    const all = toolSpace(importTools);
+    assert.ok(all.download === 139 && all.disk === 131 && all.free > all.download + all.disk);
+
+    const body = Buffer.from('a program'), sum = createHash('sha256').update(body).digest('hex');
+    const names = {'yt-dlp/yt-dlp': ['2027.01.02', 'yt-dlp.exe'], 'quickjs-ng/quickjs': ['v0.19.0', 'qjs-windows-x86_64.exe']};
+    const web = damaged => async url => {
+        const repo = /repos\/([^/]+\/[^/]+)\/releases/.exec(url)?.[1];
+        if (!repo) return new Response(damaged ? 'something else' : body);
+        const [tag, name] = names[repo];
+        return new Response(JSON.stringify({tag_name: tag, assets: [{name, digest: 'sha256:' + sum,
+            browser_download_url: 'https://github.com/' + repo + '/releases/download/' + tag + '/' + name}]}));
+    };
+    forget();
+    const two = importTools.filter(tool => tool.part !== 'ffmpeg'), seen = [];
+    await assert.rejects(installTools(folder, two, () => {}, web(true)), /SHA-256/);
+    assert.deepEqual(fs.readdirSync(folder), []);
+    await installTools(folder, two, (tool, version) => seen.push(tool.name + ' ' + version), web(false));
+    assert.deepEqual(seen, ['yt-dlp 2027.01.02', 'QuickJS 0.19.0']);
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['qjs.exe', 'yt-dlp.exe']);
+    assert.deepEqual(missingTools(folder).map(tool => tool.name), ['FFmpeg']);
+    forget();
+    const down = async () => new Response('{}', {status: 403});
+    assert.match((await source('ffmpeg', down)).url, /GyanD\/codexffmpeg\/releases\/download\/9\.1\/ffmpeg-9\.1-essentials_build\.zip$/);
+    assert.match((await source('quickjs', down)).url, /\/v0\.18\.0\/qjs-windows-x86_64\.exe$/);
 });
 
 test('replaced files are kept, settings survive, and a linked folder still runs', t => {
