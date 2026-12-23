@@ -7,6 +7,35 @@ enum class Source { None, Car, Headphones, Speaker, Phone };
 
 struct Point { float x, y, z; };
 
+// A phone call or a scripted talk of yours: the music in your headphones makes room for it. The game switches their radio
+// off as a call starts, which can come a moment before the talking is seen, so that alone keeps it down for a while too.
+struct Talk {
+    double now = 0, until = -1;
+    bool was = false;
+    void radioCut(double time) { now = time; if (until < time + 2.5) until = time + 2.5; }
+    bool update(double time, bool talking) {   // true when it changed
+        now = time;
+        if (talking && until < time + 2) until = time + 2;   // over the pause between two lines
+        const bool changed = hushed() != was;
+        was = hushed();
+        return changed;
+    }
+    bool hushed() const { return now < until; }
+    float level() const { return hushed() ? .15f : 1.f; }
+};
+
+// The game plays the headphones' music quieter than Windows does. While the game is about to play it, Windows' way is
+// silent; when the game doesn't come within three seconds, it is heard after all.
+struct Handover {
+    double since = -1;
+    bool silent(double time, bool coming, bool playing) {
+        if (!coming) { since = -1; return false; }
+        if (playing) { since = -1; return true; }
+        if (since < 0) since = time;
+        return time - since < 3;
+    }
+};
+
 inline bool withinRange(Point a, Point b, float radius) {
     const float x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
     return radius > 0 && x*x + y*y + z*z <= radius*radius;

@@ -460,13 +460,16 @@ void mixSamples(const short* input, short* output, UINT32 frames, Mix mix, float
     const float filter = 1.f - std::exp(-6.2831853f * safeCut / sampleRate);
     const float gainL = std::isfinite(mix.left) ? std::clamp(mix.left, 0.f, 2.f) : 0.f;
     const float gainR = std::isfinite(mix.right) ? std::clamp(mix.right, 0.f, 2.f) : 0.f;
+    static thread_local float nowL = 0, nowR = 0;   // gliding to the volume set, in about 50 ms
     float peakIn = 0, peakOut = 0;
     for (UINT32 i = 0; i < frames; ++i) {
+        nowL += (gainL - nowL) * .0004f;
+        nowR += (gainR - nowR) * .0004f;
         const float left = input ? input[2*i] : 0.f;
         const float right = input ? input[2*i+1] : 0.f;
         if (mix.mode == Mode::Emitter) filtered += filter * ((left + right) * .5f - filtered);
-        const float outL = std::clamp((mix.mode == Mode::Emitter ? filtered : left) * gainL, -32768.f, 32767.f);
-        const float outR = std::clamp((mix.mode == Mode::Emitter ? filtered : right) * gainR, -32768.f, 32767.f);
+        const float outL = std::clamp((mix.mode == Mode::Emitter ? filtered : left) * nowL, -32768.f, 32767.f);
+        const float outR = std::clamp((mix.mode == Mode::Emitter ? filtered : right) * nowR, -32768.f, 32767.f);
         output[2*i] = static_cast<short>(std::lround(outL));
         output[2*i+1] = static_cast<short>(std::lround(outR));
         peakIn = std::max(peakIn, std::max(std::abs(left), std::abs(right)));

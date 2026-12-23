@@ -132,8 +132,8 @@ inline void cancel() {
     stopping = true;
     if (HINTERNET s = session.exchange(nullptr)) WinHttpCloseHandle(s);
 }
-// The body on 200. status: the HTTP code, 0 when the server wasn't reached.
-inline std::string get(const wchar_t* server, const std::wstring& path, DWORD& status) {
+// The body on 200. status: the HTTP code, 0 when the server wasn't reached. post: JSON to send, or null to only ask.
+inline std::string get(const wchar_t* server, const std::wstring& path, DWORD& status, const std::string* post = nullptr) {
     status = 0;
     struct Handle { HINTERNET h; ~Handle() { if (h) WinHttpCloseHandle(h); } };
     if (stopping || !net::allowed()) return {};
@@ -141,16 +141,19 @@ inline std::string get(const wchar_t* server, const std::wstring& path, DWORD& s
         HINTERNET s = WinHttpOpen(L"ViceWave", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!s) return {};
         WinHttpSetTimeouts(s, 4000, 4000, 4000, 4000);
-        session = s;
+        HINTERNET none = nullptr;
+        if (!session.compare_exchange_strong(none, s)) WinHttpCloseHandle(s);   // two threads may ask at once
         if (stopping) { cancel(); return {}; }
     }
     const Handle host{WinHttpConnect(session, server, INTERNET_DEFAULT_HTTPS_PORT, 0)};
     if (!host.h) return {};
-    const Handle request{WinHttpOpenRequest(host.h, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)};
+    const Handle request{WinHttpOpenRequest(host.h, post ? L"POST" : L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)};
     if (!request.h) return {};
     DWORD never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER, size = sizeof status;
     WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &never, sizeof never);
-    if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+    const DWORD length = post ? static_cast<DWORD>(post->size()) : 0;
+    if (!WinHttpSendRequest(request.h, post ? L"Content-Type: application/json\r\nOrigin: https://music.youtube.com" : WINHTTP_NO_ADDITIONAL_HEADERS,
+            post ? static_cast<DWORD>(-1) : 0, post ? const_cast<char*>(post->data()) : WINHTTP_NO_REQUEST_DATA, length, length, 0) ||
         !WinHttpReceiveResponse(request.h, nullptr) ||
         !WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &size, nullptr)) { status = 0; return {}; }
     std::string body;

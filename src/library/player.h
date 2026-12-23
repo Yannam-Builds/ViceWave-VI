@@ -4,6 +4,7 @@
 #pragma once
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "synced_lyrics.h"
@@ -70,6 +71,16 @@ void seekTo(double seconds);
 // Plays a song now. `scope` limits the queue to these ids (one artist or album); empty is the whole library.
 // id -1: starts the scope from its first song (shuffled when shuffle is on).
 void playSong(int id, std::vector<int> scope = {});
+// Plays a file from outside the library now (a song found by the phone's search); the queue goes on after it.
+// cuts: parts of it to leave out, from and to in seconds, in order; lengths and places are then those of what is left.
+struct File {
+    std::wstring path, cover;
+    std::string title, artist;
+    std::vector<std::pair<double, double>> cuts;
+};
+void playFile(const File& file);
+void queueFile(const File& file);   // after the one playing now, and those queued like this before
+void holdFiles(bool on);            // more of them are coming: when the last one ends, wait for the next
 void playQueued(int id);         // jumps to a song already in the queue
 std::shared_ptr<const std::vector<SongInfo>> library();   // the same pointer until the library changes; never null
 Queue queue();

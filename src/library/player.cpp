@@ -325,6 +325,56 @@ std::unique_ptr<Decoder> openDecoder(const std::wstring& path) {
     return nullptr;
 }
 
+// A song without some of its parts, as if the file never had them.
+class CutDecoder : public Decoder {
+    std::unique_ptr<Decoder> inner;
+    std::vector<std::pair<double, double>> cuts;
+    size_t at = 0;
+    double pos = 0;               // in the file
+public:
+    CutDecoder(std::unique_ptr<Decoder> d, const std::vector<std::pair<double, double>>& parts) : inner(std::move(d)) {
+        const double total = inner->length();
+        for (auto c : parts) {
+            c.first = std::max(c.first, cuts.empty() ? 0.0 : cuts.back().second);
+            if (total > 0) c.second = std::min(c.second, total);
+            if (c.second - c.first >= .5) cuts.push_back(c);
+        }
+        double left = total;
+        for (const auto& c : cuts) left -= c.second - c.first;
+        if (total > 0 && left < 20) cuts.clear();   // that would be most of the song: not believable
+    }
+    size_t read(short* out, size_t frames) override {
+        size_t done = 0;
+        while (done < frames) {
+            size_t want = frames - done;
+            if (at < cuts.size()) {
+                const double until = cuts[at].first - pos;
+                if (until * kRate < 1) {
+                    pos = cuts[at++].second;
+                    if ((inner->length() > 0 && pos > inner->length() - .3) || !inner->seek(pos)) return done;   // nothing after it
+                    continue;
+                }
+                want = std::min(want, size_t(until * kRate));
+            }
+            const size_t got = inner->read(out + done * 2, want);
+            if (!got) break;
+            done += got;
+            pos += double(got) / kRate;
+        }
+        return done;
+    }
+    bool seek(double t) override {
+        for (at = 0; at < cuts.size() && t >= cuts[at].first; ++at) t += cuts[at].second - cuts[at].first;
+        pos = t;
+        return inner->seek(t);
+    }
+    double length() const override {
+        double left = inner->length();
+        if (left > 0) for (const auto& c : cuts) left -= c.second - c.first;
+        return left;
+    }
+};
+
 // ---- the library -----------------------------------------------------------------------------------------------------------
 struct Song {
     std::wstring path, cover;
@@ -334,6 +384,8 @@ struct Song {
     double seconds = 0;
     unsigned long long size = 0, modified = 0, lyricsAt = 0;   // of the file and its .lrc when they were read
     bool tagged = false;          // the file names itself
+    bool guest = false;           // not in the library: playFile's
+    std::vector<std::pair<double, double>> cuts;   // of a guest: left out
 };
 
 Mood moodFromPath(const std::wstring& root, const std::wstring& full) {
@@ -510,6 +562,7 @@ public:
     std::mt19937 rng{std::random_device{}()};
     bool ready = false, shuffle = true;
     std::atomic<bool> playing{true};
+    bool hold = false, waiting = false;   // for the next searched song
     int repeatLeft = -1;                  // -1 off, 0 forever, n more plays
     std::map<std::wstring, Loudness> loud;   // lower-case path -> measurement
     std::deque<std::wstring> toMeasure;
@@ -544,18 +597,20 @@ public:
     // ---- queue ----
     void recountMoods() {
         for (int& c : moodCounts) c = 0;
-        for (const auto& s : songs) if (!s.path.empty()) ++moodCounts[static_cast<int>(s.mood)];
+        for (const auto& s : songs) if (!s.path.empty() && !s.guest) ++moodCounts[static_cast<int>(s.mood)];
     }
     bool anyMoodFolders() const {
         return moodCounts[1] > 0 || moodCounts[2] > 0 || moodCounts[3] > 0 || moodCounts[4] > 0;
     }
     Mood effectiveMood() const {
         if (!scope.empty()) return Mood::Normal;   // your own pick wins over the mood folders
+        if (guest(decSong)) return activeMood;     // and so does a song from the search, until it ends
         if (!cfg.dynamicMood || requestedMood == Mood::Normal) return Mood::Normal;
         return moodCounts[static_cast<int>(requestedMood)] > 0 ? requestedMood : Mood::Normal;
     }
+    bool guest(int song) const { return song >= 0 && song < int(songs.size()) && songs[size_t(song)].guest; }
     bool matchesActiveMood(const Song& s) const {
-        if (s.path.empty()) return false;
+        if (s.path.empty() || s.guest) return false;
         if (!scope.empty()) return scope.count(int(&s - songs.data())) > 0;
         return activeMood == Mood::Normal || s.mood == activeMood;
     }
@@ -573,17 +628,21 @@ public:
     void buildOrder(int keepSong) {
         recountMoods();
         activeMood = effectiveMood();
+        std::vector<int> behind;                 // searched songs queued behind the one that stays
+        if (guest(keepSong) && at >= 0 && at < int(order.size())) behind.assign(order.begin() + at + 1, order.begin() + afterGuests());
         order.clear();
         for (int i = 0; i < int(songs.size()); ++i)
             if (matchesActiveMood(songs[i])) order.push_back(i);
         if (order.empty()) {   // safety fallback if the mood folder or the picked songs are gone
             scope.clear();
             activeMood = Mood::Normal;
-            for (int i = 0; i < int(songs.size()); ++i) if (!songs[i].path.empty()) order.push_back(i);
+            for (int i = 0; i < int(songs.size()); ++i) if (!songs[i].path.empty() && !songs[i].guest) order.push_back(i);
         }
         if (shuffle) std::shuffle(order.begin(), order.end(), rng);
         else std::sort(order.begin(), order.end(), [&](int a, int b) { return lower(songs[a].path) < lower(songs[b].path); });
         at = -1;
+        order.insert(order.begin(), behind.begin(), behind.end());
+        if (guest(keepSong)) order.insert(order.begin(), keepSong);   // still playing: the rest comes after it
         if (keepSong >= 0) {
             auto it = std::find(order.begin(), order.end(), keepSong);
             if (it != order.end()) {
@@ -595,13 +654,14 @@ public:
     void addToOrder(int song) {                 // a new file: joins the part still to come, the rest keeps its order
         if (!matchesActiveMood(songs[song])) return;
         if (!shuffle) {
-            order.push_back(song);
-            const int cur = at >= 0 && at < int(order.size()) ? order[at] : -1;
-            std::sort(order.begin(), order.end(), [&](int a, int b) { return lower(songs[a].path) < lower(songs[b].path); });
-            at = cur >= 0 ? int(std::find(order.begin(), order.end(), cur) - order.begin()) : -1;
+            const auto name = lower(songs[song].path);
+            const int place = int(std::find_if(order.begin(), order.end(),
+                [&](int o) { return !songs[o].guest && lower(songs[o].path) > name; }) - order.begin());
+            order.insert(order.begin() + place, song);
+            if (place <= at) ++at;
             return;
         }
-        const int from = std::clamp(at + 1, 0, int(order.size()));
+        const int from = afterGuests();
         std::uniform_int_distribution<int> pick(from, int(order.size()));
         order.insert(order.begin() + pick(rng), song);
     }
@@ -662,7 +722,7 @@ public:
         // gone: drop from the queue (the song decoding finishes)
         bool removed = false;
         for (int i = 0; i < int(songs.size()); ++i) {
-            if (songs[i].path.empty() || present.count(lower(songs[i].path))) continue;
+            if (songs[i].path.empty() || songs[i].guest || present.count(lower(songs[i].path))) continue;
             byPath.erase(lower(songs[i].path));
             songs[i].path.clear();
             auto it = std::find(order.begin(), order.end(), i);
@@ -733,11 +793,23 @@ public:
     }
 
     // ---- decoding ----
+    static std::unique_ptr<Decoder> openFile(const Song& s) {
+        auto d = openDecoder(s.path);
+        if (d && !s.cuts.empty()) d = std::make_unique<CutDecoder>(std::move(d), s.cuts);
+        return d;
+    }
+    // More searched songs are on their way and the last one here is playing: nothing of yours goes in between.
+    bool holding() const { return hold && repeatLeft < 0 && guest(decSong) && !(at >= 0 && at + 1 < int(order.size()) && guest(order[size_t(at + 1)])); }
+    int afterGuests() const {   // the first place after the song playing and the searched ones queued behind it
+        int i = std::max(at, -1) + 1;
+        while (i < int(order.size()) && guest(order[size_t(i)])) ++i;
+        return i;
+    }
     bool openSong(int place, double offset) {   // at = place; flushes nothing (callers decide)
         for (int tries = 0; tries < int(order.size()) && place >= 0; ++tries) {
             const int song = order[place];
             if (!songs[song].path.empty()) {
-                auto d = openDecoder(songs[song].path);
+                auto d = openFile(songs[song]);
                 if (d) {
                     if (d->length() > 0) songs[song].seconds = d->length();
                     if (offset > 0) d->seek(offset);
@@ -771,6 +843,7 @@ public:
         { std::lock_guard<std::mutex> rg(ringLock); written.store(consumed.load(std::memory_order_relaxed), std::memory_order_relaxed); }
         segs.clear();
         clearNext();
+        waiting = false;
     }
     void jump(int place, double offset) { flush(); dec.reset(); if (place >= 0) openSong(place, offset); }
     int currentSegment() const {   // the song being heard: the last segment that has started
@@ -787,11 +860,12 @@ public:
     }
     bool prepareNext(int forcedPlace = -1) {
         if (nextDec || order.empty()) return nextDec != nullptr;
+        if (forcedPlace < 0 && holding()) return false;
         int place = forcedPlace >= 0 ? forcedPlace : (repeatLeft >= 0 ? at : step(1));
         for (int tries = 0; tries < int(order.size()) && place >= 0; ++tries) {
             const int song = order[place];
             if (!songs[song].path.empty()) {
-                auto d = openDecoder(songs[song].path);
+                auto d = openFile(songs[song]);
                 if (d) {
                     if (d->length() > 0) songs[song].seconds = d->length();
                     nextDec = std::move(d);
@@ -868,6 +942,11 @@ public:
     }
     void fill() {   // decode into the ring while there's room
         if (!playing || order.empty()) return;
+        if (waiting) {
+            if (hold) return;
+            waiting = false;                 // none came after all: your own go on
+            if (!openSong(step(1), 0)) return;
+        }
         if (!dec && !openSong(at >= 0 ? at : step(1), 0)) return;
         short buf[4096 * 2];
         short bufB[4096 * 2];
@@ -943,6 +1022,9 @@ public:
                     dec.reset();
                     const int place = at;
                     if (!openSong(place, 0)) return;
+                } else if (holding()) {
+                    waiting = true;
+                    return;
                 } else {
                     dec.reset();
                     if (!openSong(step(1), 0)) return;
@@ -979,7 +1061,7 @@ public:
         if (!awayFrom) return;
         away = double(now - awayFrom) / 1000;
         awayFrom = 0;
-        if (away < 2) { away = 0; return; }
+        if (away < 2 || guest(decSong)) { away = 0; return; }   // a searched song waits for you: what follows it isn't here yet
         const int si = currentSegment();
         int place = at;
         double pos = si >= 0 ? heardPos(segs[si]) : decPos;
@@ -1004,7 +1086,7 @@ public:
     void saveState() {
         if (!cfg.rememberPosition) return;
         const int si = currentSegment();
-        if (si < 0) return;
+        if (si < 0 || guest(segs[si].song)) return;
         // Written here, as UTF-8: Windows' own .ini calls turn a name in Japanese into question marks.
         FILE* f = nullptr;
         if (_wfopen_s(&f, (stateFile() + L".new").c_str(), L"wb") || !f) return;
@@ -1158,7 +1240,7 @@ public:
             const Loudness l = meter.result();
             std::lock_guard<std::mutex> g(lock);
             loud[lower(path)] = l;
-            saveLoudness(path, l);
+            if (byPath.count(lower(path))) saveLoudness(path, l);   // not a searched song's: its file goes away
         }
         MFShutdown();
         CoUninitialize();
@@ -1287,6 +1369,49 @@ void playQueued(int id) {
         g->jump(int(it - g->order.begin()), 0);
     });
 }
+static int guestOf(const File& f) {   // its place among the songs; made when it is new. On the worker, under the lock.
+    int id = -1;
+    for (int i = 0; i < int(g->songs.size()); ++i) if (g->guest(i) && !_wcsicmp(g->songs[i].path.c_str(), f.path.c_str())) id = i;
+    if (id < 0) {
+        Song s;
+        s.path = f.path;
+        s.guest = true;
+        id = int(g->songs.size());
+        g->songs.push_back(std::move(s));
+    }
+    auto& s = g->songs[size_t(id)];
+    s.title = f.title;
+    s.artist = f.artist;
+    s.cover = f.cover;
+    s.cuts = f.cuts;
+    return id;
+}
+void playFile(const File& f) {
+    post([f] {
+        const int id = guestOf(f);
+        g->clearNext();
+        // In after the song heard now; the ones played like this before leave the queue.
+        for (int i = int(g->order.size()) - 1; i >= 0; --i)
+            if (g->guest(g->order[i])) { g->order.erase(g->order.begin() + i); if (i <= g->at) --g->at; }
+        const int place = std::clamp(g->at + 1, 0, int(g->order.size()));
+        g->order.insert(g->order.begin() + place, id);
+        g->repeatLeft = -1;
+        g->playing = true;
+        g->jump(place, 0);
+    });
+}
+void queueFile(const File& f) {
+    post([f] {
+        const int id = guestOf(f);
+        if (g->at < 0 || g->at >= int(g->order.size()) || !g->guest(g->order[size_t(g->at)])) return;   // something else plays by now
+        const int place = g->afterGuests();
+        if (std::find(g->order.begin() + g->at, g->order.begin() + place, id) != g->order.begin() + place) return;
+        g->order.insert(g->order.begin() + place, id);
+        if (!g->xfadeActive && !(g->nextDec && g->guest(g->nextSong))) g->clearNext();   // the song after was one of yours
+        if (g->waiting) g->jump(g->at + 1, 0);
+    });
+}
+void holdFiles(bool on) { post([on] { g->hold = on; }); }
 std::shared_ptr<const std::vector<SongInfo>> library() {
     // The player holds its lock while it opens or decodes a song. The game asks from its own thread, so while it is
     // held these three give their last answer instead of waiting.
@@ -1303,7 +1428,7 @@ std::shared_ptr<const std::vector<SongInfo>> library() {
         list->reserve(g->songs.size());
         for (int i = 0; i < int(g->songs.size()); ++i) {
             const auto& s = g->songs[i];
-            if (!s.path.empty()) list->push_back({i, s.title, s.artist, s.album, s.path, s.cover, s.seconds});
+            if (!s.path.empty() && !s.guest) list->push_back({i, s.title, s.artist, s.album, s.path, s.cover, s.seconds});
         }
         g->listed = std::move(list);
     }
@@ -1359,6 +1484,7 @@ bool removeCurrent(const std::wstring& expected) {
     const int si = g->currentSegment();
     if (si < 0) return false;
     const int song = g->segs[si].song;
+    if (g->guest(song)) return false;
     const std::wstring from = g->songs[song].path;
     if (from.empty() || (!expected.empty() && _wcsicmp(from.c_str(), expected.c_str()) != 0)) return false;
     std::wstring rel = from.size() > g->music.size() && !_wcsnicmp(from.c_str(), g->music.c_str(), g->music.size())

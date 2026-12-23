@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.4
+
+- **Search YouTube on the in-game phone** and play a song without saving it first. Search songs, videos, albums, artists and playlists, with your last searches kept.
+- **Two ways to type**: your own keyboard, or a keyboard on the phone's screen for the arrow keys or a controller.
+- **Similar songs** play after a searched song, as YouTube Music picks them. Switch it off under **Music Library > Similar Songs**.
+- **Skip Talking in Videos** leaves out the parts of a music video that aren't music, using [SponsorBlock](https://sponsor.ajay.app)'s list.
+- **Save all** saves a whole album or playlist from the phone, shows how far it is, skips songs you have, and goes on where it stopped after a restart.
+- **Fixed**: music could suddenly get loud when a phone call started. It gets quieter for calls and talks now, and comes back up after.
+- **Fixed**: with another phone app installed, the two could blink over each other or wipe each other's name on the home screen.
+
 ## 2.0.3
 
 - **Setup downloads the YouTube tools for you**: yt-dlp, FFmpeg and QuickJS, from their official releases, after telling you how much space they take. They go in ViceWave's own folder, and the game looks nowhere else on your PC. No WinGet and no PATH. If you have them from an earlier version, run setup once and let it download them.

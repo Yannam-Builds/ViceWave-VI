@@ -35,9 +35,11 @@
 #include "lyrics_fx.h"
 #include "folders.h"
 #include "downloads.h"
+#include "youtube.h"
 #include "station_icon.h"
 #include <algorithm>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 
@@ -208,6 +210,31 @@ bool g_headphonesBusy = false, g_headphonesTried = false;
 bool g_headphonesOwn = false;      // your own pair was on already
 bool g_headsetTuned = false;       // ViceWave put the headphones' own radio on Vice Spotify: its wheel controls the music now
 int g_headsetTries = 0;
+listening::Talk g_talk;
+// Songs played from the phone's YouTube search. They are fetched whole before they play: the one pressed at once, the
+// next two of the list while one plays.
+struct Online {
+    std::vector<youtube::Hit> list;      // what plays, and what comes after it
+    int at = -1, sent = -1;              // the one playing, and the last one the player has
+    std::wstring name;                   // what it goes on with: an album's title, or similar songs
+    std::wstring mixFor;                 // the song a mix was asked for
+    int missed = 0;                      // in a row that didn't come
+};
+struct OwnSong { int id; std::wstring file; };
+struct HitState {
+    youtube::Hit wanted;                 // pressed, on its way
+    Online then;                         // the list it starts
+    Online now;
+    std::wstring fetching;               // what is being fetched, pressed or not
+    std::wstring ahead;                  // the last one fetched for being under the mark
+    std::wstring failed, why, picked;
+    double pickedAt = 0, wantedAt = 0, startedAt = -10;
+    std::map<std::wstring, youtube::Sound> ready;    // fetched this session
+    std::map<std::wstring, OwnSong> library;         // videos you have
+} g_hit;
+bool g_similar = true, g_skipTalk = true;
+std::vector<std::wstring> g_past;        // searches, newest first
+bool g_pastRead = false;
 double g_headsetAt = 0;
 bool g_headphonesKeep = true;      // Persistent Headphones
 bool g_headphonesStopped = false;  // you stopped the music on the phone, or moved it to the boombox: they may come off
@@ -256,6 +283,7 @@ bool safeNow() {
 
 void dropHeadset();
 void headsetTick();
+bool headphonesWanted();
 // Kerosene's clean recording mode: an addon that draws its own things draws nothing then.
 bool cleanMode() {
 #ifdef VICEWAVE_STANDALONE
@@ -319,8 +347,9 @@ void pauseSource() {
     if (localSource()) { player::pause(); spatial::setLocal({}); }
     else media::pause();
 }
-void nextTrack() { if (localSource()) player::next(); else media::next(); }
-void previousTrack() { if (localSource()) player::previous(); else media::prev(); }
+bool onlineStep(int dir);
+void nextTrack() { if (!localSource()) media::next(); else if (!onlineStep(1)) player::next(); }
+void previousTrack() { if (!localSource()) media::prev(); else if (!onlineStep(-1)) player::previous(); }
 void setPlayerVolume(int value) {
     if (localSource()) g_libraryVolume = value;
     else media::setVolume(value);
@@ -340,7 +369,7 @@ media::State sourceState() {
     media::State s;
     snprintf(s.app, sizeof s.app, "Local Files");
     s.volume = g_libraryVolume;
-    if (!local.songs) return s;
+    if (!local.songs && local.file.empty()) return s;   // a searched song plays without any of your own
     s.status = local.playing ? media::PLAYING : media::PAUSED;
     s.posMs = static_cast<long long>(local.position * 1000);
     s.durMs = local.length > 0 ? static_cast<long long>(local.length * 1000) : -1;
@@ -1571,6 +1600,15 @@ void rules() {
     if (g_nativeReady) g_propWasWktt = native_listening::channel.load() == native_listening::Channel::Wktt;
     const float radius = static_cast<float>(g_speakerRange) + (g_speakerNearby ? 3.0f : 0.0f);
     const bool nearBoombox = !r.inCar && g_boombox.valid() && g_boomboxSwitch.on && listening::withinRange(here, g_boomboxPos, radius);
+    {
+        constexpr std::uint64_t kInConversation = 0xEE263907AB4E780Eull;
+        const Entity me = PLAYER::PLAYER_PED_ID();
+        const bool talking = !r.inCar && safeNow() && nativeExists(kInConversation) &&
+            (AUDIO::_IS_PED_IN_ANY_CONVERSATION(me, FALSE) || AUDIO::_IS_PED_IN_ANY_CONVERSATION(me, TRUE));
+        if (g_talk.update(g_clock, talking))
+            logInfo(!g_talk.hushed() ? "vicewave: headphones' music back up" : talking ? "vicewave: you're in a talk, headphones' music turned down" :
+                "vicewave: headphones' radio cut, music turned down for a moment");
+    }
     if (safeNow()) headsetTick();       // the headphones' radio may have gone off by itself: the phone goes on before anything pauses
     if (carStopped && g_headphonesKeep && g_headphonesItem && !g_headphonesStopped && st.status == media::PLAYING) {
         g_phonePlay = true;             // out of the car with them still on: the music goes along
@@ -1670,8 +1708,9 @@ void rules() {
     // A boombox tuned at its own wheel is a radio like any other; before that the game plays nothing on it.
     const bool radioReceiver = want && g_listening != listening::Source::Phone &&
         (g_boomboxHeard ? g_boomboxSwitch.tuned : r.spotify || g_emitterCar || propOn);
+    const float room = g_listening == listening::Source::Headphones || g_listening == listening::Source::Phone ? g_talk.level() : 1.f;
     game_radio::set(carrier, radioReceiver && (localSource() ? st.status == media::PLAYING : capture),
-        localSource() ? g_libraryVolume * kLevels[g_level] / 100 : kLevels[g_level], !localSource());
+        static_cast<int>(room * (localSource() ? g_libraryVolume * kLevels[g_level] / 100 : kLevels[g_level])), !localSource());
     const bool gameRoute = carrier && radioReceiver && game_radio::active();
     if (gameRoute != g_gameRouteLogged) {
         g_gameRouteLogged = gameRoute;
@@ -1734,6 +1773,12 @@ void rules() {
     // WKTT and cleanly falls back to Windows spatial audio otherwise.
     const bool gameOnly = carrier && radioReceiver && r.inCar && r.spotify;
     spatial::feedGame(carrier && radioReceiver && capture && !localSource(), (gameRoute || gameOnly) && !localSource());
+    static listening::Handover handover;
+    const bool radioComing = carrier && want && (g_listening == listening::Source::Headphones || (g_listening == listening::Source::Phone &&
+        g_headsetTries > 0 && (g_headphonesItem || g_headphonesOwn || g_headphonesBusy || headphonesWanted())));
+    const float direct = handover.silent(g_clock, radioComing, gameRoute) ? 0.f : room;
+    mix.left *= direct;
+    mix.right *= direct;
     if ((gameRoute || gameOnly) && localSource()) spatial::setLocal({});
     else if (localSource()) {
         const float gain = g_libraryVolume / 100.f;
@@ -1759,7 +1804,7 @@ void rules() {
             sourceLabel(), st.app[0] ? st.app : "-", statusText(st.status), route, mix.left, mix.right, lv.in, lv.out);
         char key[200];   // the line without the levels: log when what plays changes, or when nothing reaches the speakers
         snprintf(key, sizeof key, "%s|%s|%d|%s|%.2f|%.2f", sourceLabel(), st.app, st.status, route, mix.left, mix.right);
-        const bool silent = st.status == media::PLAYING && spatial::status() == spatial::Status::Playing && lv.out < 0.01f;
+        const bool silent = st.status == media::PLAYING && spatial::status() == spatial::Status::Playing && direct > 0 && lv.out < 0.01f;
         if (strcmp(key, g_levelLine) != 0 || silent) { logInfo(line); snprintf(g_levelLine, sizeof g_levelLine, "%s", key); }
     }
     if (localSource() && g_librarySettings.dynamicMood && g_libraryStatus.ready && g_libraryStatus.hasMoodFolders) {
@@ -2118,6 +2163,8 @@ void KEROSENE_CALL onResetRouteApp(void*) {
 }
 void KEROSENE_CALL onDynamicTheme(void*, int32_t enabled) { g_dynamicTheme = enabled != 0; preview(); }
 void KEROSENE_CALL onCrossfade(void*, int32_t seconds) { g_librarySettings.crossfade = std::clamp(seconds, 0, 8); player::configure(g_librarySettings); }
+void KEROSENE_CALL onSimilar(void*, int32_t enabled) { g_similar = enabled != 0; }
+void KEROSENE_CALL onSkipTalk(void*, int32_t enabled) { g_skipTalk = enabled != 0; youtube::skipTalk(g_skipTalk); }
 void KEROSENE_CALL onLookUp(void*, int32_t enabled) { g_librarySettings.lookUp = enabled != 0; player::configure(g_librarySettings); }
 void KEROSENE_CALL onDynamicMood(void*, int32_t enabled) { g_librarySettings.dynamicMood = enabled != 0; player::configure(g_librarySettings); }
 void KEROSENE_CALL txtMood(void*, char* out, uint32_t cap) {
@@ -2152,6 +2199,9 @@ void KEROSENE_CALL onOffline(void*, int32_t enabled) {
         if (auto* i = downloads::find(downloads::running)) { i->state = downloads::State::Waiting; i->percent = -1; }
         downloads::running = 0;                          // starts again once online
         online_import::cancel();
+        youtube::cancel();
+        g_hit = {};
+        player::holdFiles(false);
     }
     logInfo(online ? "vicewave: Offline Mode off" : "vicewave: Offline Mode on, nothing goes online");
 }
@@ -2376,6 +2426,7 @@ void headsetTick() {
                 g_phonePlay = true;
                 g_headsetTries = 12;
                 g_headsetAt = g_clock + (g_clock - tunedAt < 3.0 ? 5.0 : 1.0);
+                g_talk.radioCut(g_clock);
                 logInfo("vicewave: the game switched the headphones' radio off; the phone plays on");
             }
         }
@@ -2389,6 +2440,7 @@ void headsetTick() {
     }
     if (!g_headsetTries || g_clock < g_headsetAt || !g_phonePlay || g_inCar || g_headphonesBusy || !g_station.station() ||
         (!g_headphonesItem && !g_headphonesOwn)) return;
+    if (g_talk.hushed()) return;   // the game wants it off while you're on a call
     if (keep && PED::IS_PED_SWIMMING(PLAYER::PLAYER_PED_ID())) { g_headsetAt = g_clock + 1.0; return; }   // the phone plays till you're out
     const auto result = native_listening::tuneHeadset(g_station.station());
     if (result == native_listening::Headset::On) {
@@ -2548,6 +2600,8 @@ const std::vector<Option>& options() {
         number(MusicPage, L"Crossfade", [] { return int(g_librarySettings.crossfade); }, onCrossfade, 0, 8, 1, L" s"),
         flag(MusicPage, L"Even out loudness", [] { return int(g_librarySettings.level); }, onLevel),
         number(MusicPage, L"Songs per playlist", [] { return g_playlistLimit; }, onPlaylistLimit, 50, kPlaylistMost, 50, L""),
+        flag(MusicPage, L"Go on with similar songs", [] { return int(g_similar); }, onSimilar),
+        flag(MusicPage, L"Skip talking in videos", [] { return int(g_skipTalk); }, onSkipTalk),
         flag(MusicPage, L"Names and covers", [] { return int(g_librarySettings.lookUp); }, onLookUp),
         flag(MusicPage, L"Resume last song", [] { return int(g_librarySettings.rememberPosition); }, onRemember),
         flag(MusicPage, L"Keeps going like a radio", [] { return int(g_librarySettings.radioClock); }, onClock),
@@ -2667,6 +2721,100 @@ void fillSettings(phone_ui::Model& m) {
     }
     m.folder = shown;
 }
+// The video the song playing came from, searched or saved; empty for any other.
+std::wstring playingVideo() {
+    if (!localSource()) return {};
+    const auto& file = g_libraryStatus.file;
+    const auto folder = youtube::cacheFolder() + L"\\";
+    if (_wcsnicmp(file.c_str(), folder.c_str(), folder.size()) != 0) return song_info::videoId(file);
+    const auto id = file.substr(folder.size(), 11);
+    return youtube::goodId(id) ? id : std::wstring{};
+}
+std::wstring pastFile() { return g_libraryData + L"\\searches.txt"; }
+void readPast() {
+    if (g_pastRead || g_libraryData.empty()) return;
+    g_pastRead = true;
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, pastFile().c_str(), L"rb") || !f) return;
+    char line[512];
+    while (g_past.size() < 10 && fgets(line, sizeof line, f)) {
+        std::string text = line;
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+        if (!text.empty()) g_past.push_back(song_info::toWide(text));
+    }
+    fclose(f);
+}
+void savePast() {
+    FILE* f = nullptr;
+    if (g_libraryData.empty() || _wfopen_s(&f, pastFile().c_str(), L"wb") || !f) return;
+    for (const auto& p : g_past) fprintf(f, "%s\n", song_info::toUtf8(p).c_str());
+    fclose(f);
+}
+bool savingLink(const std::wstring& link) {
+    return std::any_of(downloads::items.begin(), downloads::items.end(), [&](const downloads::Item& i) {
+        return i.url == link && (i.state == downloads::State::Waiting || i.state == downloads::State::Running); });
+}
+phone_ui::Hit shownHit(const youtube::Hit& h) {
+    phone_ui::Hit out;
+    out.what = static_cast<phone_ui::Hit::What>(h.what);
+    out.id = h.id;
+    out.title = h.title;
+    out.artist = h.what == youtube::What::Song ? h.artist : h.sub;
+    out.cover = youtube::cover(h.art);
+    out.seconds = h.seconds;
+    if (h.what == youtube::What::Song) {
+        out.saved = g_hit.library.count(h.id) > 0 || (!downloads::items.empty() && std::any_of(downloads::items.begin(), downloads::items.end(),
+            [link = youtube::link(h.id)](const downloads::Item& i) { return i.url == link && i.state == downloads::State::Done; }));   // the library sees it in a moment
+        out.saving = !downloads::items.empty() && savingLink(youtube::link(h.id));
+    }
+    return out;
+}
+void fillSearch(phone_ui::Model& m) {
+    readPast();
+    m.past = g_past;
+    const auto r = youtube::results();
+    m.searching = r.searching;
+    m.searchNote = r.note;
+    m.hitLoading = g_hit.wanted.id;
+    m.hitPlaying = playingVideo();
+    m.hitFailed = g_hit.failed;
+    m.hitWhy = g_hit.why;
+    if (r.hits) {
+        auto hits = std::make_shared<std::vector<phone_ui::Hit>>();
+        for (const auto& h : *r.hits) hits->push_back(shownHit(h));
+        m.hits = std::move(hits);
+    }
+    for (const auto& [id, page] : youtube::openPages()) {
+        auto p = std::make_shared<phone_ui::Page>();
+        p->loading = page->loading;
+        p->note = page->note;
+        p->sub = page->sub;
+        p->canSave = !page->playlist.empty();
+        for (const auto& d : downloads::items) if (p->canSave && d.url == page->playlist) {
+            using S = downloads::State;
+            p->saving = d.state == S::Waiting || d.state == S::Running;
+            const auto of = [&] { return std::to_wstring(d.at) + L" of " + std::to_wstring(d.of); };
+            if (d.state == S::Waiting) { p->saveTitle = L"Waiting to save"; p->saveSub = L"After the download before it"; }
+            else if (d.state == S::Failed) { p->saveTitle = L"Save all again"; p->saveSub = d.note; }
+            else if (d.state == S::Done) { p->saveTitle = L"Saved"; p->saveSub = d.note; }
+            else if (d.of <= 0) { p->saveTitle = L"Saving"; p->saveSub = L"Starting, about 10 seconds a song"; }
+            else {
+                p->saveTitle = L"Saving " + of();
+                p->saveSub = d.title;
+                p->savePercent = (std::max(0, d.at - 1) * 100 + std::clamp(d.percent, 0, 100)) / d.of;
+            }
+            break;
+        }
+        for (const auto& h : page->hits) p->hits.push_back(shownHit(h));
+        m.webPages[id] = std::move(p);
+    }
+    if (const auto& o = g_hit.now; o.at >= 0 && m.local) {
+        auto list = std::make_shared<std::vector<phone_ui::Hit>>();
+        for (size_t i = static_cast<size_t>(o.at); i < o.list.size(); ++i) list->push_back(shownHit(o.list[i]));
+        m.online = std::move(list);
+        m.onlineName = o.name;
+    }
+}
 phone_ui::Model phoneModel() {
     phone_ui::Model m;
     const auto& st = g_st;
@@ -2714,11 +2862,15 @@ phone_ui::Model phoneModel() {
         m.scanning = !status.ready;
         const auto now = player::library();
         if (now != listed || !songs) {
+            g_hit.library.clear();
             auto out = std::make_shared<std::vector<phone_ui::Song>>();
             out->reserve(now->size());
             for (const auto& s : *now) out->push_back({s.id, wide(s.title.c_str()), wide(s.artist.c_str()), wide(s.album.c_str()), s.cover, s.seconds});
             listed = now;
             songs = std::move(out);
+        }
+        if (g_hit.library.empty()) {   // new songs, or Offline Mode emptied it
+            for (const auto& s : *now) if (const auto id = song_info::videoId(s.file); !id.empty()) g_hit.library[id] = {s.id, s.file};
         }
         m.songs = songs;
         if (m.local) {
@@ -2733,6 +2885,7 @@ phone_ui::Model phoneModel() {
         }
     }
 
+    fillSearch(m);
     readWords();
     m.lyrics = g_words;
     return m;
@@ -2787,8 +2940,207 @@ void pasteLink(bool whole) {
         downloads::hasPlaylist(link) ? L"Added one song. All of it: Paste playlist" : L"Added");
     g_downloadsAt = 0;
 }
+// The sound of a hit, if it is here already: fetched before, or a song of yours.
+bool soundOf(const std::wstring& id, youtube::Sound& out) {
+    if (const auto own = g_hit.library.find(id); own != g_hit.library.end()) { out = {id, own->second.file, {}, {}}; return true; }
+    const auto it = g_hit.ready.find(id);
+    if (it == g_hit.ready.end() || !song_info::exists(it->second.file)) return false;
+    out = it->second;
+    return true;
+}
+player::File fileOf(const youtube::Hit& h, const youtube::Sound& s) {
+    return {s.file, youtube::cover(h.art), song_info::toUtf8(h.title), song_info::toUtf8(h.artist), s.cuts};
+}
+void leaveOnline() {   // something else plays
+    g_hit.wanted = {};
+    if (g_hit.now.at < 0) return;
+    g_hit.now = {};
+    player::holdFiles(false);
+}
+void startHit(const youtube::Sound& s) {
+    const auto h = g_hit.wanted;
+    g_hit.wanted = {};
+    g_hit.now = std::move(g_hit.then);
+    g_hit.then = {};
+    g_hit.now.sent = g_hit.now.at;
+    g_hit.startedAt = g_clock;
+    if (!localSource() || !g_routeApp.empty()) phoneUse(kLocalSource, L"");
+    player::holdFiles(true);
+    player::playFile(fileOf(h, s));
+    phoneListen();
+    char line[200];
+    snprintf(line, sizeof line, "vicewave: phone search: playing %s, %.1f s after the press, %zu parts left out", song_info::toUtf8(s.id).c_str(),
+        g_clock - g_hit.wantedAt, s.cuts.size());
+    logInfo(line);
+}
+// Plays list[at] now, and the rest of the list after it.
+void playList(std::vector<youtube::Hit> list, int at, const std::wstring& name, const std::wstring& mixFor = {}) {
+    if (at < 0 || at >= static_cast<int>(list.size())) return;
+    const auto id = list[static_cast<size_t>(at)].id;
+    g_hit.failed.clear();
+    const auto fail = [&](const wchar_t* why) { g_hit.failed = id; g_hit.why = why; };
+    if (g_libraryFolder.empty()) { fail(L"Pick a music folder first"); return; }
+    startLibrary(true);
+    if (!g_libraryStarted) { fail(L"The player didn't start"); return; }
+    g_hit.wanted = list[static_cast<size_t>(at)];
+    g_hit.wantedAt = g_clock;
+    g_hit.then = {};
+    g_hit.then.list = std::move(list);
+    g_hit.then.at = at;
+    g_hit.then.name = name;
+    g_hit.then.mixFor = mixFor;
+    youtube::Sound s;
+    if (soundOf(id, s)) { startHit(s); return; }
+    if (!net::allowed()) { g_hit.wanted = {}; fail(L"Offline mode is on"); return; }
+    if (g_hit.fetching != id) { g_hit.fetching = id; youtube::sound(id, true); }   // else it is on its way already
+}
+void playHit(const std::wstring& id, const std::wstring& page) {
+    if (page == L"queue") {
+        const auto& o = g_hit.now;
+        for (size_t i = 0; i < o.list.size(); ++i) if (o.list[i].id == id) { playList(o.list, static_cast<int>(i), o.name, o.mixFor); return; }
+        return;
+    }
+    if (page.empty()) {          // a result: similar songs go on from it
+        const auto r = youtube::results();
+        if (r.hits) for (const auto& h : *r.hits) if (h.id == id) { playList({h}, 0, L""); return; }
+        return;
+    }
+    const auto p = youtube::page(page);
+    if (!p) return;
+    std::vector<youtube::Hit> songs;
+    int at = -1;
+    for (const auto& h : p->hits) if (h.what == youtube::What::Song) {
+        if (at < 0 && (id.empty() || h.id == id)) at = static_cast<int>(songs.size());
+        songs.push_back(h);
+    }
+    playList(std::move(songs), at, L"from " + p->title);
+}
+// Next and Previous among the searched songs. False when there are none to go to, so the player does it.
+bool onlineStep(int dir) {
+    if (!g_hit.wanted.id.empty()) return true;           // one is on its way
+    const auto& o = g_hit.now;
+    if (o.at < 0) return false;
+    if (dir < 0) {
+        const auto st = sourceState();
+        if (st.posMs > 3000 || o.at == 0) { player::seekTo(0); return true; }
+        playList(o.list, o.at - 1, o.name, o.mixFor);
+        return true;
+    }
+    if (o.at + 1 >= static_cast<int>(o.list.size())) { leaveOnline(); return false; }
+    if (o.sent > o.at) player::next();                   // it is there already
+    else playList(o.list, o.at + 1, o.name, o.mixFor);
+    return true;
+}
+// Follows the player through the list, and gets what comes next ready.
+void onlineTick() {
+    auto& o = g_hit.now;
+    if (o.at < 0 || !localSource()) return;
+    const auto size = [&] { return static_cast<int>(o.list.size()); };
+    if (g_clock - g_hit.startedAt > 3) {
+        const auto playing = playingVideo();
+        int at = -1;
+        for (int i = o.at; i <= o.sent && i < size() && at < 0; ++i) if (o.list[static_cast<size_t>(i)].id == playing) at = i;
+        if (at < 0) {
+            if (g_libraryStatus.ready && !g_libraryStatus.file.empty() && g_hit.wanted.id.empty()) leaveOnline();
+            return;
+        }
+        if (at != o.at) logInfo(("vicewave: phone search: on to " + song_info::toUtf8(o.list[static_cast<size_t>(at)].id)).c_str());
+        o.at = at;
+    }
+    youtube::Mix mix;
+    while (youtube::takeMix(mix)) {
+        if (mix.id != o.mixFor) continue;
+        std::set<std::wstring> have;
+        for (const auto& h : o.list) have.insert(h.id);
+        size_t added = 0;
+        for (auto& h : mix.hits) if (o.list.size() < 500 && have.insert(h.id).second) { o.list.push_back(std::move(h)); ++added; }
+        if (o.name.empty() && added) o.name = L"similar songs";
+        char line[120];
+        snprintf(line, sizeof line, "vicewave: phone search: %zu similar songs", added);
+        logInfo(line);
+    }
+    const auto& last = o.list.back().id;
+    if (g_similar && net::allowed() && size() - o.at <= 3 && o.mixFor != last) { o.mixFor = last; youtube::mix(last); }
+    const bool more = o.sent + 1 < size() && o.missed < 4;
+    static bool held = true;
+    if (const bool hold = more || o.sent > o.at; hold != held || g_clock - g_hit.startedAt < .5) { held = hold; player::holdFiles(hold); }
+    while (o.sent + 1 < size() && o.sent < o.at + 2) {
+        const auto& next = o.list[static_cast<size_t>(o.sent + 1)];
+        youtube::Sound s;
+        if (soundOf(next.id, s)) { player::queueFile(fileOf(next, s)); ++o.sent; o.missed = 0; continue; }
+        if (g_hit.fetching.empty() && g_hit.wanted.id.empty() && net::allowed() && o.missed < 4) { g_hit.fetching = next.id; youtube::sound(next.id, false); }
+        break;
+    }
+}
+// Downloads that weren't finished when the game closed go on the next time.
+void keepDownloads() {
+    static std::string kept;
+    static std::wstring file;
+    static double nextAt = 0;
+    if (g_libraryData.empty() || g_clock < nextAt) return;
+    nextAt = g_clock + 1;
+    if (file.empty()) {
+        file = g_libraryData + L"\\downloads.txt";
+        if (FILE* f = nullptr; !_wfopen_s(&f, file.c_str(), L"rb") && f) {
+            char text[16384];
+            kept.assign(text, fread(text, 1, sizeof text, f));
+            fclose(f);
+            if (!kept.empty()) { downloads::restore(kept); logInfo("vicewave: downloads from last time go on"); }
+        }
+    }
+    const auto now = downloads::unfinished();
+    if (now == kept) return;
+    if (FILE* f = nullptr; !_wfopen_s(&f, file.c_str(), L"wb") && f) { fwrite(now.data(), 1, now.size(), f); fclose(f); kept = now; }
+}
+// The search's own work, every frame.
+void hitTick() {
+    youtube::Sound s;
+    while (youtube::take(s)) {
+        if (g_hit.fetching == s.id) g_hit.fetching.clear();
+        if (!s.file.empty()) g_hit.ready[s.id] = s;
+        if (g_hit.wanted.id == s.id) {
+            if (!s.file.empty()) { startHit(s); continue; }
+            g_hit.wanted = {};
+            g_hit.failed = s.id;
+            g_hit.why = s.error;
+        } else if (auto& o = g_hit.now; s.file.empty() && o.at >= 0 && o.sent + 1 < static_cast<int>(o.list.size()) && o.list[static_cast<size_t>(o.sent + 1)].id == s.id) {
+            o.list.erase(o.list.begin() + o.sent + 1);   // the next one didn't come: the one after it
+            ++o.missed;
+        }
+        if (s.file.empty()) {
+            char line[200];
+            snprintf(line, sizeof line, "vicewave: phone search: %s didn't come: %s", song_info::toUtf8(s.id).c_str(), song_info::toUtf8(s.error).c_str());
+            logInfo(line);
+        }
+    }
+    onlineTick();
+    static bool searching = false;
+    static double from = 0;
+    if (const auto r = youtube::results(); r.searching != searching) {
+        searching = r.searching;
+        if (searching) from = g_clock;
+        else {
+            char line[120];
+            snprintf(line, sizeof line, "vicewave: phone search: %zu results in %.1f s", r.hits ? r.hits->size() : 0, g_clock - from);
+            logInfo(line);
+        }
+    }
+    // The one under the mark for a moment is likely the next press.
+    const auto id = phone_app::picked();
+    if (id != g_hit.picked) { g_hit.picked = id; g_hit.pickedAt = g_clock; return; }
+    if (id.empty() || g_clock - g_hit.pickedAt < .8 || !g_hit.wanted.id.empty() || !g_hit.fetching.empty() || !net::allowed() || id == g_hit.ahead) return;
+    g_hit.ahead = id;
+    if (youtube::Sound have; soundOf(id, have)) return;
+    g_hit.fetching = id;
+    youtube::sound(id, false);
+}
 void phoneAction(const phone_ui::Action& action) {
     using phone_ui::Act;
+    switch (action.act) {   // something else to hear: a searched song still on its way doesn't cut in
+        case Act::PlaySong: case Act::PlayQueued: leaveOnline(); break;
+        case Act::UseLocal: case Act::UseAny: case Act::UseApp: case Act::Toggle: g_hit.wanted = {}; break;
+        default: break;
+    }
     switch (action.act) {
         case Act::Toggle: {
             const auto st = sourceState();
@@ -2857,6 +3209,37 @@ void phoneAction(const phone_ui::Action& action) {
             if (looks) phone_app::openFolder(path);
             return;
         }
+        case Act::Search:
+            g_hit.failed.clear();
+            youtube::search(action.exe, action.id);
+            g_past.erase(std::remove(g_past.begin(), g_past.end(), action.exe), g_past.end());
+            g_past.insert(g_past.begin(), action.exe);
+            if (g_past.size() > 10) g_past.resize(10);
+            savePast();
+            return;
+        case Act::ForgetPast: g_past.clear(); savePast(); return;
+        case Act::OpenPage: youtube::open(action.exe); return;
+        case Act::PlayPage: playHit({}, action.exe); break;
+        case Act::SavePage:
+            if (const auto p = youtube::page(action.exe); p && !p->playlist.empty() && net::allowed() && !g_libraryFolder.empty()) {
+                downloads::add(p->playlist, true);
+                logInfo(("vicewave: phone search: saving all of " + song_info::toUtf8(p->title)).c_str());
+                g_downloadsAt = 0;
+            }
+            return;
+        case Act::PlayHit: playHit(action.exe, action.page); break;
+        case Act::SaveHit:
+            if (!net::allowed() || g_libraryFolder.empty()) return;
+            downloads::add(youtube::link(action.exe));
+            g_downloadsAt = 0;
+            return;
+        case Act::PasteText: {
+            const auto text = downloads::copiedText();
+            const auto link = downloads::trimmed(text);
+            if (online_import::supportedUrl(link) || !downloads::spotifyUri(link).empty()) { phone_app::openLinks(); pasteLink(false); }
+            else phone_app::type(text.substr(0, text.find_first_of(L"\r\n")));
+            return;
+        }
         case Act::PlaySong:
             if (!localSource() || !g_routeApp.empty()) phoneUse(kLocalSource, L"");
             player::playSong(action.id, action.scope);
@@ -2895,7 +3278,10 @@ void phoneTick(unsigned long long now) {
     phone_app::tick(now, input);
     phone_ui::Action action;
     while (phone_app::take(action)) { step("phone: pressed", static_cast<int>(action.act)); phoneAction(action); }
+    step("phone: search");
+    hitTick();
     step("phone: downloads");
+    keepDownloads();
     if (downloads::pending() && g_clock >= g_downloadsAt) {   // they go on with the phone put away
         g_downloadsAt = g_clock + .4;
         downloads::tick(g_libraryFolder, g_playlistLimit);
@@ -2931,6 +3317,8 @@ void shutDown() {
     native_listening::observe(false);
     game_radio::set(false, false, 0);
     online_import::cancel();
+    youtube::stop();
+    g_hit = {};
     if (auto* left = downloads::find(downloads::running)) { left->state = downloads::State::Waiting; left->percent = -1; }
     downloads::running = 0;
     lyrics::stop();
@@ -3117,6 +3505,8 @@ void writeDefaultStandaloneIni(const std::wstring& path) {
         "LoudnessTarget=-14\r\n"
         "RepeatCount=1\r\n"
         "SongNamesAndCovers=1\r\n"
+        "; SimilarSongs: a song from the phone's YouTube search goes on with similar ones. SkipTalking: leaves out the parts of a music video that aren't music (SponsorBlock)\r\n"
+        "SimilarSongs=1\r\nSkipTalking=1\r\n"
         "PlaylistSongs=2000\r\n"
         "\r\n"
         "[OnFoot]\r\n"
@@ -3267,6 +3657,8 @@ void loadStandaloneConfig(bool initial) {
     onLevelTarget(nullptr, std::clamp(gi(L"MusicLibrary", L"LoudnessTarget", -14), -24, -8));
     onRepeatCount(nullptr, std::clamp(gi(L"MusicLibrary", L"RepeatCount", 1), 0, 10));
     onLookUp(nullptr, gi(L"MusicLibrary", L"SongNamesAndCovers", 1));
+    onSimilar(nullptr, gi(L"MusicLibrary", L"SimilarSongs", 1));
+    onSkipTalk(nullptr, gi(L"MusicLibrary", L"SkipTalking", 1));
     // Up to 2.0.1 the key was PlaylistLimit, 100 unless changed.
     const int oldLimit = gi(L"MusicLibrary", L"PlaylistLimit", 100);
     onPlaylistLimit(nullptr, gi(L"MusicLibrary", L"PlaylistSongs", oldLimit == 100 ? kPlaylistMost : oldLimit));
@@ -3361,7 +3753,7 @@ void saveStandaloneConfig() {
         "LoudnessTarget=%d\r\n"
         "RepeatCount=%d\r\n"
         "SongNamesAndCovers=%d\r\n"
-        "PlaylistSongs=%d\r\n"
+        "PlaylistSongs=%d\r\nSimilarSongs=%d\r\nSkipTalking=%d\r\n"
         "\r\n"
         "[OnFoot]\r\n"
         "RadioPropRange=%d\r\n"
@@ -3385,7 +3777,7 @@ void saveStandaloneConfig() {
         g_librarySettings.dynamicMood ? 1 : 0, g_librarySettings.rememberPosition ? 1 : 0,
         g_librarySettings.radioClock ? 1 : 0, g_librarySettings.level ? 1 : 0,
         static_cast<int>(std::lround(g_librarySettings.levelTarget)), g_librarySettings.repeatCount,
-        g_librarySettings.lookUp ? 1 : 0, g_playlistLimit,
+        g_librarySettings.lookUp ? 1 : 0, g_playlistLimit, g_similar ? 1 : 0, g_skipTalk ? 1 : 0,
         g_speakerRange, g_boomboxModel, g_phoneApp ? 1 : 0, g_headphones, g_headphonesColour, g_headphonesKeep ? 1 : 0,
         g_phoneFont, g_phoneColour, g_phoneTint ? 1 : 0);
     if (fclose(f) != 0 || !MoveFileExW(staged.c_str(), g_iniPath.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
@@ -4104,6 +4496,8 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     g_shuffleItem = bind(onShuffle, keep(api->add_toggle(c, libraryPage, "Shuffle", "Shuffle the local queue.", 1, onShuffle, nullptr)));
     carryOver(g_shuffleItem, "Music Library", "Shuffle", onShuffle, kToggle);
     bind(onCrossfade, keep(api->add_int(c, libraryPage, "Crossfade", "Smooth equal-power crossfade between local tracks. 0 plays gaplessly without overlap.", 3, 0, 8, 1, "%d sec", onCrossfade, nullptr)));
+    bind(onSimilar, keep(api->add_toggle(c, libraryPage, "Similar Songs", "A song from the phone's YouTube search goes on with similar ones, as YouTube Music picks them. Off, your own songs go on after it.", 1, onSimilar, nullptr)));
+    bind(onSkipTalk, keep(api->add_toggle(c, libraryPage, "Skip Talking in Videos", "Leaves out the parts of a music video that aren't music, for songs played from the phone's YouTube search. Uses SponsorBlock's list.", 1, onSkipTalk, nullptr)));
     bind(onLookUp, keep(api->add_toggle(c, libraryPage, "Song Names and Covers", "Looks up the artist, title and cover of songs you imported from YouTube, on YouTube, once a song. Songs with their own tags keep them.", 1, onLookUp, nullptr)));
     bind(onDynamicMood, keep(api->add_toggle(c, libraryPage, "Dynamic Mood", "Switches to Chase, Fast, Rain, or Night subfolders inside your Music Folder based on wanted level, speed, weather, and time of day.", 1, onDynamicMood, nullptr)));
     api->add_info(c, libraryPage, "Active Mood", "Current mood playlist for Local Files.", txtMood, nullptr);

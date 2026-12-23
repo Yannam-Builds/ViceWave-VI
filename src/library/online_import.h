@@ -187,6 +187,55 @@ inline std::wstring listHave(const std::wstring& folder) {
     return path;
 }
 
+// YouTube sign-in chosen in setup: allowlist only --cookies / --cookies-from-browser from yt-dlp.conf
+// so untrusted config lines cannot inject --exec or override safety flags.
+inline void signIn(std::wstring& command) {
+    if (const auto tools = toolsFolder(); !tools.empty()) {
+        std::wstring full(32768, L'\0');
+        const auto config = tools + L"yt-dlp.conf";
+        const DWORD len = GetFullPathNameW(config.c_str(), static_cast<DWORD>(full.size()), full.data(), nullptr);
+        if (len > 0 && len < full.size()) {
+            full.resize(len);
+            const DWORD attr = GetFileAttributesW(full.c_str());
+            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                FILE* cf = nullptr;
+                if (_wfopen_s(&cf, full.c_str(), L"rb") == 0 && cf) {
+                    char line[1024]{};
+                    while (fgets(line, sizeof line, cf)) {
+                        std::string s(line);
+                        while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+                        size_t start = 0;
+                        while (start < s.size() && (s[start] == ' ' || s[start] == '\t')) ++start;
+                        s = s.substr(start);
+                        if (s.empty() || s[0] == '#') continue;
+                        auto toW = [](const std::string& u) -> std::wstring {
+                            const int n = MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, nullptr, 0);
+                            if (n <= 1) return {};
+                            std::wstring w(size_t(n - 1), L'\0');
+                            MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, w.data(), n);
+                            return w;
+                        };
+                        if (s.rfind("--cookies-from-browser ", 0) == 0) {
+                            std::string val = s.substr(23);
+                            while (!val.empty() && val.front() == ' ') val.erase(val.begin());
+                            if (!val.empty() && val.front() == '"' && val.back() == '"' && val.size() >= 2)
+                                val = val.substr(1, val.size() - 2);
+                            if (!val.empty()) { argument(command, L"--cookies-from-browser"); argument(command, toW(val)); break; }
+                        } else if (s.rfind("--cookies ", 0) == 0) {
+                            std::string val = s.substr(10);
+                            while (!val.empty() && val.front() == ' ') val.erase(val.begin());
+                            if (!val.empty() && val.front() == '"' && val.back() == '"' && val.size() >= 2)
+                                val = val.substr(1, val.size() - 2);
+                            if (!val.empty()) { argument(command, L"--cookies"); argument(command, toW(val)); break; }
+                        }
+                    }
+                    fclose(cf);
+                }
+            }
+        }
+    }
+}
+
 inline void start(const std::wstring& url, const std::wstring& folder, int playlistLimit = 0) {
     if (!net::allowed()) { message = "Offline Mode is on. Switch it off to go online."; return; }
     if (process) { message = "A download is already running."; return; }
@@ -237,52 +286,7 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
     }
     argument(command, L"--js-runtimes");
     argument(command, quickjs.empty() ? L"node:" + node : L"quickjs:" + quickjs);
-    // YouTube sign-in chosen in setup: allowlist only --cookies / --cookies-from-browser from yt-dlp.conf
-    // so untrusted config lines cannot inject --exec or override safety flags.
-    if (const auto tools = toolsFolder(); !tools.empty()) {
-        std::wstring full(32768, L'\0');
-        const auto config = tools + L"yt-dlp.conf";
-        const DWORD len = GetFullPathNameW(config.c_str(), static_cast<DWORD>(full.size()), full.data(), nullptr);
-        if (len > 0 && len < full.size()) {
-            full.resize(len);
-            const DWORD attr = GetFileAttributesW(full.c_str());
-            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
-                FILE* cf = nullptr;
-                if (_wfopen_s(&cf, full.c_str(), L"rb") == 0 && cf) {
-                    char line[1024]{};
-                    while (fgets(line, sizeof line, cf)) {
-                        std::string s(line);
-                        while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
-                        size_t start = 0;
-                        while (start < s.size() && (s[start] == ' ' || s[start] == '\t')) ++start;
-                        s = s.substr(start);
-                        if (s.empty() || s[0] == '#') continue;
-                        auto toW = [](const std::string& u) -> std::wstring {
-                            const int n = MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, nullptr, 0);
-                            if (n <= 1) return {};
-                            std::wstring w(size_t(n - 1), L'\0');
-                            MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, w.data(), n);
-                            return w;
-                        };
-                        if (s.rfind("--cookies-from-browser ", 0) == 0) {
-                            std::string val = s.substr(23);
-                            while (!val.empty() && val.front() == ' ') val.erase(val.begin());
-                            if (!val.empty() && val.front() == '"' && val.back() == '"' && val.size() >= 2)
-                                val = val.substr(1, val.size() - 2);
-                            if (!val.empty()) { argument(command, L"--cookies-from-browser"); argument(command, toW(val)); break; }
-                        } else if (s.rfind("--cookies ", 0) == 0) {
-                            std::string val = s.substr(10);
-                            while (!val.empty() && val.front() == ' ') val.erase(val.begin());
-                            if (!val.empty() && val.front() == '"' && val.back() == '"' && val.size() >= 2)
-                                val = val.substr(1, val.size() - 2);
-                            if (!val.empty()) { argument(command, L"--cookies"); argument(command, toW(val)); break; }
-                        }
-                    }
-                    fclose(cf);
-                }
-            }
-        }
-    }
+    signIn(command);
     argument(command, L"--no-exec");
     argument(command, L"--");
     argument(command, url);

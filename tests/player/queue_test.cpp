@@ -8,9 +8,11 @@
 
 static int failures = 0;
 static void check(bool ok, const char* what) { printf("  %s  %s\n", ok ? "PASS" : "FAIL", what); if (!ok) ++failures; }
-static void settle() {   // let the worker take the command, and pull a little audio so the new song is the one heard
+// Lets the worker take the command, and pulls a little audio so the new song is the one heard. Asks all the time, as the
+// game does each frame: while the player opens a song it gives its last answer, which would be an old one here.
+static void settle() {
     short buf[480 * 2];
-    for (int i = 0; i < 30; ++i) { Sleep(10); player::read(buf, 480); }
+    for (int i = 0; i < 30; ++i) { Sleep(10); player::read(buf, 480); player::status(); player::queue(); player::library(); }
 }
 static int heard() { const auto q = player::queue(); return q.at >= 0 ? q.songs[size_t(q.at)] : -1; }
 
@@ -64,6 +66,81 @@ int wmain(int argc, wchar_t** argv) {
     player::playSong(-1, {99999});
     settle();
     check(player::queue().songs.size() == 5, "a pick with nothing left in it falls back to the library");
+    if (argc > 3) {   // a song from outside the library, as the phone's search plays them
+        const auto before = player::library();
+        player::playSong(before->front().id);
+        settle();
+        player::playFile({argv[3], L"", "Found", "Someone", {}});
+        settle();
+        auto st = player::status();
+        printf("  playing %d, \"%s\", %.1f of %.1f s\n", st.playing, st.title.c_str(), st.position, st.length);
+        check(st.playing && st.title == "Found" && st.file == argv[3] && st.length > 0, "a file from outside plays");
+        check(player::library() == before, "and stays out of the library");
+        q = player::queue();
+        const auto size = q.songs.size();
+        check(size == before->size() + 1, "it is in the queue after the song before it");
+        player::seekTo(st.length / 2);
+        settle();
+        check(player::status().title == "Found" && player::status().position > st.length / 3, "it can be sought in");
+        player::Settings mix = s;
+        mix.shuffle = true;
+        player::configure(mix);
+        settle();
+        check(player::status().title == "Found", "shuffle leaves it playing");
+        player::playFile({argv[3], L"", "Found", "Someone", {}});
+        settle();
+        check(player::queue().songs.size() == size, "played again it is there once");
+        // The next searched ones: from here on argv[4] and argv[5], short files.
+        if (argc > 5) {
+            const player::File one{argv[4], L"", "One", "Someone", {}}, two{argv[5], L"", "Two", "Someone", {{0, 5}, {9, 12}}};
+            mix.shuffle = false; mix.crossfade = 0;
+            player::configure(mix);
+            player::playFile(one);
+            player::holdFiles(true);
+            settle();
+            const double length = player::status().length;
+            const auto play = [&](double seconds) {   // hear that much
+                short buf[4800 * 2];
+                for (double left = seconds; left > 0;) { const size_t n = player::read(buf, 4800); left -= double(n) / 48000; if (!n) { Sleep(5); left -= .005; } }
+                for (int i = 0; i < 40; ++i) { Sleep(2); player::status(); player::queue(); }
+            };
+            player::seekTo(length - 2);
+            settle();
+            play(4);
+            check(player::status().title == "One", "at its end it waits for the next, not yours");
+            player::queueFile(two);
+            play(1);
+            st = player::status();
+            check(st.title == "Two" && st.playing, "which plays as soon as it is here");
+            check(st.length > length - 8.2 && st.length < length - 7.8, "without the parts left out");
+            check(st.position < 2, "from the first part that is music");
+            player::seekTo(6);
+            settle();
+            play(1);
+            check(player::status().position > 6.5 && player::status().position < 9, "and sought in as what is left");
+            player::queueFile(one);
+            player::queueFile(one);
+            settle();
+            check(player::queue().songs.size() == before->size() + 3, "queued twice it is there once, besides the time it was played");
+            mix.shuffle = true;
+            player::configure(mix);
+            settle();
+            player::next();
+            settle();
+            check(player::status().title == "One", "shuffle leaves the searched ones in their place");
+            player::holdFiles(false);
+            player::seekTo(length - 1);
+            settle();
+            play(3);
+            check(player::status().title != "One" && player::status().title != "Two", "with no more to come your own go on");
+            player::playFile(two);
+            settle();
+        }
+        player::next();
+        settle();
+        check(player::status().title != "Found" && player::status().title != "Two" && player::status().playing, "then your own songs go on");
+        check(!player::status().file.empty() && player::library()->size() == before->size(), "with the library as it was");
+    }
     player::stop();
     printf("%d failure(s)\n", failures);
     return failures ? 1 : 0;

@@ -20,6 +20,9 @@ bool open();                      // the app is on the phone's screen
 bool wantsModel(unsigned long long now);   // time for a fresh setModel (often while open, else never)
 void setModel(phone_ui::Model model);
 void openFolder(const std::wstring& path);       // on the page that picks the music folder
+void openLinks();                                // the page with the pasted links
+void type(const std::wstring& text);             // into the search box
+std::wstring picked();                           // the video under the mark while the app is open, or empty
 bool take(phone_ui::Action& action);       // the next thing the player asked for
 
 }  // namespace phone_app

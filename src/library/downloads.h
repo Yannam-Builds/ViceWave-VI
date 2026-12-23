@@ -127,6 +127,32 @@ inline bool add(const std::wstring& url, bool whole = false) {
         if (items[i].state == State::Done || items[i].state == State::Failed) items.erase(items.begin() + i);
     return true;
 }
+// What isn't finished, a line each, the oldest first; restore() puts it back after a restart. Songs that were saved
+// already are skipped then, so a list goes on where it stopped.
+inline std::string unfinished() {
+    std::string out;
+    for (size_t i = items.size(); i-- > 0;) {
+        if (items[i].state != State::Waiting && items[i].state != State::Running) continue;
+        out += items[i].playlist ? "list " : "song ";
+        for (const wchar_t c : items[i].url) out += static_cast<char>(c);   // supportedUrl: plain ASCII
+        out += '\n';
+    }
+    return out;
+}
+inline void restore(const std::string& text) {
+    for (size_t from = 0; from < text.size();) {
+        auto end = text.find('\n', from);
+        if (end == std::string::npos) end = text.size();
+        auto line = text.substr(from, end - from);
+        from = end + 1;
+        while (!line.empty() && line.back() == '\r') line.pop_back();
+        const bool list = line.compare(0, 5, "list ") == 0;
+        if (!list && line.compare(0, 5, "song ") != 0) continue;
+        std::wstring url;
+        for (size_t i = 5; i < line.size(); ++i) url += static_cast<wchar_t>(static_cast<unsigned char>(line[i]));
+        if (online_import::supportedUrl(url)) add(url, list);
+    }
+}
 // Waiting or running: stopped and gone. Failed: tried again.
 inline void press(int id) {
     Item* i = find(id);

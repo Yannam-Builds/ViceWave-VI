@@ -211,7 +211,7 @@ inline SRWLOCK musicLock = SRWLOCK_INIT;
 inline void* primaryConnection = nullptr;
 inline uint32_t primaryStream = 0;
 inline ULONGLONG primaryAt = 0;
-inline float lastLeft = 0, lastRight = 0, fade = 0, limGain = 1.f;
+inline float lastLeft = 0, lastRight = 0, fade = 0, limGain = 1.f, volNow = 0;   // volNow: the volume, gliding to the one set
 inline std::atomic<float> musicPeak{0}, showPeak{0};
 inline std::atomic<uint32_t> largestRequest{0};
 
@@ -470,8 +470,9 @@ inline HRESULT WINAPI decoded(void* connection, Result* address) {
             }
             // Out of samples: fade out over 5 ms instead of a click, and back in when they return.
             fade = have ? (std::min)(1.f, fade + 1.f / 240) : (std::max)(0.f, fade - 1.f / 240);
-            const float l = lastLeft * vol * fade;
-            const float r = lastRight * vol * fade;
+            volNow += (vol - volNow) * .0004f;   // about 50 ms
+            const float l = lastLeft * volNow * fade;
+            const float r = lastRight * volNow * fade;
             if (ch == 2) {
                 pcm[2 * i] = l;
                 pcm[2 * i + 1] = r;
@@ -487,8 +488,9 @@ inline HRESULT WINAPI decoded(void* connection, Result* address) {
         const float vol = gain.load(std::memory_order_relaxed) / 100.f;
         for (uint32_t i = 0; i < result.frames && fade > 0.f; ++i) {
             fade = (std::max)(0.f, fade - 1.f / 240);
-            const float l = lastLeft * vol * fade;
-            const float r = lastRight * vol * fade;
+            volNow += (vol - volNow) * .0004f;   // about 50 ms
+            const float l = lastLeft * volNow * fade;
+            const float r = lastRight * volNow * fade;
             if (ch == 2) {
                 pcm[2 * i] = l;
                 pcm[2 * i + 1] = r;

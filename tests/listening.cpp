@@ -50,4 +50,21 @@ int main() {
     // Turned around (heading 180) it moves to the left.
     const auto behind = speaker({0, 0, 0}, {10, 0, 0}, 180, 35, 1);
     assert(behind.left > behind.right);
+    {   // A call: the radio is cut first, the talking is seen a moment later, and it stays down over pauses.
+        Talk t;
+        assert(!t.update(10, false) && t.level() == 1);
+        t.radioCut(10.1);
+        assert(t.hushed() && t.update(10.2, false) && t.level() < .2f);
+        assert(!t.update(12, true) && !t.update(13.5, false) && t.hushed());
+        assert(!t.update(14, true) && t.update(16.1, false) && t.level() == 1);
+        t.radioCut(20);                                             // no call after all
+        assert(t.update(20.1, false) && t.update(22.6, false) && !t.hushed());
+    }
+    {   // From Windows to the game's radio and back, never both, never loud in between.
+        Handover h;
+        assert(!h.silent(0, false, false));                         // nothing to wait for
+        assert(h.silent(1, true, false) && h.silent(1.5, true, true) && h.silent(60, true, false) && h.silent(62.9, true, false));
+        assert(!h.silent(63.1, true, false));                       // it didn't come: heard after all
+        assert(h.silent(64, true, true));
+    }
 }

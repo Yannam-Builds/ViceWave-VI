@@ -61,6 +61,21 @@ int main() {
     DeleteFileW((bin + L"\\x [dQw4w9WgXcQ].mp3").c_str());
     DeleteFileW((bin + L"\\ffmpeg.exe").c_str());
     for (const auto& dir : {bin, build, pack, root}) RemoveDirectoryW(dir.c_str());
+    {
+        using namespace downloads;
+        items.clear();
+        add(L"https://www.youtube.com/watch?v=aaaaaaaaaaa");
+        add(L"https://music.youtube.com/playlist?list=OLAK5uy_x", true);
+        add(L"https://www.youtube.com/watch?v=bbbbbbbbbbb");
+        items[1].state = State::Running;
+        items[0].state = State::Done;
+        const auto kept = unfinished();
+        check(kept == "song https://www.youtube.com/watch?v=aaaaaaaaaaa\nlist https://music.youtube.com/playlist?list=OLAK5uy_x\n", "what isn't finished is kept, the oldest first");
+        items.clear();
+        restore(kept + "list https://example.com/x\nsong \nrubbish");
+        check(items.size() == 2 && unfinished() == kept && items[0].playlist && items[0].state == State::Waiting, "and goes on after a restart, but nothing else does");
+        items.clear();
+    }
     printf("%d failure(s)\n", bad);
     return bad;
 }

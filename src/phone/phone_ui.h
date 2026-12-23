@@ -4,6 +4,7 @@
 //
 // One thread sets the model and sends keys; another calls render(). They share a lock held only for copies.
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -31,6 +32,21 @@ struct App {
     bool active = false;          // making sound right now
 };
 
+// What YouTube has: a song, or the page of an album, an artist or a playlist.
+struct Hit {
+    enum class What { Song, Album, Artist, Playlist, Header } what = What::Song;
+    std::wstring id, title, artist, cover;   // artist: a page's second line
+    double seconds = 0;
+    bool saved = false, saving = false;   // in the library, or on its way there
+};
+struct Page {
+    bool loading = true, canSave = false, saving = false;
+    std::wstring note, sub;
+    std::wstring saveTitle, saveSub;   // how saving it all goes ("" before that)
+    int savePercent = -1;
+    std::vector<Hit> hits;
+};
+constexpr const wchar_t* kKinds[] = {L"Songs", L"Videos", L"Albums", L"Artists", L"Playlists"};
 struct Download {
     enum class State { Waiting, Running, Done, Failed };
     int id = 0;
@@ -91,24 +107,34 @@ struct Model {
     std::vector<Download> downloads;   // newest first
     int playlistLimit = 2000;
     std::wstring notice;          // about the last paste
+    std::shared_ptr<const std::vector<Hit>> hits;   // what the last search found
+    bool searching = false;
+    std::map<std::wstring, std::shared_ptr<const Page>> webPages;
+    std::vector<std::wstring> past;         // searches, newest first
+    std::shared_ptr<const std::vector<Hit>> online;   // the queue while a searched song plays, from that song on
+    std::wstring onlineName;      // what it goes on with
+    std::wstring searchNote;      // why it found nothing
+    std::wstring hitLoading, hitPlaying, hitFailed, hitWhy;   // ids, and what went wrong with the failed one
     std::wstring app;             // the app picked by hand ("" when following)
 };
 
-enum class Act { None, Toggle, Next, Previous, Quieter, Louder, Mute, Shuffle, Repeat, Boombox, OnPhone, OnBoombox, PlaySong, PlayQueued, UseLocal, UseAny, UseApp, Paste, Download, Set, Browse, UseFolder, PastePath, Seek, PasteList };
+enum class Act { None, Toggle, Next, Previous, Quieter, Louder, Mute, Shuffle, Repeat, Boombox, OnPhone, OnBoombox, PlaySong, PlayQueued, UseLocal, UseAny, UseApp, Paste, Download, Set, Browse, UseFolder, PastePath, Seek, PasteList, Search, PlayHit, SaveHit, PasteText, OpenPage, PlayPage, SavePage, ForgetPast };
 struct Action {
     Act act = Act::None;
-    int id = -1;                  // PlaySong: the song, or -1 for the first of the scope; PlayQueued: the song; Download: which
+    int id = -1;                  // Search: kKinds; PlaySong: the song, or -1 for the first of the scope; PlayQueued: the song; Download: which
     std::vector<int> scope;       // PlaySong: the queue is only these (empty: the whole library)
-    std::wstring exe;             // UseApp; Browse and UseFolder: the path
+    std::wstring exe;             // Search: the words; PlayHit and SaveHit: the video; UseApp; Browse and UseFolder: the path
     double seconds = 0;           // Seek: the place in the song
+    std::wstring page;            // PlayHit: the page it is on (empty: a search result, "queue": the queue)
     int dir = 0;                  // Set: -1 or 1 a step down or up, 0 the next one round
 };
 
-enum class Kind { Header, Note, ShuffleAll, Artists, Albums, Artist, Album, PlayAll, Song, Local, Any, App, Downloads, Paste, Download, Settings, Page, Setting, Folder, FolderUp, UseFolder, PastePath, PickFolder, PasteList };
+enum class Kind { Header, Note, ShuffleAll, Artists, Albums, Artist, Album, PlayAll, Song, Local, Any, App, Downloads, Paste, Download, Settings, Page, Setting, Folder, FolderUp, UseFolder, PastePath, PickFolder, PasteList, Search, SearchBox, PhoneKeys, Hit, PlayPage, SavePage, Past, ForgetPast };
 struct Row {
     Kind kind = Kind::Song;
     int id = -1;
-    std::wstring title, sub, cover;
+    std::wstring title, sub, cover, video;   // video: a hit's id
+    Hit::What what = Hit::What::Song;
     bool on = false;              // chosen, or making sound
     std::shared_ptr<const std::vector<int>> songs;   // an artist's or album's
     bool selectable() const { return kind != Kind::Header && kind != Kind::Note; }
@@ -122,6 +148,8 @@ struct List {
     int at = 0;
     unsigned key = 0;
     bool downloads = false;       // the pasted links
+    bool search = false;          // YouTube
+    std::wstring web;             // a page there
     int page = -1;                // a settings page
     std::wstring path;            // a folder being looked at
 };
@@ -136,6 +164,12 @@ struct View {
     std::vector<List> library;        // the open lists, the last one on top
     List queue, sources;
     std::vector<List> settings;       // over Apps: the pages, a page, then the folders opened
+    std::wstring query;               // being typed
+    int kind = 0;                     // of what is searched: kKinds
+    bool jump = false;                // on to the first result when it comes
+    bool keys = false;                // the phone's own keyboard is on the screen
+    bool typed = false;               // with it there, a real one typed last: Enter searches then, else it presses the key picked
+    int keyRow = 1, keyCol = 0;
     bool fast = false;                // running through a long list: show the letter
 };
 
@@ -151,7 +185,11 @@ public:
     void openDownloads();
     bool showFolder(const std::wstring& path, Action& action);   // false: no folder is being picked
     // Moves through the screens. False when Back leaves the app. `action` is what the press asks for.
-    bool key(Key key, bool repeating, Action& action);
+    // pad: from a controller, which types with the phone's own keyboard.
+    bool key(Key key, bool repeating, Action& action, bool pad = false);
+    bool typing();                                  // the search box takes what the keyboard types
+    void type(const std::wstring& text);
+    std::wstring picked();                          // the video under the mark, or empty
     bool settle(unsigned long long now, Action& action);   // each tick: true when a place picked on the seek bar is final
     Tab tab();
     // Premultiplied BGRA, kWidth x kHeight; null when Direct2D isn't there. Render thread only.
@@ -164,6 +202,12 @@ private:
     void buildLibrary();
     void buildQueue();
     void showDownloads();
+    void showSearch();
+    void openWeb(const std::wstring& id, const std::wstring& title);
+    void buildWeb();
+    bool writing() const;                           // the box has the mark, or the phone's keyboard is there
+    bool onRow(Kind kind) const;                    // on the search page, this row has the mark
+    void add(const std::wstring& text);
     void buildSources();
     void buildSettings();
     void openSettings(int page);

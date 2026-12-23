@@ -36,7 +36,12 @@ constexpr unsigned kText = 0xEEEEF0, kDim = 0xA6A7AD, kFaint = 0x7E8087, kPink =
 constexpr wchar_t kPlay = 0xF5B0, kPause = 0xF8AE, kPrev = 0xF8AC, kNext = 0xF8AD, kShuffle = 0xE8B1, kRepeat = 0xE8EE,
                   kMuted = 0xE74F, kSpeaker = 0xE7F5, kNote = 0xEC4F, kLibrary = 0xE8F1, kList = 0xE8FD, kWords = 0xE8D2, kPeople = 0xE716,
                   kDisc = 0xE958, kChevron = 0xE76C, kCheck = 0xE73E, kFolder = 0xE8B7, kApps = 0xE74C, kVolume = 0xE767, kPhone = 0xE8EA,
-                  kLink = 0xE71B, kPaste = 0xE77F, kDown = 0xE896, kRetry = 0xE72C, kGear = 0xE713, kUp = 0xE74A, kBack = 0xE76B, kHead = 0xE7F6, kCard = 0xE8A1, kPalette = 0xE790;
+                  kLink = 0xE71B, kPaste = 0xE77F, kDown = 0xE896, kRetry = 0xE72C, kGear = 0xE713, kUp = 0xE74A, kBack = 0xE76B, kHead = 0xE7F6, kCard = 0xE8A1, kPalette = 0xE790, kSearch = 0xE721, kErase = 0xE750, kKeyboard = 0xE765;
+// The letters on the screen; under them space, delete and search.
+constexpr const wchar_t* kKeys[] = {L"1234567890", L"qwertyuiop", L"asdfghjkl'", L"zxcvbnm&-."};
+constexpr float kBoxH = 128;
+constexpr float kKeysTop = 536, kKeyH = 72;
+constexpr size_t kLongestQuery = 80;
 constexpr float kSettingH = 64;
 
 float mixf(float a, float b, float t) { return a + (b - a) * t; }
@@ -105,6 +110,7 @@ void replaceRows(List& list, Rows rows) {
 // ---- library lists -----------------------------------------------------------------------------------------------------
 Rows rootRows(const Model& m) {
     std::vector<Row> rows;
+    rows.push_back(plain(Kind::Search, L"Search YouTube", L"Play any song right here"));
     rows.push_back(plain(Kind::Downloads, L"Add a link", L"-"));   // its second line is made as it is drawn
     if (!m.folderSet) {
         rows.push_back(plain(Kind::PickFolder, L"Choose music folder", L"Any folder on this PC"));
@@ -181,6 +187,61 @@ std::wstring linkLine(const Model& m) {
     if (!left) return L"YouTube or Spotify";
     std::wstring line = now ? L"Downloading  " + (now->part.empty() ? std::to_wstring(percentOf(*now)) + L"%" : now->part) : L"Waiting";
     return left > 1 ? line + L"  " + std::to_wstring(left) + L" left" : line;
+}
+Row hitRow(const Model& m, const Hit& h) {
+    if (h.what == Hit::What::Header) return head(h.title);
+    Row r = plain(Kind::Hit, h.title, L"");
+    r.video = h.id;
+    r.what = h.what;
+    r.cover = h.cover;
+    r.on = h.saved || h.saving;
+    if (h.what != Hit::What::Song) r.sub = h.artist;
+    else if (h.id == m.hitFailed) r.sub = m.hitWhy;
+    else if (h.id == m.hitLoading) r.sub = L"Loading...";
+    else if (h.saving) r.sub = L"Saving to your library";
+    else {
+        r.sub = h.seconds > 0 ? clockText(h.seconds) : L"";
+        if (!h.artist.empty()) r.sub += (r.sub.empty() ? L"" : L"  ") + h.artist;
+        if (h.saved) r.sub = L"In your library  " + r.sub;
+    }
+    return r;
+}
+Rows searchRows(const Model& m, const std::wstring& query, int kind) {
+    std::vector<Row> rows;
+    rows.push_back(plain(Kind::SearchBox, L"", L"-"));
+    rows.push_back(plain(Kind::PhoneKeys, L"Phone keyboard", L"Or type on your own keyboard"));
+    if (query.empty()) {   // nothing typed: what was searched before
+        if (m.past.empty()) rows.push_back(note(L"Search for a song or an artist", L"Songs play without being saved."));
+        else {
+            rows.push_back(head(L"Recent"));
+            for (const auto& p : m.past) rows.push_back(plain(Kind::Past, p, L""));
+            rows.push_back(plain(Kind::ForgetPast, L"Clear recent searches", L""));
+        }
+    } else if (m.searching) rows.push_back(note(L"Searching...", L""));
+    else if (!m.searchNote.empty()) rows.push_back(note(m.searchNote, L""));
+    else if (m.hits && !m.hits->empty()) {
+        rows.push_back(head(kKinds[std::clamp(kind, 0, 4)]));
+        for (const auto& h : *m.hits) rows.push_back(hitRow(m, h));
+    }
+    return share(std::move(rows));
+}
+Rows webRows(const Model& m, const std::wstring& id) {
+    std::vector<Row> rows;
+    const auto it = m.webPages.find(id);
+    const Page* p = it == m.webPages.end() ? nullptr : it->second.get();
+    if (!p || p->loading) { rows.push_back(note(L"Loading...", L"")); return share(std::move(rows)); }
+    if (!p->note.empty()) { rows.push_back(note(p->note, L"")); return share(std::move(rows)); }
+    size_t songs = 0;
+    for (const auto& h : p->hits) songs += h.what == Hit::What::Song;
+    if (songs) rows.push_back(plain(Kind::PlayPage, L"Play all", counted(songs, L"song", L"songs") + (p->sub.empty() ? L"" : L"  " + p->sub)));
+    if (songs && p->canSave) {
+        Row r = plain(Kind::SavePage, p->saveTitle.empty() ? L"Save all" : p->saveTitle, p->saveTitle.empty() ? L"As MP3s in your library" : p->saveSub);
+        r.on = p->saving;
+        r.id = p->savePercent;
+        rows.push_back(std::move(r));
+    }
+    for (const auto& h : p->hits) rows.push_back(hitRow(m, h));
+    return share(std::move(rows));
 }
 Rows downloadRows(const Model& m) {
     std::vector<Row> rows;
@@ -279,8 +340,9 @@ public:
         accentFrom(v.model);
         backdrop(v.model);
         header(v);
-        const bool mini = v.tab != Tab::Playing && !v.model.nothing;
-        const float bottom = mini ? kMiniTop - 8 : kTabsTop - 10;
+        const bool letters = v.keys && v.tab == Tab::Library && !v.library.empty() && v.library.back().search;
+        const bool mini = !letters && v.tab != Tab::Playing && !v.model.nothing;
+        const float bottom = letters ? kKeysTop - 8 : mini ? kMiniTop - 8 : kTabsTop - 10;
         switch (v.tab) {
             case Tab::Playing: playing(v); break;
             case Tab::Library: if (!v.library.empty()) list(v.library.back(), v, bottom, dt); break;
@@ -289,6 +351,7 @@ public:
             case Tab::Sources: list(v.settings.empty() ? v.sources : v.settings.back(), v, bottom, dt); break;
         }
         if (mini) miniPlayer(v);
+        if (letters) keys(v);
         tabs(v);
         return finish();
     }
@@ -671,6 +734,50 @@ private:
         if (at >= 0 && m.duration > 0) track(24, kMiniTop + 74, kW - 48, 3, float(at / m.duration), rgb(accent));
     }
 
+    void keys(const View& v) {
+        const auto one = [&](float x, float y, float w, bool here) {
+            box(x + 2, y + 2, w - 4, kKeyH - 4, 8, here ? rgb(kText) : rgb(kText, .08f));
+            return here ? rgb(kBase) : rgb(kText);
+        };
+        const float w = (kW - 32) / 10;
+        for (int r = 0; r < 4; ++r) for (int c = 0; c < 10; ++c) {
+            const float x = 16 + w * c, y = kKeysTop + kKeyH * r;
+            text(std::wstring(1, kKeys[r][c]), bold26, x, y, w, kKeyH, one(x, y, w, v.keyRow == r && v.keyCol == c), DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+        const float y = kKeysTop + kKeyH * 4;
+        auto c = one(16, y, w * 4, v.keyRow == 4 && v.keyCol == 0);
+        text(L"Space", body22, 16, y, w * 4, kKeyH, c, DWRITE_TEXT_ALIGNMENT_CENTER);
+        c = one(16 + w * 4, y, w * 3, v.keyRow == 4 && v.keyCol == 1);
+        glyph(kErase, icon26, 16 + w * 5.5f, y + kKeyH / 2, c);
+        c = one(16 + w * 7, y, w * 3, v.keyRow == 4 && v.keyCol == 2);
+        text(L"Search", body22, 16 + w * 7, y, w * 3, kKeyH, c, DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+
+    void searchBox(const View& v, float y, bool here) {
+        const bool lit = here || v.keys;
+        box(kSide, y + 10, kW - 2 * kSide, 60, 12, rgb(kText, lit ? .14f : .08f));
+        if (lit) ring(kSide + 1, y + 11, kW - 2 * kSide - 2, 58, 11, 2, rgb(accent));
+        glyph(kSearch, icon26, kSide + 32, y + 40, lit ? rgb(accent) : rgb(kDim));
+        const float x = kSide + 60, room = kW - kSide - 20 - x;
+        std::wstring shown = v.query;   // its end, when it is too long
+        while (shown.size() > 1 && widthOf(shown, bold26) > room - 6) shown.erase(0, IS_HIGH_SURROGATE(shown[0]) ? 2 : 1);
+        if (shown.empty()) text(L"Song or artist", bold26, x + (lit ? 8 : 0), y + 10, room, 60, rgb(kFaint));
+        else text(shown, bold26, x, y + 10, room, 60, rgb(kText));
+        // What to look for: left and right change it.
+        float words = 0;
+        for (const auto* k : kKinds) words += widthOf(k, small19);
+        const float gap = 6, pad = std::max(6.f, (kW - 2 * kSide - gap * 4 - words) / 10);
+        float cx = kSide;
+        for (int i = 0; i < 5; ++i) {
+            const float w = widthOf(kKinds[i], small19) + pad * 2;
+            const bool on = v.kind == i;
+            box(cx, y + 80, w, 40, 8, on ? (here ? rgb(kText) : rgb(kText, .2f)) : rgb(kText, .05f));
+            text(kKinds[i], small19, cx, y + 80, w, 40, on ? (here ? rgb(kBase) : rgb(kText)) : rgb(kDim), DWRITE_TEXT_ALIGNMENT_CENTER);
+            cx += w + gap;
+        }
+        if (lit && std::fmod(last, 1.0) < .6) box(x + (shown.empty() ? 0 : widthOf(shown, bold26)) + 2, y + 26, 3, 28, 1.5f, rgb(accent));
+    }
+
     void tabs(const View& v) {
         static constexpr struct { const wchar_t* name; wchar_t sign; } kAll[kTabs] = {
             {L"Playing", kNote}, {L"Library", kLibrary}, {L"Queue", kList}, {L"Lyrics", kWords}, {L"Apps", kApps}};
@@ -685,7 +792,7 @@ private:
         }
     }
 
-    static float heightOf(const Row& r) { return r.kind == Kind::Header ? kHeadH : r.kind == Kind::Note ? kNoteH : r.kind == Kind::Setting ? kSettingH : kRowH; }
+    static float heightOf(const Row& r) { return r.kind == Kind::Header ? kHeadH : r.kind == Kind::Note ? kNoteH : r.kind == Kind::Setting ? kSettingH : r.kind == Kind::SearchBox ? kBoxH : kRowH; }
 
     void list(const List& l, const View& v, float bottom, double dt) {
         if (!l.rows) return;
@@ -739,12 +846,13 @@ private:
             return;
         }
         if (r.kind == Kind::Setting) { setting(r, y, here, m); return; }
+        if (r.kind == Kind::SearchBox) { searchBox(v, y, here); return; }
         if (here) {
             box(16, y + 2, kW - 32, kRowH - 4, 12, rgb(kText, .10f));
             needle(18, y + kRowH / 2, 32);
         }
         const float x = kSide, s = 56, cy = y + kRowH / 2;
-        const bool now = r.kind == Kind::Song && r.id >= 0 && r.id == m.songId && m.local;
+        const bool now = r.kind == Kind::Hit ? r.video == m.hitPlaying : r.kind == Kind::Song && r.id >= 0 && r.id == m.songId && m.local;
         wchar_t sign = 0;
         switch (r.kind) {
             case Kind::ShuffleAll: sign = kShuffle; break;
@@ -754,6 +862,11 @@ private:
             case Kind::Local: sign = kFolder; break;
             case Kind::Any: sign = kVolume; break;
             case Kind::Downloads: sign = kLink; break;
+            case Kind::Search: case Kind::Past: sign = kSearch; break;
+            case Kind::PlayPage: sign = kPlay; break;
+            case Kind::SavePage: sign = kDown; break;
+            case Kind::ForgetPast: sign = kErase; break;
+            case Kind::PhoneKeys: sign = kKeyboard; break;
             case Kind::Paste: case Kind::PastePath: sign = kPaste; break;
             case Kind::PasteList: sign = kList; break;
             case Kind::Settings: sign = kGear; break;
@@ -767,12 +880,13 @@ private:
             }
             default: break;
         }
+        const bool web = r.kind == Kind::Hit, person = r.kind == Kind::Artist || (web && r.what == Hit::What::Artist);
         const Download* d = nullptr;
         if (r.kind == Kind::Download) {
             for (const auto& each : m.downloads) if (each.id == r.id) d = &each;
             sign = !d ? kDown : d->state == Download::State::Done ? kCheck : d->state == Download::State::Failed ? kRetry : kDown;
         }
-        const bool lead = r.kind == Kind::ShuffleAll || r.kind == Kind::PlayAll || r.kind == Kind::Paste || r.kind == Kind::PasteList || r.kind == Kind::UseFolder;
+        const bool lead = r.kind == Kind::ShuffleAll || r.kind == Kind::PlayAll || r.kind == Kind::PlayPage || (r.kind == Kind::SavePage && r.on) || r.kind == Kind::Paste || r.kind == Kind::PasteList || r.kind == Kind::UseFolder;
         if (sign) {
             box(x, y + 12, s, s, 8, rgb(kText, .08f));
             glyph(sign, icon26, x + s / 2, cy, lead ? rgb(accent) : rgb(kDim));
@@ -781,12 +895,12 @@ private:
             if (auto* icon = picture(r.cover, 64)) paint(icon, x + 10, y + 22, 36, 0);
             else glyph(kApps, icon26, x + s / 2, cy, rgb(kDim));
         } else {
-            cover(r.cover, r.kind == Kind::Song ? r.sub : r.title, x, y + 12, s, r.kind == Kind::Artist ? s / 2 : 8, 120,
-                r.kind == Kind::Artist ? kPeople : r.kind == Kind::Album ? kDisc : kNote);
+            cover(r.cover, r.kind == Kind::Song ? r.sub : r.title, x, y + 12, s, person ? s / 2 : 8, 120,
+                person ? kPeople : r.kind == Kind::Album || (web && r.what == Hit::What::Album) ? kDisc : web && r.what == Hit::What::Playlist ? kList : kNote);
         }
         float right = kW - 34;
         const bool source = r.kind == Kind::App || r.kind == Kind::Local || r.kind == Kind::Any;
-        const bool opens = r.kind == Kind::Artists || r.kind == Kind::Albums || r.kind == Kind::Artist || r.kind == Kind::Album || r.kind == Kind::Downloads ||
+        const bool opens = (web && r.what != Hit::What::Song) || r.kind == Kind::Artists || r.kind == Kind::Albums || r.kind == Kind::Artist || r.kind == Kind::Album || r.kind == Kind::Downloads || r.kind == Kind::Search ||
             r.kind == Kind::Settings || r.kind == Kind::Page || r.kind == Kind::Folder || r.kind == Kind::PickFolder;
         if (opens) { glyph(kChevron, icon26, right - 8, cy, rgb(kDim)); right -= 32; }
         if (source && r.on) { glyph(kCheck, icon26, right - 10, cy, rgb(accent)); right -= 38; }
@@ -798,6 +912,11 @@ private:
             text(again ? L"Retry" : L"Stop", small19, right - 60, y, 60, kRowH, rgb(accent), DWRITE_TEXT_ALIGNMENT_TRAILING);
             right -= 70;
         }
+        if (here && web && !opens && r.video != m.hitLoading) {
+            text(!now ? L"Play" : !r.on && v.tab != Tab::Queue ? L"Save" : m.playing ? L"Pause" : L"Play", small19, right - 60, y, 60, kRowH, rgb(accent), DWRITE_TEXT_ALIGNMENT_TRAILING);
+            right -= 70;
+        }
+        if (r.kind == Kind::SavePage && r.on) track(tx, y + kRowH - 8, right - tx, 4, std::max(0, r.id) / 100.f, rgb(accent));
         if (d && d->state == Download::State::Running) track(tx, y + kRowH - 8, right - tx, 3, percentOf(*d) / 100.f, rgb(accent));
         if (r.sub.empty()) text(r.title, bold26, tx, y, right - tx, kRowH, now ? rgb(accent) : rgb(kText));
         else {
@@ -924,6 +1043,57 @@ void Screen::showDownloads() {
     }
     replaceRows(stack[1], downloadRows(view.model));
 }
+void Screen::showSearch() {
+    auto& stack = view.library;
+    if (stack.empty()) buildLibrary();
+    if (stack.size() < 2 || !stack[1].search) {
+        stack.resize(1);
+        List l{L"Search YouTube", nullptr, 0, nextKey++};
+        l.search = true;
+        stack.push_back(std::move(l));
+    }
+    replaceRows(stack[1], searchRows(view.model, view.query, view.kind));
+}
+void Screen::openWeb(const std::wstring& id, const std::wstring& title) {
+    auto& stack = view.library;
+    List l{title, nullptr, 0, nextKey++};
+    l.web = id;
+    stack.push_back(std::move(l));
+    if (stack.size() > 12) stack.erase(stack.begin() + 2);   // from artist to artist
+    buildWeb();
+}
+void Screen::buildWeb() {
+    for (auto& l : view.library) if (!l.web.empty()) {
+        const bool waited = l.rows && l.rows->size() == 1;
+        replaceRows(l, webRows(view.model, l.web));
+        if (waited) l.at = firstPick(*l.rows);
+    }
+}
+bool Screen::onRow(Kind kind) const {
+    if (view.tab != Tab::Library || view.library.empty() || !view.library.back().search) return false;
+    const auto& l = view.library.back();
+    return l.rows && l.at >= 0 && l.at < int(l.rows->size()) && (*l.rows)[l.at].kind == kind;
+}
+bool Screen::writing() const { return onRow(Kind::SearchBox) || (view.keys && view.tab == Tab::Library && !view.library.empty() && view.library.back().search); }
+bool Screen::typing() { std::lock_guard<std::mutex> g(lock); return writing() || onRow(Kind::PhoneKeys); }
+void Screen::add(const std::wstring& text) {
+    for (wchar_t c : text) if (c >= 32 && view.query.size() < kLongestQuery && !(c == L' ' && view.query.empty())) view.query += c;
+}
+void Screen::type(const std::wstring& text) {
+    std::lock_guard<std::mutex> g(lock);
+    if (onRow(Kind::PhoneKeys)) view.library.back().at = 0;   // typed there: it goes into the box above
+    if (!writing()) return;
+    add(text);
+    view.typed = true;
+    showSearch();
+}
+std::wstring Screen::picked() {
+    std::lock_guard<std::mutex> g(lock);
+    if (view.tab != Tab::Library || view.library.empty() || view.keys) return {};
+    const auto& l = view.library.back();
+    if (!l.rows || l.at < 0 || l.at >= int(l.rows->size()) || (*l.rows)[l.at].what != Hit::What::Song) return {};
+    return (*l.rows)[l.at].video;
+}
 void Screen::openDownloads() {
     std::lock_guard<std::mutex> g(lock);
     view.tab = Tab::Library;
@@ -934,7 +1104,13 @@ void Screen::openDownloads() {
 void Screen::buildQueue() {
     const auto& m = view.model;
     std::vector<Row> rows;
-    if (!m.local) rows.push_back(note(L"The app has its own queue", L"This list is for Local Files. Next and Previous still work."));
+    if (m.local && m.online && !m.online->empty()) {
+        rows.push_back(head(L"Now playing"));
+        for (size_t i = 0; i < m.online->size() && i < 150; ++i) {
+            if (i == 1) rows.push_back(head(m.onlineName.empty() ? L"Next" : L"Next  " + m.onlineName));
+            rows.push_back(hitRow(m, (*m.online)[i]));
+        }
+    } else if (!m.local) rows.push_back(note(L"The app has its own queue", L"This list is for Local Files. Next and Previous still work."));
     else if (!m.queue || m.queue->empty() || !m.songs) rows.push_back(note(L"Nothing queued", L"Pick a song in Library."));
     else {
         std::map<int, const Song*> byId;
@@ -942,10 +1118,11 @@ void Screen::buildQueue() {
         const int from = std::max(0, m.queueAt), to = std::min(int(m.queue->size()), from + 150);
         for (int i = from; i < to; ++i) {
             const auto it = byId.find((*m.queue)[i]);
-            if (it == byId.end()) continue;
+            Song guest{(*m.queue)[i], m.title, m.artist, L"", m.art, m.duration};   // from the search: it isn't in the library
+            if (it == byId.end() && i != m.queueAt) continue;
             if (i == from && m.queueAt >= 0) rows.push_back(head(L"Now playing"));
             if (i == from + (m.queueAt >= 0 ? 1 : 0)) rows.push_back(head(m.queueScoped ? L"Next from your pick" : m.shuffle ? L"Next, shuffled" : L"Next"));
-            rows.push_back(songRow(*it->second));
+            rows.push_back(songRow(it == byId.end() ? guest : *it->second));
         }
     }
     if (!view.queue.key) view.queue.key = nextKey++;
@@ -1025,7 +1202,8 @@ void Screen::setModel(Model model) {
             view.scrub = -1;
     }
     const bool library = view.library.empty() || model.songs != old.songs || model.folderSet != old.folderSet || model.scanning != old.scanning;
-    const bool queue = !view.queue.rows || library || model.queue != old.queue || model.queueAt != old.queueAt || model.local != old.local ||
+    const bool found = old.searching && !model.searching && model.hits && !model.hits->empty();
+    const bool queue = !view.queue.rows || model.online || old.online || model.title != old.title || library || model.queue != old.queue || model.queueAt != old.queueAt || model.local != old.local ||
         model.shuffle != old.shuffle || model.queueScoped != old.queueScoped;
     view.model = std::move(model);
     if (view.focusRow == -1 && !canSeek(view.model)) view.focusRow = 0;
@@ -1033,12 +1211,21 @@ void Screen::setModel(Model model) {
     if (view.tab == Tab::Playing && view.focusRow == 2 && !view.model.onFoot) { view.focusRow = 0; view.focusCol = 2; }
     if (library) buildLibrary();
     if (view.library.size() > 1 && view.library[1].downloads) showDownloads();
+    if (view.library.size() > 1 && view.library[1].search) {
+        showSearch();
+        auto& l = view.library[1];
+        if (found && l.at == 0 && !view.keys && view.jump) {   // on to the first result
+            for (size_t i = 0; i < l.rows->size(); ++i) if ((*l.rows)[i].kind == Kind::Hit) { l.at = int(i); break; }
+            view.jump = false;
+        }
+    }
+    buildWeb();
     if (queue) buildQueue();
     buildSources();
     buildSettings();
 }
 
-bool Screen::key(Key k, bool repeating, Action& action) {
+bool Screen::key(Key k, bool repeating, Action& action, bool pad) {
     std::lock_guard<std::mutex> g(lock);
     action = {};
     auto& v = view;
@@ -1053,6 +1240,60 @@ bool Screen::key(Key k, bool repeating, Action& action) {
         v.focusCol = 2;
         if (v.tab == Tab::Queue && v.queue.rows) v.queue.at = firstPick(*v.queue.rows);
     };
+    if (writing()) {
+        const auto erase = [&] {
+            if (v.query.empty()) return;
+            v.query.pop_back();
+            if (!v.query.empty() && IS_HIGH_SURROGATE(v.query.back())) v.query.pop_back();
+        };
+        const auto go = [&] {
+            while (!v.query.empty() && v.query.back() == L' ') v.query.pop_back();
+            if (v.query.empty()) return;
+            v.keys = false;
+            v.jump = true;
+            v.library.back().at = 0;
+            action.act = Act::Search;
+            action.exe = v.query;
+            action.id = v.kind;
+        };
+        if (!v.keys && (k == Key::Left || k == Key::Right)) {   // songs, videos, albums...
+            const int next = std::clamp(v.kind + (k == Key::Left ? -1 : 1), 0, 4);
+            if (repeating || next == v.kind) return true;
+            v.kind = next;
+            v.jump = false;
+            if (!v.query.empty()) { action.act = Act::Search; action.exe = v.query; action.id = v.kind; }
+            return true;
+        }
+        if (k == Key::Back && !pad && (!v.query.empty() || repeating)) { erase(); showSearch(); return true; }   // the keyboard's Backspace
+        if (k == Key::Ok && !pad && (!v.keys || v.typed)) { if (!repeating) go(); return true; }
+        if (v.keys) {
+            if (k != Key::Back) v.typed = false;
+            const int cols = v.keyRow == 4 ? 3 : 10;
+            switch (k) {
+                case Key::Left: v.keyCol = (v.keyCol + cols - 1) % cols; break;
+                case Key::Right: v.keyCol = (v.keyCol + 1) % cols; break;
+                case Key::Up:
+                    if (v.keyRow == 4) v.keyCol = v.keyCol == 0 ? 1 : v.keyCol == 1 ? 5 : 8;
+                    v.keyRow = std::max(0, v.keyRow - 1);
+                    break;
+                case Key::Down:
+                    if (v.keyRow == 3) v.keyCol = v.keyCol < 4 ? 0 : v.keyCol < 7 ? 1 : 2;
+                    v.keyRow = std::min(4, v.keyRow + 1);
+                    break;
+                case Key::Back: v.keys = false; break;
+                case Key::Ok:
+                    if (repeating) break;
+                    if (v.keyRow < 4) add(std::wstring(1, kKeys[v.keyRow][v.keyCol]));
+                    else if (v.keyCol == 0) add(L" ");
+                    else if (v.keyCol == 1) erase();
+                    else go();
+                    showSearch();
+                    break;
+            }
+            return true;
+        }
+        if (k == Key::Ok) { if (!repeating) v.keys = true, v.typed = false; return true; }
+    }
     if (v.tab == Tab::Playing && v.focusRow == -1 && (k == Key::Left || k == Key::Right)) {
         v.scrubHeld = repeating ? v.scrubHeld + 1 : 0;         // held, it moves faster and faster
         const double by = !repeating ? m.seekStep : v.scrubHeld < 12 ? 5 : v.scrubHeld < 30 ? 10 : std::max(15., m.duration / 60);
@@ -1158,6 +1399,27 @@ bool Screen::key(Key k, bool repeating, Action& action) {
             action.act = Act::UseFolder;
             action.exe = r.cover;
             while (!v.settings.empty() && !v.settings.back().path.empty()) v.settings.pop_back();
+            break;
+        case Kind::Search: showSearch(); break;
+        case Kind::PhoneKeys: v.library.back().at = 0; v.keys = true; v.typed = false; v.keyRow = 1; v.keyCol = 0; break;
+        case Kind::PlayPage: action.act = Act::PlayPage; action.exe = v.library.back().web; break;
+        case Kind::SavePage: if (r.on) break; action.act = Act::SavePage; action.exe = v.library.back().web; break;
+        case Kind::ForgetPast: action.act = Act::ForgetPast; break;
+        case Kind::Past:
+            v.query = r.title;
+            v.jump = true;
+            v.library.back().at = 0;
+            action.act = Act::Search;
+            action.exe = v.query;
+            action.id = v.kind;
+            showSearch();
+            break;
+        case Kind::Hit:
+            action.exe = r.video;
+            if (r.what != Hit::What::Song) { openWeb(r.video, r.title); action.act = Act::OpenPage; break; }
+            action.page = v.tab == Tab::Queue ? L"queue" : v.library.back().web;
+            if (v.tab == Tab::Queue && r.video == m.hitPlaying) { action.act = Act::Toggle; break; }
+            action.act = r.video == m.hitLoading ? Act::None : r.video != m.hitPlaying ? Act::PlayHit : r.on ? Act::Toggle : Act::SaveHit;
             break;
         case Kind::Downloads: showDownloads(); break;
         case Kind::Paste: action.act = Act::Paste; break;

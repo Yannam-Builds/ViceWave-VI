@@ -21,10 +21,14 @@ Open the phone and pick the **ViceWave** tile. The d-pad moves, **A** picks, **B
 | Tab | What it does |
 |---|---|
 | **Playing** | Cover, seek bar, shuffle, repeat, volume, and whether it plays from the phone or the boombox. Press up from the play buttons to seek |
-| **Library** | Songs, artists and albums from your music folder, and **Add a link** |
+| **Library** | Songs, artists and albums from your music folder, **Search YouTube** and **Add a link** |
 | **Queue** | What comes next. Pick a song to jump to it |
 | **Lyrics** | The whole song, following along |
 | **Apps** | Local Files or any app with sound on your PC, and **Settings** |
+
+**Search YouTube:** pick **Search YouTube** in Library and type a song or an artist on your keyboard, or pick **Phone keyboard** and use the arrow keys or a controller. Left and right on the search box switch between songs, videos, albums, artists and playlists. A song plays a few seconds after you pick it, without being saved. Pick it again while it plays to save it, or open an album or playlist and pick **Save all**. If you close the game, saving goes on the next time.
+
+After a searched song, similar ones play. Songs from music videos skip the parts that aren't music. Both have a switch under **Settings > Music** and on the menu's **Music Library** page. Search needs the same tools as [downloads](#import-music).
 
 **Add a link:** copy a YouTube link on your PC, then pick **Paste link** for that song or **Paste playlist** for the whole list. A Spotify link plays in Spotifast if it's open.
 
@@ -111,7 +115,7 @@ Set **Player** to **Local Files** and pick a folder under **Music Library > Musi
 
 The quickest way is **Add a link** in the [phone app](#phone-app). From the menu: open **Import Music**, paste a single YouTube or YouTube Music track URL and choose **Download to Music Folder**. Completed MP3s go in the music folder's `Online` subfolder and appear in Local Files on their own. **Cancel Download** stops it, and **Download Status** says what happened, including why a download failed (YouTube refused it, a sign-in is needed, the video is unavailable, a timeout, or the file is too big).
 
-Downloads need three programs: [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases), [FFmpeg](https://github.com/GyanD/codexffmpeg/releases) and [QuickJS](https://github.com/quickjs-ng/quickjs/releases), which YouTube needs since late 2025. Both setups download them from their official releases into `<build>\ViceWaveTools`, beside your mods folder, and tell you the size first: a 139 MB download that takes 131 MB, with 290 MB free while it installs. ViceWave looks only in that folder, so copies elsewhere on your PC aren't used.
+Search and downloads need three programs: [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases), [FFmpeg](https://github.com/GyanD/codexffmpeg/releases) and [QuickJS](https://github.com/quickjs-ng/quickjs/releases), which YouTube needs since late 2025. Both setups download them from their official releases into `<build>\ViceWaveTools`, beside your mods folder, and tell you the size first: a 139 MB download that takes 131 MB, with 290 MB free while it installs. ViceWave looks only in that folder, so copies elsewhere on your PC aren't used.
 
 By hand: put `yt-dlp.exe`, `ffmpeg.exe` and `qjs.exe` (rename `qjs-windows-x86_64.exe`) in `ViceWaveTools`.
 
