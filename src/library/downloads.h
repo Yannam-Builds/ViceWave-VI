@@ -89,6 +89,23 @@ inline std::wstring copiedText() {
     return out;
 }
 
+// The menu's text box keeps only the first 40 characters of a link. When what it kept is how the copied link starts, the
+// copied one is what was meant.
+inline std::wstring uncut(const std::wstring& typed, const std::wstring& copied) {
+    const bool cut = typed.size() >= 24 && copied.size() > typed.size() && copied.compare(0, typed.size(), typed) == 0;
+    return cut && online_import::supportedUrl(copied) ? copied : typed;
+}
+
+// A folder cut the same way: the copied one, when it's a real folder and what the box kept isn't.
+inline std::wstring uncutFolder(const std::wstring& typed, const std::wstring& copied) {
+    const auto real = [](const std::wstring& path) {
+        const DWORD a = GetFileAttributesW(path.c_str());
+        return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+    };
+    const bool cut = typed.size() >= 24 && copied.size() > typed.size() && _wcsnicmp(copied.c_str(), typed.c_str(), typed.size()) == 0;
+    return cut && !real(typed) && real(copied) ? copied : typed;
+}
+
 inline Item* find(int id) {
     const auto it = std::find_if(items.begin(), items.end(), [&](const Item& i) { return i.id == id; });
     return it == items.end() ? nullptr : &*it;
@@ -152,21 +169,6 @@ inline void readProgress(const std::string& tail, Item& item) {
     }
     item.title = text(part[4]);
 }
-inline std::string logTail() {
-    const HANDLE file = CreateFileW(online_import::logPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, 0, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return {};
-    LARGE_INTEGER size{}, from{};
-    char buffer[4096];
-    DWORD got = 0;
-    if (GetFileSizeEx(file, &size)) {
-        from.QuadPart = std::max<LONGLONG>(0, size.QuadPart - static_cast<LONGLONG>(sizeof buffer));
-        if (!SetFilePointerEx(file, from, nullptr, FILE_BEGIN) || !ReadFile(file, buffer, sizeof buffer, &got, nullptr)) got = 0;
-    }
-    CloseHandle(file);
-    return std::string(buffer, got);
-}
-
 inline std::wstring words(const char* text) {
     std::wstring out;
     for (; *text; ++text) out += static_cast<unsigned char>(*text) < 128 ? static_cast<wchar_t>(*text) : L'?';
@@ -192,7 +194,7 @@ inline void ended() {
 // A few times a second: progress of the one running, and the next one's start.
 inline void tick(const std::wstring& folder, int playlistLimit) {
     if (running) {
-        if (Item* i = find(running)) readProgress(logTail(), *i);
+        if (Item* i = find(running)) readProgress(online_import::logTail(), *i);
         return;
     }
     if (!net::allowed()) return;                         // they wait until Offline Mode is off

@@ -1876,14 +1876,15 @@ void KEROSENE_CALL onMusicFolder(void*, const char* text) {
     g_libraryFolder = folder;
 }
 std::wstring g_importUrl;
-int g_playlistLimit = 100;
-void KEROSENE_CALL onImportUrl(void*, const char* text) { g_importUrl = wide(text); }
+constexpr int kPlaylistMost = 2000;
+int g_playlistLimit = kPlaylistMost;
+void KEROSENE_CALL onImportUrl(void*, const char* text) { g_importUrl = downloads::uncut(downloads::trimmed(wide(text)), downloads::trimmed(downloads::copiedText())); }
 void KEROSENE_CALL onImportTrack(void*) {
     if (g_libraryFolder.empty()) { toast("ViceWave: choose a Music Folder first."); return; }
     online_import::start(g_importUrl, g_libraryFolder);
     toast(online_import::status());
 }
-void KEROSENE_CALL onPlaylistLimit(void*, int32_t count) { g_playlistLimit = std::clamp(count, 1, 200); }
+void KEROSENE_CALL onPlaylistLimit(void*, int32_t count) { g_playlistLimit = std::clamp(count, 1, kPlaylistMost); }
 void KEROSENE_CALL onImportPlaylist(void*) {
     if (g_libraryFolder.empty()) { toast("ViceWave: choose a Music Folder first."); return; }
     online_import::start(g_importUrl, g_libraryFolder, g_playlistLimit);
@@ -2520,7 +2521,7 @@ const std::vector<Option>& options() {
         flag(MusicPage, L"Shuffle", [] { return int(g_librarySettings.shuffle); }, onShuffle),
         number(MusicPage, L"Crossfade", [] { return int(g_librarySettings.crossfade); }, onCrossfade, 0, 8, 1, L" s"),
         flag(MusicPage, L"Even out loudness", [] { return int(g_librarySettings.level); }, onLevel),
-        number(MusicPage, L"Songs per playlist", [] { return g_playlistLimit; }, onPlaylistLimit, 5, 200, 5, L""),
+        number(MusicPage, L"Songs per playlist", [] { return g_playlistLimit; }, onPlaylistLimit, 50, kPlaylistMost, 50, L""),
         flag(MusicPage, L"Names and covers", [] { return int(g_librarySettings.lookUp); }, onLookUp),
         flag(MusicPage, L"Resume last song", [] { return int(g_librarySettings.rememberPosition); }, onRemember),
         flag(MusicPage, L"Keeps going like a radio", [] { return int(g_librarySettings.radioClock); }, onClock),
@@ -2602,6 +2603,12 @@ void useFolder(const std::wstring& path) {
         if (std::strlen(text) <= KEROSENE_MAX_TEXT) g_api->item_set_text(g_api->context, g_folderItem, text);
     }
     logInfo("vicewave: phone app: music folder changed");
+}
+// Typed or pasted in the menu, whose text box keeps 40 characters.
+void KEROSENE_CALL onMusicFolderText(void*, const char* text) {
+    const auto typed = wide(text), full = downloads::uncutFolder(typed, downloads::copiedPath(downloads::copiedText()));
+    if (full != typed) useFolder(full);
+    else onMusicFolder(nullptr, text);
 }
 void fillSettings(phone_ui::Model& m) {
     using S = phone_ui::Setting;
@@ -3079,7 +3086,7 @@ void writeDefaultStandaloneIni(const std::wstring& path) {
         "LoudnessTarget=-14\r\n"
         "RepeatCount=1\r\n"
         "SongNamesAndCovers=1\r\n"
-        "PlaylistLimit=100\r\n"
+        "PlaylistSongs=2000\r\n"
         "\r\n"
         "[OnFoot]\r\n"
         "RadioPropRange=35\r\n"
@@ -3229,7 +3236,9 @@ void loadStandaloneConfig(bool initial) {
     onLevelTarget(nullptr, std::clamp(gi(L"MusicLibrary", L"LoudnessTarget", -14), -24, -8));
     onRepeatCount(nullptr, std::clamp(gi(L"MusicLibrary", L"RepeatCount", 1), 0, 10));
     onLookUp(nullptr, gi(L"MusicLibrary", L"SongNamesAndCovers", 1));
-    onPlaylistLimit(nullptr, gi(L"MusicLibrary", L"PlaylistLimit", 100));
+    // Up to 2.0.1 the key was PlaylistLimit, 100 unless changed.
+    const int oldLimit = gi(L"MusicLibrary", L"PlaylistLimit", 100);
+    onPlaylistLimit(nullptr, gi(L"MusicLibrary", L"PlaylistSongs", oldLimit == 100 ? kPlaylistMost : oldLimit));
     onRange(nullptr, gi(L"OnFoot", L"RadioPropRange", 35));
     onBoomboxModel(nullptr, gi(L"OnFoot", L"BoomboxModel", 0));
     if (const int style = gi(L"OnFoot", L"PhoneHeadphones", 1), colour = gi(L"OnFoot", L"HeadphonesColor", 0);
@@ -3321,7 +3330,7 @@ void saveStandaloneConfig() {
         "LoudnessTarget=%d\r\n"
         "RepeatCount=%d\r\n"
         "SongNamesAndCovers=%d\r\n"
-        "PlaylistLimit=%d\r\n"
+        "PlaylistSongs=%d\r\n"
         "\r\n"
         "[OnFoot]\r\n"
         "RadioPropRange=%d\r\n"
@@ -4058,7 +4067,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     carryOver(keep(api->add_toggle(c, keysPage, "Pause When Unfocused", "Pause ViceWave when you switch away from the game.", 0, onFocusPause, nullptr)), "Shortcuts", "Pause When Unfocused", onFocusPause, kToggle);
 
     // ---- Music Library ----
-    g_folderItem = keep(api->add_text_input(c, libraryPage, "Music Folder", "The root of your local music library. Subfolders are included.", "Full folder path", "", onMusicFolder, nullptr));
+    g_folderItem = keep(api->add_text_input(c, libraryPage, "Music Folder", "The root of your local music library. Subfolders are included.", "Full folder path", "", onMusicFolderText, nullptr));
     carryOverText(g_folderItem, "Music Library", "Music Folder", onMusicFolder);
     api->add_info(c, libraryPage, "Library Status", "Track count and repeat status.", txtLibrary, nullptr);
     g_shuffleItem = bind(onShuffle, keep(api->add_toggle(c, libraryPage, "Shuffle", "Shuffle the local queue.", 1, onShuffle, nullptr)));
@@ -4077,12 +4086,12 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     api->add_action(c, libraryPage, "Confirm Move", "Move the selected track to removed-music without deleting it.", onConfirmRemove, nullptr);
 
     // ---- Import Music ----
-    api->add_text_input(c, importPage, "Track Link", "Paste a YouTube or YouTube Music track URL.", "Track URL", "", onImportUrl, nullptr);
+    api->add_text_input(c, importPage, "Track Link", "Copy a YouTube or YouTube Music link on your PC, then paste it here. Long ones look cut off, but the whole link is used.", "Track URL", "", onImportUrl, nullptr);
     api->add_action(c, importPage, "Download to Music Folder", "Download one track with yt-dlp and FFmpeg. The library picks it up automatically.", onImportTrack, nullptr);
     api->add_action(c, importPage, "Cancel Download", "Stop the current download.", onCancelImport, nullptr);
     api->add_info(c, importPage, "Download Status", "Online imports are optional. Local Files works offline.", txtImport, nullptr);
     exp(api->add_action(c, importPage, "Import Playlist", "Download a playlist link into the Music Folder, up to Playlist Track Limit tracks.", onImportPlaylist, nullptr));
-    carryOver(exp(bind(onPlaylistLimit, keep(api->add_int(c, importPage, "Playlist Track Limit", "Maximum downloads per playlist import.", 100, 1, 200, 1, "%d", onPlaylistLimit, nullptr)))), "Import Music", "Playlist Track Limit", onPlaylistLimit, kInt);
+    carryOver(exp(bind(onPlaylistLimit, keep(api->add_int(c, importPage, "Playlist Track Limit", "Most songs one playlist import downloads. Songs you have already are skipped.", kPlaylistMost, 50, kPlaylistMost, 50, "%d", onPlaylistLimit, nullptr)))), "Import Music", "Playlist Track Limit", onPlaylistLimit, kInt);
 
     // ---- On Foot ----
     api->add_info(c, footPage, "Clef Headphones", "Equip them from the Items wheel and tune to Vice Spotify. Turn Off in their wheel pauses. Y in the wheel steps Radio Volume.", txtHeadgear, nullptr);

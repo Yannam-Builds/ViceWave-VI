@@ -9,7 +9,7 @@
 namespace phone_headphones {
 namespace {
 
-// The Wardrobe's items: [body][headphones or earbuds][colour as in kColours]. Item names from Kerosene's catalog (MIT).
+// The Wardrobe's items: [men's, women's][headphones or earbuds][colour as in kColours]. Item names from Kerosene's catalog (MIT).
 constexpr uint32_t kItems[2][2][6] = {
     {{0xDE6DE310, 0xD0B5479F, 0x6CE98009, 0x397E1933, 0x9BDFDDF5, 0xAC1F7E74},
      {0x4389A18C, 0x5D49550B, 0x8F1038A0, 0xE2A45FC7, 0x672D68D3, 0x946EC35D}},
@@ -68,15 +68,13 @@ Result putOn(const Ped& ped, int style, int colour, uint32_t& item) {
     if (body < 0) return Result::Failed;
     const int kind = style == Earbuds ? 1 : 0;
     colour = std::clamp(colour, 0, 5);
-    // Each item is made for one of the two bodies; the builder says which one fits.
-    for (const auto& items : kItems) {
-        alignas(16) uint8_t key[16]{};
-        if (!build(builder(), items[kind][colour], static_cast<uint32_t>(body), key)) continue;
-        if (!equip(ped, key)) return Result::Failed;
-        item = items[kind][colour];
-        return Result::PutOn;
-    }
-    return Result::Failed;
+    // Each item is made for one of the two bodies, but the builder makes a key for the other one's too: Jason's pair
+    // floated above Lucia's head.
+    const uint32_t mine = kItems[PED::IS_PED_MALE(ped) ? 0 : 1][kind][colour];
+    alignas(16) uint8_t key[16]{};
+    if (!build(builder(), mine, static_cast<uint32_t>(body), key) || !equip(ped, key)) return Result::Failed;
+    item = mine;
+    return Result::PutOn;
 }
 
 bool takeOff(const Ped& ped, uint32_t item) {

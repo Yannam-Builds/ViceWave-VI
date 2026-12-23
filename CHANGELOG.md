@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.2
+
+- **Playlists up to 2,000 songs**, from 200. Songs you already have are skipped, so a long playlist can go on where it stopped. When YouTube refuses more for now, ViceWave stops and says so instead of failing song after song.
+- **Fixed**: headphones from the phone app floated above her head when you play as the woman. She was given the men's pair.
+- **Fixed**: setup said yt-dlp and FFmpeg were installed while the game couldn't find them. Both look in the same places now, and the game says which one is missing.
+- **Fixed**: the menu cut pasted links and folder paths to 40 characters. The whole one you copied is used now.
+
 ## 2.0.1
 
 - **Setup gets ViceHook and Kerosene for you**, from their official GitHub releases. It offers the newest version when yours is old or missing, checks the download, and keeps a backup of what it replaces. The `.bat` setup can install Standalone now too.

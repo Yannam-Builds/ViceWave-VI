@@ -1,4 +1,4 @@
-ViceWave 2.0.1
+ViceWave 2.0.2
 ==============
 
 REQUIREMENTS: READ THIS FIRST

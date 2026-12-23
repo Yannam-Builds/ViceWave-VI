@@ -111,11 +111,11 @@ Set **Player** to **Local Files** and pick a folder under **Music Library > Musi
 
 The quickest way is **Add a link** in the [phone app](#phone-app). From the menu: open **Import Music**, paste a single YouTube or YouTube Music track URL and choose **Download to Music Folder**. Completed MP3s go in the music folder's `Online` subfolder and appear in Local Files on their own. **Cancel Download** stops it, and **Download Status** says what happened, including why a download failed (YouTube refused it, a sign-in is needed, the video is unavailable, a timeout, or the file is too big).
 
-Setup checks [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) and [FFmpeg](https://ffmpeg.org/download.html) before installing the add-on. Copies on Windows PATH or in `<build>\ViceWaveTools` are reused. Restart the launcher after changing PATH.
+Setup checks [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) and [FFmpeg](https://ffmpeg.org/download.html) before installing the add-on. Copies on Windows PATH, from WinGet, or in `<build>\ViceWaveTools` (beside your mods folder, not in it) are used.
 
 If YouTube asks for a sign-in (a bot check or an age-restricted video), run **YouTube Sign-in.bat**. Chrome and Edge lock their cookies, so sign in with Firefox, or save a youtube.com cookies file. A spare Google account is safer.
 
-**Import Playlist** (experimental) downloads a playlist up to **Playlist Track Limit** tracks.
+**Import Playlist** (experimental) downloads a playlist, up to 2,000 songs (**Playlist Track Limit** sets fewer). Songs already in the `Online` folder are skipped, so importing the same playlist again goes on where it stopped. YouTube limits how many songs you can fetch in an hour: when it says stop, ViceWave stops too and tells you. Go on about an hour later with the same link. 2,000 songs take hours and several GB.
 
 ## Audio routing
 

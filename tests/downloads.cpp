@@ -36,6 +36,37 @@ int main() {
     check(add(L"s&list=1") && add(L"s&list=1", true) && !add(L"s&list=1", true) && items[0].playlist && !items[1].playlist, "one song and the whole list side by side");
     online_import::tally("[download] Downloading item 1 of 3\nok\n[download] Downloading item 2 of 3\nERROR: [youtube] gone\n[download] Downloading item 3 of 3\nok\n");
     check(online_import::saved == 2 && online_import::missed == 1, "a gone song is counted apart");
+    online_import::tally("[download] a: One has already been recorded in the archive\n[download] Downloading item 2 of 4\nVW| 1%\tERROR:\nok\n"
+        "[download] b: Two has already been recorded in the archive\n[download] Downloading item 4 of 4\nERROR: gone\n");
+    check(online_import::saved == 3 && online_import::missed == 1, "songs that were there already count");
+    check(online_import::idOf(L"A song [dQw4w9WgXcQ].mp3") == L"dQw4w9WgXcQ" && online_import::idOf(L"A song [live].mp3").empty() &&
+        online_import::idOf(L"x.mp3").empty(), "video id from a file name");
+    check(online_import::refusal("ERROR: [youtube] x: Video unavailable. This content isn't available, try again later. The current session has been rate-limited by YouTube for up to an hour.") &&
+        online_import::refusal("ERROR: [youtube] x: Sign in to confirm you\xE2\x80\x99re not a bot.") &&
+        !online_import::refusal("ERROR: [youtube] x: Video unavailable. This video is private") &&
+        !online_import::refusal("ERROR: [youtube] x: Sign in to confirm your age."), "a refusal is told from a gone song");
+    const std::wstring list = L"https://music.youtube.com/playlist?list=PLabcdefghijklmnopqrstuvwxyz0123456";
+    check(uncut(list.substr(0, 40), list) == list && uncut(list, list) == list, "a link the menu cut is made whole");
+    check(uncut(list.substr(0, 40), L"https://youtu.be/abc") == list.substr(0, 40) && uncut(L"", list).empty() &&
+        uncut(L"https://", list) == L"https://", "another copied link is left alone");
+    wchar_t temp[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, temp);
+    const auto root = std::wstring(temp) + L"vicewave-find-test", pack = root + L"\\Gyan.FFmpeg_x", build = pack + L"\\ffmpeg-8-full_build", bin = build + L"\\bin";
+    for (const auto& dir : {root, pack, build, bin}) CreateDirectoryW(dir.c_str(), nullptr);
+    CloseHandle(CreateFileW((bin + L"\\ffmpeg.exe").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr));
+    check(online_import::findInWinget(root, L"ffmpeg.exe") == bin + L"\\ffmpeg.exe" && online_import::findInWinget(root, L"yt-dlp.exe").empty(), "found in WinGet's package folder");
+    check(online_import::findInPaths(L"relative;;\"" + bin + L"\"", L"ffmpeg.exe") == bin + L"\\ffmpeg.exe", "found in a quoted PATH entry");
+    const auto deep = root + L"\\Gyan.FFmpeg_x\\ffmpeg-8";
+    check(uncutFolder(deep, build) == build && uncutFolder(pack, build) == pack && uncutFolder(deep, build + L"no") == deep, "a folder the menu cut is made whole");
+    CloseHandle(CreateFileW((bin + L"\\x [dQw4w9WgXcQ].mp3").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr));
+    check(!online_import::listHave(bin).empty(), "the list of songs you have is written");
+    DeleteFileW((bin + L"\\x [dQw4w9WgXcQ].mp3").c_str());
+    DeleteFileW((bin + L"\\ffmpeg.exe").c_str());
+    for (const auto& dir : {bin, build, pack, root}) RemoveDirectoryW(dir.c_str());
+    check(!online_import::savedPath(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment").empty(), "Windows' saved PATH is read");
+    printf("  here: %ls | %ls\n", online_import::executable(L"yt-dlp.exe").c_str(), online_import::executable(L"ffmpeg.exe").c_str());
+    SetEnvironmentVariableW(L"PATH", L"C:\\Windows");
+    printf("  with an old PATH: %ls | %ls\n", online_import::executable(L"yt-dlp.exe").c_str(), online_import::executable(L"ffmpeg.exe").c_str());
     printf("%d failure(s)\n", bad);
     return bad;
 }

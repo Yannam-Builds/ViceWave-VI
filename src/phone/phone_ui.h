@@ -89,7 +89,7 @@ struct Model {
     bool onlineLyrics = false;
     std::vector<App> apps;
     std::vector<Download> downloads;   // newest first
-    int playlistLimit = 100;
+    int playlistLimit = 2000;
     std::wstring notice;          // about the last paste
     std::wstring app;             // the app picked by hand ("" when following)
 };

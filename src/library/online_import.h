@@ -1,11 +1,16 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <cwctype>
 #include <initializer_list>
 #include <vector>
 #include <string>
 
 #include "../net_gate.h"
+
+#pragma comment(lib, "advapi32.lib")
 
 namespace online_import {
 
@@ -17,6 +22,7 @@ inline const char* failure = "Import failed.";
 inline char detail[200] = "";        // the failure in words, from the tool's last ERROR line
 inline bool wholeList = false;        // the one running, or the last one, was a playlist
 inline int saved = 0, missed = 0;     // of a playlist's songs, once it has ended
+inline bool paused = false;           // YouTube stopped answering partway through a playlist: the rest is for later
 inline std::wstring logPath;          // %TEMP%\ViceWave-import.log: the tool's whole output, kept for the last run
 
 inline bool supportedUrl(const std::wstring& url) {
@@ -64,6 +70,56 @@ inline std::wstring checkFileInDir(const std::wstring& dir, const wchar_t* name)
     return {};
 }
 
+// PATH as Windows has it now. The game keeps the PATH from when its launcher started, so a tool installed since isn't in it.
+inline std::wstring savedPath(HKEY root, const wchar_t* key) {
+    DWORD bytes = 0;
+    if (RegGetValueW(root, key, L"Path", RRF_RT_REG_SZ, nullptr, nullptr, &bytes) != ERROR_SUCCESS || bytes < sizeof(wchar_t)) return {};
+    std::wstring out(bytes / sizeof(wchar_t) + 1, L'\0');
+    bytes = static_cast<DWORD>(out.size() * sizeof(wchar_t));
+    if (RegGetValueW(root, key, L"Path", RRF_RT_REG_SZ, nullptr, out.data(), &bytes) != ERROR_SUCCESS) return {};
+    out.resize(wcsnlen(out.c_str(), out.size()));
+    return out;
+}
+
+inline std::wstring findInPaths(const std::wstring& paths, const wchar_t* name) {
+    for (size_t at = 0; at < paths.size();) {
+        const auto end = std::min(paths.find(L';', at), paths.size());
+        auto dir = paths.substr(at, end - at);
+        at = end + 1;
+        dir.erase(std::remove(dir.begin(), dir.end(), L'"'), dir.end());
+        if (dir.size() < 3 || (dir[1] != L':' && dir[0] != L'\\')) continue;   // full paths only
+        if (auto found = checkFileInDir(dir, name); !found.empty()) return found;
+    }
+    return {};
+}
+
+inline std::vector<std::wstring> subfolders(const std::wstring& dir, const wchar_t* pattern) {
+    std::vector<std::wstring> out;
+    WIN32_FIND_DATAW data{};
+    const HANDLE find = FindFirstFileW((dir + L"\\" + pattern).c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) return out;
+    do {
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && data.cFileName[0] != L'.') out.push_back(dir + L"\\" + data.cFileName);
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    return out;
+}
+
+// WinGet's own package folders: without the right to make links it puts nothing in WinGet/Links.
+inline std::wstring findInWinget(const std::wstring& packages, const wchar_t* name) {
+    for (const wchar_t* pattern : {L"*yt-dlp*", L"*ffmpeg*"}) {
+        for (const auto& package : subfolders(packages, pattern)) {
+            if (auto found = checkFileInDir(package, name); !found.empty()) return found;
+            for (const auto& sub : subfolders(package, L"*")) {
+                if (auto found = checkFileInDir(sub, name); !found.empty()) return found;
+                if (auto found = checkFileInDir(sub + L"\\bin", name); !found.empty()) return found;
+            }
+        }
+    }
+    return {};
+}
+
+// Setup looks in the same places (FindToolOnPath): keep the two alike, or it says "installed" and the game doesn't.
 inline std::wstring executable(const wchar_t* name) {
     if (const auto tools = toolsFolder(); !tools.empty()) {
         if (auto found = checkFileInDir(tools, name); !found.empty()) return found;
@@ -73,6 +129,8 @@ inline std::wstring executable(const wchar_t* name) {
         const auto size = SearchPathW(paths.c_str(), name, nullptr, static_cast<DWORD>(result.size()), result.data(), nullptr);
         if (size && size < result.size()) { result.resize(size); return result; }
     }
+    if (auto found = findInPaths(savedPath(HKEY_CURRENT_USER, L"Environment"), name); !found.empty()) return found;
+    if (auto found = findInPaths(savedPath(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"), name); !found.empty()) return found;
     // Fall back to common Windows package-manager install locations in case PATH is stale.
     const auto localApp = envVar(L"LOCALAPPDATA");
     const auto profile = envVar(L"USERPROFILE");
@@ -80,6 +138,7 @@ inline std::wstring executable(const wchar_t* name) {
     const auto progData = envVar(L"ProgramData");
     const std::wstring fallbacks[] = {
         localApp.empty() ? std::wstring{} : localApp + L"\\Microsoft\\WinGet\\Links",
+        localApp.empty() ? std::wstring{} : localApp + L"\\Microsoft\\WindowsApps",
         profile.empty() ? std::wstring{} : profile + L"\\scoop\\shims",
         progData.empty() ? std::wstring{} : progData + L"\\chocolatey\\bin",
         L"C:\\ffmpeg\\bin",
@@ -90,7 +149,7 @@ inline std::wstring executable(const wchar_t* name) {
     for (const auto& dir : fallbacks) {
         if (auto found = checkFileInDir(dir, name); !found.empty()) return found;
     }
-    return {};
+    return localApp.empty() ? std::wstring{} : findInWinget(localApp + L"\\Microsoft\\WinGet\\Packages", name);
 }
 
 inline void argument(std::wstring& command, const std::wstring& value) {
@@ -170,13 +229,47 @@ inline void launch(const std::wstring& binary, std::wstring& command, const std:
     message = notice;
 }
 
+// The video id in "title [id].mp3", or nothing.
+inline std::wstring idOf(const std::wstring& name) {
+    constexpr size_t tail = 17;   // [id].mp3
+    if (name.size() < tail || _wcsicmp(name.c_str() + name.size() - 5, L"].mp3") != 0 || name[name.size() - tail] != L'[') return {};
+    const auto id = name.substr(name.size() - tail + 1, 11);
+    for (wchar_t c : id) if (!(c < 128 && iswalnum(c)) && c != L'-' && c != L'_') return {};
+    return id;
+}
+// Writes the songs in the folder in the tool's own "already downloaded" form. Made new each time: a song you deleted
+// comes back.
+inline std::wstring listHave(const std::wstring& folder) {
+    wchar_t temp[MAX_PATH + 1]{};
+    const DWORD length = GetTempPathW(MAX_PATH + 1, temp);
+    if (!length || length > MAX_PATH) return {};
+    const auto path = std::wstring(temp) + L"ViceWave-have.txt";
+    FILE* out = nullptr;
+    if (_wfopen_s(&out, path.c_str(), L"wb") || !out) return {};
+    WIN32_FIND_DATAW data{};
+    if (const HANDLE find = FindFirstFileW((folder + L"\\*.mp3").c_str(), &data); find != INVALID_HANDLE_VALUE) {
+        do {
+            if (const auto id = idOf(data.cFileName); !id.empty() && (data.nFileSizeLow || data.nFileSizeHigh))
+                fprintf(out, "youtube %ls\n", id.c_str());
+        } while (FindNextFileW(find, &data));
+        FindClose(find);
+    }
+    fclose(out);
+    return path;
+}
+
 inline void start(const std::wstring& url, const std::wstring& folder, int playlistLimit = 0) {
     if (!net::allowed()) { message = "Offline Mode is on. Switch it off to go online."; return; }
     if (process) { message = "A download is already running."; return; }
     if (!supportedUrl(url)) { message = "Choose a YouTube or YouTube Music HTTPS track link."; return; }
     const auto downloader = executable(L"yt-dlp.exe");
     const auto ffmpeg = executable(L"ffmpeg.exe");
-    if (downloader.empty() || ffmpeg.empty()) { message = "YouTube imports need yt-dlp and FFmpeg in ViceWaveTools or on Windows PATH."; return; }
+    if (downloader.empty() || ffmpeg.empty()) {
+        message = downloader.empty() && ffmpeg.empty() ? "YouTube imports need yt-dlp and FFmpeg. Install them from ViceWave setup, Tools." :
+            downloader.empty() ? "yt-dlp.exe wasn't found. Put it in the ViceWaveTools folder beside mods." :
+            "ffmpeg.exe wasn't found. Put it in the ViceWaveTools folder beside mods.";
+        return;
+    }
 
     const std::wstring output = folder + L"\\Online";
     const auto attributes = GetFileAttributesW(folder.c_str());
@@ -201,6 +294,11 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
         argument(command, L"--playlist-end");
         argument(command, std::to_wstring(playlistLimit));
         argument(command, L"--ignore-errors");     // one song that is gone doesn't end the rest
+        // Songs in the folder already are skipped without asking YouTube, so a long list goes on where it stopped.
+        if (const auto have = listHave(output); !have.empty()) {
+            argument(command, L"--download-archive");
+            argument(command, have);
+        }
     } else argument(command, L"--no-playlist");
     const auto node = executable(L"node.exe");
     if (!node.empty()) {
@@ -258,6 +356,7 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
     argument(command, url);
 
     wholeList = playlistLimit > 0;
+    paused = false;
     launch(downloader, command, folder, "Downloading...", "Import failed. Check the URL and update yt-dlp if needed.");
 }
 
@@ -309,27 +408,59 @@ inline void startServer(const wchar_t* kind, const std::wstring& data, const std
     launch(node, command, folder, "Synchronizing server library...", "Server import failed. Check the connection and private configuration.");
 }
 
-// How a playlist's songs went, from the tool's whole output: each has a part of its own there.
+// How a playlist's songs went, from the tool's whole output, line by line: each has a part of its own there, and the ones
+// that were in the folder already are one line.
+struct Tally {
+    bool open = false, bad = false;
+    void close() { if (open) ++(bad ? missed : saved); open = bad = false; }
+    void line(const char* text) {
+        if (std::strncmp(text, "VW|", 3) == 0) return;   // progress: nearly all of it
+        if (std::strstr(text, "Downloading item ")) { close(); open = true; }
+        else if (std::strstr(text, "already been recorded in the archive")) ++saved;
+        else if (std::strstr(text, "ERROR:") || std::strstr(text, "File is larger than max-filesize")) bad = true;
+    }
+};
 inline void tally(const std::string& text) {
     saved = missed = 0;
-    constexpr char item[] = "Downloading item ";
-    for (size_t at = text.find(item); at != std::string::npos;) {
-        const size_t next = text.find(item, at + sizeof item);
-        const auto part = text.substr(at, next == std::string::npos ? next : next - at);
-        const bool bad = part.find("ERROR:") != std::string::npos || part.find("File is larger than max-filesize") != std::string::npos;
-        ++(bad ? missed : saved);
-        at = next;
+    Tally t;
+    for (size_t at = 0; at < text.size();) {
+        const auto end = std::min(text.find('\n', at), text.size());
+        t.line(text.substr(at, end - at).c_str());
+        at = end + 1;
     }
+    t.close();
 }
 inline void countList() {
     saved = missed = 0;
     FILE* fp = nullptr;
     if (logPath.empty() || _wfopen_s(&fp, logPath.c_str(), L"rb") || !fp) return;
-    std::string text;
-    char buffer[16384];
-    for (size_t n; text.size() < (32u << 20) && (n = fread(buffer, 1, sizeof buffer, fp)) > 0;) text.append(buffer, n);
+    setvbuf(fp, nullptr, _IOFBF, 1 << 16);
+    Tally t;
+    char buffer[2048];   // a longer line comes in parts, which is fine: the words looked for are at its start
+    while (fgets(buffer, sizeof buffer, fp)) t.line(buffer);
     fclose(fp);
-    tally(text);
+    if (!paused) t.close();   // stopped partway: the song it was on isn't there
+}
+
+// YouTube has had enough of us: every song after this one would fail too, and asking on makes it longer.
+inline const char* refusal(const std::string& log) {
+    if (log.find("rate-limited by YouTube") != std::string::npos) return "YouTube needs a break. Go on in an hour";
+    if (log.find("not a bot") != std::string::npos) return "YouTube wants a sign-in. See ViceWave setup";
+    return nullptr;
+}
+inline std::string logTail() {
+    const HANDLE file = CreateFileW(logPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return {};
+    LARGE_INTEGER size{}, from{};
+    char buffer[4096];
+    DWORD got = 0;
+    if (GetFileSizeEx(file, &size)) {
+        from.QuadPart = std::max<LONGLONG>(0, size.QuadPart - static_cast<LONGLONG>(sizeof buffer));
+        if (!SetFilePointerEx(file, from, nullptr, FILE_BEGIN) || !ReadFile(file, buffer, sizeof buffer, &got, nullptr)) got = 0;
+    }
+    CloseHandle(file);
+    return std::string(buffer, got);
 }
 
 // The last "ERROR:" line of the tool's log, in words a player can act on.
@@ -364,7 +495,22 @@ inline void explainFailure() {
 
 // True once, when a download or server sync has just ended: status() then says how.
 inline bool poll() {
-    if (!process || WaitForSingleObject(process, 0) != WAIT_OBJECT_0) return false;
+    if (!process) return false;
+    if (WaitForSingleObject(process, 0) != WAIT_OBJECT_0) {
+        static ULONGLONG next = 0;
+        const auto now = GetTickCount64();
+        if (!wholeList || now < next) return false;
+        next = now + 1000;
+        const char* why = refusal(logTail());
+        if (!why) return false;
+        paused = true;
+        closeHandles();   // ends the tool too
+        countList();
+        succeeded = false;
+        snprintf(detail, sizeof detail, "%d saved. %s.", saved, why);
+        message = detail;
+        return true;
+    }
     DWORD code = 1;
     GetExitCodeProcess(process, &code);
     closeHandles();
