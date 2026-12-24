@@ -7,6 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v2.0.5"><img src="https://img.shields.io/badge/download-v2.0.5-ff2e88?style=for-the-badge" alt="Download ViceWave v2.0.5"></a>
+  <a href="https://discord.gg/kXcbRZvH8G"><img src="https://img.shields.io/badge/join-Discord-24292f?style=for-the-badge&logo=discord&logoColor=white" alt="Join the ViceWave Discord"></a>
 </p>
 
 <p align="center">
