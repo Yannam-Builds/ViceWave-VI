@@ -34,22 +34,24 @@ Use your runner's `mods\` folder, or `plugins\` on VISE builds. The files are in
 
 | File | SHA-256 |
 |---|---|
-| `ViceWave-2.0.4-Setup.msi` | `5327f1e049f03e503f568cb6e3b3743adaa336744724c5c065beafe732e7bf1b` |
-| `ViceWave-2.0.4-Kerosene-Workshop.zip` | `10e491d86a4db9aa7cd5c74e72a459382b3f7e026d2d011a70693e18cec8f3f1` |
-| `ViceWave-2.0.4-win64.zip` | `955943504033777f7d21f1b9a22983c772ee33ab635ecba107178dc9ab03b7f4` |
-| `SpotifyRadio.asi` | `7371ae6e0e9969cf50c24f9e30691a1bfc59e5dd73fd0678d6c898287b2db0bf` |
-| `ViceWaveStandalone.asi` | `8fe348bc660e23c66a763e8ed70706ef925e94d38bff6cc6fef13c2d1886fc9b` |
-| `ViceWaveStudio.exe` | `a5e02022153628b50d4f48cf811bf2d9385a14ddb83f71ad57b8aa381f2a85bd` |
+| `ViceWave-2.0.5-Setup.msi` | `5452bd0d27bcdc2cc239e946813c2887fe82284d6f180ca93702e2cfb94d04db` |
+| `ViceWave-2.0.5-Kerosene-Workshop.zip` | `acedb2e304c2ac43bee71ad1f16a0da9b98127c768b5e3dcf579059ccd7157c5` |
+| `ViceWave-2.0.5-win64.zip` | `b39bad8ec7435a1f5e276fdbd85aac28483da9ef774a085e172c27c65f3b1b91` |
+| `SpotifyRadio.asi` | `7b0eabc5aaf7aeddc69731ccba51409063d3e609500386c1a1f8c7ffc21b95ff` |
+| `ViceWaveStandalone.asi` | `0847df9faf60cd2656a18e41e54855585cd77d8edd8f17f43c076c7a61c61c88` |
+| `ViceWaveVISE.asi` | `ac8070f1802198c532651d3799be675559d10cefb60c28c51af9c02b620184e1` |
+| `ViceWaveStudio.exe` | `942ba22635fc0b429e2fab21e7b6a4683ec0321d9c26165496319a5e0fff7337` |
 | `custom-index.lsix` | `168c7aa6f509d99be57b4357eda9532d20d39670937266fb7b17df131b10963c` |
 
 ## Virus scans
 
-Some antivirus programs flag ViceWave's add-on file. It's a false alarm: the source is all here, and you can build it yourself. Most of those that flag it give the same Bitdefender detection name, `Ulise`. Bitdefender checked 2.0.3 and confirmed it was clean, but new builds can still be flagged until its updates catch up.
+Some antivirus programs flag ViceWave's files. It's a false alarm: the source is all here, and you can build it yourself. The add-on gets the detection name `Ulise`, which came from Bitdefender. Bitdefender checked 2.0.3, confirmed it was clean, and doesn't flag 2.0.5. Microsoft's scanner on VirusTotal flags the setup app with `Wacatac.B!ml`, a guess by machine learning.
 
-| File (2.0.4) | VirusTotal, 23 December 2026 |
+| File (2.0.5) | VirusTotal, 24 December 2026 |
 |---|---|
-| `SpotifyRadio.asi` | [10 of 70](https://www.virustotal.com/gui/file/7371ae6e0e9969cf50c24f9e30691a1bfc59e5dd73fd0678d6c898287b2db0bf): ALYac, Arcabit, BitDefender, CTX, Emsisoft, eScan, GData, VIPRE, Skyhigh and SecureAge |
-| `ViceWaveStandalone.asi` | [9 of 69](https://www.virustotal.com/gui/file/8fe348bc660e23c66a763e8ed70706ef925e94d38bff6cc6fef13c2d1886fc9b): the same ones without SecureAge |
-| `ViceWaveStudio.exe` (setup) | [0 of 70](https://www.virustotal.com/gui/file/a5e02022153628b50d4f48cf811bf2d9385a14ddb83f71ad57b8aa381f2a85bd) |
+| `SpotifyRadio.asi` | [3 of 70](https://www.virustotal.com/gui/file/7b0eabc5aaf7aeddc69731ccba51409063d3e609500386c1a1f8c7ffc21b95ff): ALYac, VIPRE and Skyhigh |
+| `ViceWaveStandalone.asi` | [3 of 69](https://www.virustotal.com/gui/file/0847df9faf60cd2656a18e41e54855585cd77d8edd8f17f43c076c7a61c61c88): the same ones |
+| `ViceWaveVISE.asi` | [3 of 70](https://www.virustotal.com/gui/file/ac8070f1802198c532651d3799be675559d10cefb60c28c51af9c02b620184e1): the same ones |
+| `ViceWaveStudio.exe` (setup) | [1 of 70](https://www.virustotal.com/gui/file/942ba22635fc0b429e2fab21e7b6a4683ec0321d9c26165496319a5e0fff7337): Microsoft |
 
 The ZIPs and the MSI hold these files, so they can be flagged too. Compare your download with the checksums above to be sure it's the real one.

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v2.0.4"><img src="https://img.shields.io/badge/download-v2.0.4-ff2e88?style=for-the-badge" alt="Download ViceWave v2.0.4"></a>
+  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v2.0.5"><img src="https://img.shields.io/badge/download-v2.0.5-ff2e88?style=for-the-badge" alt="Download ViceWave v2.0.5"></a>
 </p>
 
 <p align="center">
@@ -76,9 +76,9 @@ Setup can't replace files the game is using.
 
 | File | Best for |
 |---|---|
-| [**ViceWave-2.0.4-Setup.msi**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.4/ViceWave-2.0.4-Setup.msi) (recommended) | A normal Windows installer, English or Español. Finds your build by itself |
-| [**ViceWave-2.0.4-win64.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.4/ViceWave-2.0.4-win64.zip) | The `.bat` setup, in a console window |
-| [**ViceWave-2.0.4-Kerosene-Workshop.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.4/ViceWave-2.0.4-Kerosene-Workshop.zip) | Installing it from inside Kerosene |
+| [**ViceWave-2.0.5-Setup.msi**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.5/ViceWave-2.0.5-Setup.msi) (recommended) | A normal Windows installer, English or Español. Finds your build by itself |
+| [**ViceWave-2.0.5-win64.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.5/ViceWave-2.0.5-win64.zip) | The `.bat` setup, in a console window |
+| [**ViceWave-2.0.5-Kerosene-Workshop.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.5/ViceWave-2.0.5-Kerosene-Workshop.zip) | Installing it from inside Kerosene |
 
 ### 3. Install
 
