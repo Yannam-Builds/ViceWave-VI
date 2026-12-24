@@ -55,7 +55,7 @@ ViceWave puts your own music on a real in-game radio station. Play Spotify, Spot
 
 - **Kerosene** comes with the right ViceHook. By hand: [Kerosene releases](https://github.com/ACDevkit/Kerosene/releases), or run `update.bat` in your `mods\Kerosene` folder if you have it already.
 - **Standalone Edition** needs no Kerosene, only ViceHook. By hand: [ViceHook releases](https://github.com/0x000NULL/vicehook/releases).
-- **VISE builds** (LARP More Better, Kelvaroq): the radio works. The phone app and the headphones it puts on need the real ViceHook, so don't expect them there.
+- **VISE Edition** is Standalone for **VISE 0.9.7 or newer**, without Kerosene (LARP More Better, Kelvaroq, VODKA with VISE). Without ViceHook, the phone app's screen is a panel over the phone in your hand. With Kerosene on VISE, take the Kerosene edition.
 - **Take out other radio mods** that replace WKTT. Setup moves the ones it knows to a backup.
 
 **Only for some features:**
@@ -82,7 +82,7 @@ Setup can't replace files the game is using.
 
 ### 3. Install
 
-**With the `.msi`:** run it and pick your build under **On this PC**, or **Browse folder...** if it isn't listed. Pick the Kerosene edition or Standalone. If Kerosene or ViceHook is missing or old, the button on the build's card gets it. Then press **Install ViceWave**. Windows may warn about an unknown publisher because the file isn't signed: **More info**, then **Run anyway**.
+**With the `.msi`:** run it and pick your build under **On this PC**, or **Browse folder...** if it isn't listed. Pick the Kerosene, Standalone or VISE edition. If Kerosene or ViceHook is missing or old, the button on the build's card gets it. Then press **Install ViceWave**. Windows may warn about an unknown publisher because the file isn't signed: **More info**, then **Run anyway**.
 
 **With the `.zip`:** extract it, run **Install ViceWave.bat**, pick the edition, then paste or drag in your game folder and your build folder.
 
@@ -95,7 +95,7 @@ Updating from 1.x is the same, and your settings stay.
 3. Get in a car, open the radio wheel and pick **Vice Spotify**.
 4. Play something on your PC, or pick your music folder: on the in-game phone, **ViceWave > Apps > Settings > Music**.
 
-**Standalone Edition** has no Kerosene menu: press **Ctrl + F7**, or **RB + D-pad down**, for its own.
+**Standalone and VISE** have no Kerosene menu: press **Ctrl + F7**, or **RB + D-pad down**, for its own.
 
 Something not working, installing by hand, or uninstalling? See [troubleshooting](docs/troubleshooting.md).
 

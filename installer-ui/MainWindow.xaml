@@ -185,17 +185,25 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="12"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <RadioButton x:Name="RbStandalone" Grid.Column="0" Style="{StaticResource EditionCard}" GroupName="Edition" IsChecked="True" Checked="Edition_Changed">
+                                <RadioButton x:Name="RbStandalone" Grid.Column="0" Style="{StaticResource EditionCard}" IsChecked="True" Checked="Edition_Changed">
                                     <StackPanel>
-                                        <TextBlock x:Name="TxtEdStandTitle" Text="Standalone (no Kerosene)" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                        <TextBlock x:Name="TxtEdStandTitle" Text="Standalone" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
                                         <TextBlock x:Name="TxtEdStandDesc" Text="No Kerosene needed. Built-in animated live editor (Ctrl+F7 / RB+Down) + ViceWave.ini." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                     </StackPanel>
                                 </RadioButton>
-                                <RadioButton x:Name="RbKerosene" Grid.Column="2" Style="{StaticResource EditionCard}" GroupName="Edition" Checked="Edition_Changed">
+                                <RadioButton x:Name="RbKerosene" Grid.Column="2" Style="{StaticResource EditionCard}" Checked="Edition_Changed">
                                     <StackPanel>
                                         <TextBlock x:Name="TxtEdKeroTitle" Text="Kerosene edition" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
-                                        <TextBlock x:Name="TxtEdKeroDesc" Text="Live 9-page in-game menu inside Kerosene. Installs SpotifyRadio.asi." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                        <TextBlock x:Name="TxtEdKeroDesc" Text="In-game menu inside Kerosene. Installs SpotifyRadio.asi." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton x:Name="RbVise" Grid.Column="4" Style="{StaticResource EditionCard}" Checked="Edition_Changed">
+                                    <StackPanel>
+                                        <TextBlock x:Name="TxtEdViseTitle" Text="VISE edition" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="TxtEdViseDesc" Text="For VISE without Kerosene." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                     </StackPanel>
                                 </RadioButton>
                             </Grid>
@@ -468,6 +476,20 @@
                                     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                                         <TextBlock x:Name="ToolDepsTitle" Text="YouTube tools" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
                                         <TextBlock x:Name="ToolsDepStatus" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- YouTube sign-in -->
+                            <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="16,12" Margin="0,10,0,0">
+                                <DockPanel LastChildFill="True">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ComboBox x:Name="CmbSignIn" Style="{StaticResource DarkComboBox}" Width="136" Margin="0,0,8,0" SelectionChanged="SignIn_Changed"/>
+                                        <Button x:Name="BtnTestSignIn" Style="{StaticResource SecondaryButton}" Content="Test" MinWidth="72" Click="TestSignIn_Click"/>
+                                    </StackPanel>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock x:Name="ToolSignTitle" Text="YouTube sign-in" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+                                        <TextBlock x:Name="ToolSignDesc" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </DockPanel>
                             </Border>

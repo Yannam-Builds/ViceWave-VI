@@ -16,7 +16,7 @@
 
 The zip has more tools next to setup. They remember the folders you gave setup, so you can press Enter through them.
 
-- **Uninstall ViceWave.bat** removes ViceWave (either edition) and puts the original WKTT icon back. Your settings and the station folder stay for a reinstall.
+- **Uninstall ViceWave.bat** removes ViceWave (any edition) and puts the original WKTT icon back. Your settings and the station folder stay for a reinstall.
 - **Make ViceWave Log.bat** saves a `ViceWave-log-<date>.txt` on your Desktop: the ViceWave lines from `ViceHook.log`, what's in your mods and plugins folders, the icon state, and whether Spotify or Spotifast is running. Attach it when you open an issue or ask for help.
 - **YouTube Sign-in.bat** sets up a YouTube sign-in for imports that YouTube blocks (Firefox or a cookies file).
 - **Update Station Artwork.bat** applies a changed station name or logo.
@@ -26,8 +26,8 @@ The zip has more tools next to setup. They remember the folders you gave setup, 
 Use your runner's `mods\` folder, or `plugins\` on VISE builds. The files are in the ZIP.
 
 1. Move any older radio `.asi` (Spotify Radio, Larp Radio) out of that folder.
-2. Copy **either** `files\SpotifyRadio.asi` (next to `Kerosene.asi`) **or** `files\ViceWaveStandalone.asi`. Not both.
-3. For Game Mixer, copy `files\data\custom-index.lsix` into `Kerosene\addons\local.pranav.spotify-radio\`, or `ViceWaveData\` for Standalone.
+2. Copy **one** of these: `files\SpotifyRadio.asi` (next to `Kerosene.asi`), `files\ViceWaveStandalone.asi` (in `mods\`, with ViceHook) or `files\ViceWaveVISE.asi` (in VISE's `plugins\`).
+3. For Game Mixer, copy `files\data\custom-index.lsix` into `Kerosene\addons\local.pranav.spotify-radio\`, or `ViceWaveData\` for Standalone and VISE.
 4. For your own station name and logo, copy the `files\ViceWaveStation` folder too.
 
 ## Checksums (SHA-256)

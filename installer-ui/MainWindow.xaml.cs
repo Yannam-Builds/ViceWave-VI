@@ -51,6 +51,7 @@ namespace ViceWaveStudio
             else if (saved.Language == "en") Strings.IsSpanish = false;
 
             if (saved.Edition == 0) RbKerosene.IsChecked = true;
+            else if (saved.Edition == 2) RbVise.IsChecked = true;
             else RbStandalone.IsChecked = true;
 
             TxtGameFolder.Text = saved.GameFolder;
@@ -93,6 +94,7 @@ namespace ViceWaveStudio
             if (_selected == null)
             {
                 if (SelectedEdition == ViceWaveEdition.Kerosene) return Offer.InstallKerosene;
+                if (SelectedEdition == ViceWaveEdition.Vise) return Offer.None;
                 try
                 {
                     var plan = KeroseneInstaller.PlanFor(TxtBuildFolder.Text);
@@ -121,7 +123,10 @@ namespace ViceWaveStudio
         }
 
         private ViceWaveEdition SelectedEdition =>
-            RbStandalone.IsChecked == true ? ViceWaveEdition.Standalone : ViceWaveEdition.Kerosene;
+            RbVise.IsChecked == true ? ViceWaveEdition.Vise : RbStandalone.IsChecked == true ? ViceWaveEdition.Standalone : ViceWaveEdition.Kerosene;
+
+        private static string StatusKey(RunnerCandidate c) => !c.HasViceWave ? "StatusNotInstalled"
+            : c.HasViceWaveVise ? "StatusInstalledVise" : c.HasViceWaveStandalone ? "StatusInstalledStand" : "StatusInstalledKero";
 
         private void ShowView(Grid target)
         {
@@ -178,6 +183,8 @@ namespace ViceWaveStudio
             LabelEdition.Text = Strings.T("LabelEdition");
             TxtEdKeroTitle.Text = Strings.T("EdKeroTitle");
             TxtEdKeroDesc.Text = Strings.T("EdKeroDesc");
+            TxtEdViseTitle.Text = Strings.T("EdViseTitle");
+            TxtEdViseDesc.Text = Strings.T("EdViseDesc");
             TxtEdStandTitle.Text = Strings.T("EdStandTitle");
             TxtEdStandDesc.Text = Strings.T("EdStandDesc");
             LabelGameFolder.Text = Strings.T("LabelGameFolder");
@@ -235,6 +242,9 @@ namespace ViceWaveStudio
             ToolIconDesc.Text = Strings.T("ToolIconDesc");
             BtnRestoreIcon.Content = Strings.T("BtnRestoreIcon");
             ToolDepsTitle.Text = Strings.T("ToolDepsTitle");
+            ToolSignTitle.Text = Strings.T("ToolSignTitle");
+            BtnTestSignIn.Content = Strings.T("BtnTestSignIn");
+            RefreshSignIn();
             BtnManageUninstall.Content = Strings.T("BtnUninstallShort");
         }
 
@@ -263,9 +273,11 @@ namespace ViceWaveStudio
             {
                 AddAll(RunnerDiscovery.DiscoverTargets(savedBuildFolder, ViceWaveEdition.Standalone));
                 AddAll(RunnerDiscovery.DiscoverTargets(savedBuildFolder, ViceWaveEdition.Kerosene));
+                AddAll(RunnerDiscovery.DiscoverTargets(savedBuildFolder, ViceWaveEdition.Vise));
             }
             AddAll(RunnerDiscovery.ScanCommonRunners(ViceWaveEdition.Standalone));
             AddAll(RunnerDiscovery.ScanCommonRunners(ViceWaveEdition.Kerosene));
+            AddAll(RunnerDiscovery.ScanCommonRunners(ViceWaveEdition.Vise));
 
             _discoveredPcBuilds = found;
 
@@ -297,9 +309,7 @@ namespace ViceWaveStudio
                     var cand = _discoveredPcBuilds[i];
                     bool isSelected = _selected != null && string.Equals(_selected.TargetDir, cand.TargetDir, StringComparison.OrdinalIgnoreCase);
 
-                    string statusText = cand.HasViceWaveStandalone ? Strings.T("StatusInstalledStand")
-                        : cand.HasViceWaveKerosene ? Strings.T("StatusInstalledKero")
-                        : Strings.T("StatusNotInstalled");
+                    string statusText = Strings.T(StatusKey(cand));
 
                     var row = new Border
                     {
@@ -328,7 +338,7 @@ namespace ViceWaveStudio
                     {
                         Text = statusText,
                         FontSize = 12.5,
-                        Foreground = (cand.HasViceWaveStandalone || cand.HasViceWaveKerosene)
+                        Foreground = cand.HasViceWave
                             ? (Brush)FindResource("TextSecondary")
                             : (Brush)FindResource("TextMuted"),
                         TextTrimming = TextTrimming.CharacterEllipsis,
@@ -359,8 +369,9 @@ namespace ViceWaveStudio
                     {
                         _loading = true;
                         TxtBuildFolder.Text = captured.BuildRoot;
-                        if (captured.HasViceWaveKerosene && !captured.HasViceWaveStandalone) RbKerosene.IsChecked = true;
-                        else if (captured.HasViceWaveStandalone) RbStandalone.IsChecked = true;
+                        if (captured.Edition == ViceWaveEdition.Vise) RbVise.IsChecked = true;
+                        else if (captured.HasViceWave && captured.Edition == ViceWaveEdition.Kerosene) RbKerosene.IsChecked = true;
+                        else if (captured.HasViceWave || RbVise.IsChecked == true) RbStandalone.IsChecked = true;
                         _loading = false;
                         _stationNameDirty = false;
                         RefreshDetection();
@@ -372,9 +383,9 @@ namespace ViceWaveStudio
 
             if (_selected != null)
             {
-                TxtRowStationBadge.Text = _selected.HasViceWaveStandalone ? "Standalone"
+                TxtRowStationBadge.Text = _selected.HasViceWaveVise ? "VISE" : _selected.HasViceWaveStandalone ? "Standalone"
                     : _selected.HasViceWaveKerosene ? "Kerosene" : "";
-                bool installed = _selected.HasViceWaveKerosene || _selected.HasViceWaveStandalone;
+                bool installed = _selected.HasViceWave;
                 BtnHomePrimary.Content = Strings.T(installed ? "BtnUpdate" : "BtnInstallMain");
             }
             else
@@ -498,7 +509,7 @@ namespace ViceWaveStudio
                 if (SelectedEdition == ViceWaveEdition.Kerosene)
                     parts.Add(Strings.F("DetectKero", _selected.KeroseneVersion ?? Strings.T("DetectDetected")));
                 else
-                    parts.Add(Strings.T("DetectStandaloneReady"));
+                    parts.Add(Strings.T(SelectedEdition == ViceWaveEdition.Vise ? "DetectViseReady" : "DetectStandaloneReady"));
 
                 if (_selected.ViceHookVersion != null) parts.Add("ViceHook " + _selected.ViceHookVersion);
                 if (note != null) parts.Add(note);
@@ -507,7 +518,7 @@ namespace ViceWaveStudio
                     parts.Add(Strings.F("DetectOldAdapters", _selected.OldAdapters.Count));
 
                 DetectDetail.Text = string.Join("\n", parts);
-                bool updating = SelectedEdition == ViceWaveEdition.Kerosene ? _selected.HasViceWaveKerosene : _selected.HasViceWaveStandalone;
+                bool updating = _selected.Has(SelectedEdition);
                 BtnInstall.Content = Strings.T(updating ? "BtnUpdate" : "BtnInstall");
                 BtnInstall.IsEnabled = !_busy;
             }
@@ -528,6 +539,7 @@ namespace ViceWaveStudio
                 if (SelectedEdition == ViceWaveEdition.Kerosene)
                 {
                     var standaloneCheck = RunnerDiscovery.DiscoverTargets(rawBuild, ViceWaveEdition.Standalone);
+                    standaloneCheck.AddRange(RunnerDiscovery.DiscoverTargets(rawBuild, ViceWaveEdition.Vise));
                     if (standaloneCheck.Count > 0)
                     {
                         DetectTitle.Text = Strings.F("DetectNeedsKero", standaloneCheck[0].BuildName);
@@ -544,10 +556,11 @@ namespace ViceWaveStudio
                 }
                 else
                 {
-                    DetectTitle.Text = Strings.T("DetectNoVh");
+                    bool vise = SelectedEdition == ViceWaveEdition.Vise;
+                    DetectTitle.Text = Strings.T(vise ? "DetectNoVise" : "DetectNoVh");
                     DetectTitle.Foreground = (Brush)FindResource("ErrorBrush");
                     ShowOffer(out string note);
-                    DetectDetail.Text = note ?? Strings.T("DetectNoVhDetail");
+                    DetectDetail.Text = note ?? Strings.T(vise ? "DetectNoViseDetail" : "DetectNoVhDetail");
                 }
             }
         }
@@ -564,20 +577,16 @@ namespace ViceWaveStudio
                 return;
             }
 
-            bool hasStand = _selected.HasViceWaveStandalone;
-            bool hasKero = _selected.HasViceWaveKerosene;
-            bool hasAny = hasStand || hasKero;
+            bool hasAny = _selected.HasViceWave;
 
             ManageBuildTitle.Text = _selected.BuildName;
-            string status = hasStand ? Strings.T("StatusInstalledStand")
-                : hasKero ? Strings.T("StatusInstalledKero")
-                : Strings.T("StatusNotInstalled");
+            string status = Strings.T(StatusKey(_selected));
             ManageBuildDetail.Text = $"{_selected.TargetDir}\n{status}";
 
             BtnManageUpdate.Content = Strings.T("BtnUpdate");
             BtnManageUpdate.IsEnabled = hasAny && !_busy;
 
-            BtnManageSwitch.Content = Strings.T(hasStand ? "BtnSwitchToKero" : "BtnSwitchToStand");
+            BtnManageSwitch.Content = Strings.T(_selected.Edition != ViceWaveEdition.Kerosene ? "BtnSwitchToKero" : _selected.IsVise ? "BtnSwitchToVise" : "BtnSwitchToStand");
             BtnManageSwitch.IsEnabled = hasAny && !_busy;
 
             BtnManageUninstall.IsEnabled = hasAny && !_busy;
@@ -659,11 +668,13 @@ namespace ViceWaveStudio
                 if (updater != null)
                 {
                     SetStatus(Strings.T("MsgKeroUpdating"), false);
-                    await Task.Run(() =>
+                    string mods = plan.TargetDir;
+                    await Task.Run(() => OfficialReleases.KeepNewerViceHookAsync(mods, () =>
                     {
                         using (var p = Process.Start(new ProcessStartInfo(updater) { WorkingDirectory = Path.GetDirectoryName(updater), UseShellExecute = true }))
                             p?.WaitForExit();
-                    });
+                        return Task.FromResult(true);
+                    }));
                     ScanPcBuilds(TxtBuildFolder.Text);
                     RefreshDetection();
                     bool stillOld = _selected != null && KeroseneInstaller.TooOld(_selected.KeroseneVersion);
@@ -689,21 +700,21 @@ namespace ViceWaveStudio
 
         private async void Install_Click(object sender, RoutedEventArgs e)
         {
-            bool isUpdate = _selected != null && (SelectedEdition == ViceWaveEdition.Kerosene ? _selected.HasViceWaveKerosene : _selected.HasViceWaveStandalone);
+            bool isUpdate = _selected != null && _selected.Has(SelectedEdition);
             await RunInstallOrUpdateAsync(SelectedEdition, isUpdate, false);
         }
 
         private async void ManageUpdate_Click(object sender, RoutedEventArgs e)
         {
             if (_selected == null) return;
-            var ed = _selected.HasViceWaveStandalone ? ViceWaveEdition.Standalone : ViceWaveEdition.Kerosene;
+            var ed = _selected.Edition;   // Standalone in VISE's folder becomes the VISE edition
             await RunInstallOrUpdateAsync(ed, true, true);
         }
 
         private async void ManageSwitch_Click(object sender, RoutedEventArgs e)
         {
             if (_selected == null) return;
-            var targetEd = _selected.HasViceWaveStandalone ? ViceWaveEdition.Kerosene : ViceWaveEdition.Standalone;
+            var targetEd = _selected.Edition != ViceWaveEdition.Kerosene ? ViceWaveEdition.Kerosene : _selected.OwnMenuEdition;
             if (targetEd == ViceWaveEdition.Kerosene && !_selected.HasKerosene)
             {
                 RbKerosene.IsChecked = true;
@@ -731,9 +742,10 @@ namespace ViceWaveStudio
             RefreshManageCard();
             try
             {
+                string note = null;
                 string backup = await Task.Run(() =>
                     ViceWaveInstaller.Install(game, target, edition, music, station, customLogo,
-                        msg => SafeUi(() => ReportOp(fromManage, msg, false))));
+                        msg => SafeUi(() => ReportOp(fromManage, msg, false)), out note));
 
                 ViceWaveInstaller.SavePaths(new SavedPaths
                 {
@@ -750,10 +762,11 @@ namespace ViceWaveStudio
                 RefreshManageCard();
 
                 string key = isUpdate
-                    ? (edition == ViceWaveEdition.Kerosene ? "MsgUpdatedKero" : "MsgUpdatedStand")
-                    : (edition == ViceWaveEdition.Kerosene ? "MsgInstalledKero" : "MsgInstalledStand");
+                    ? (edition == ViceWaveEdition.Kerosene ? "MsgUpdatedKero" : edition == ViceWaveEdition.Vise ? "MsgUpdatedVise" : "MsgUpdatedStand")
+                    : (edition == ViceWaveEdition.Kerosene ? "MsgInstalledKero" : edition == ViceWaveEdition.Vise ? "MsgInstalledVise" : "MsgInstalledStand");
                 string edText = Strings.T(key);
                 if (!string.IsNullOrEmpty(backup)) edText += Strings.T("MsgBackedUp");
+                if (note != null) edText += " " + note;
                 ReportOp(fromManage, edText, false, true);
 
                 // The YouTube tools, once ViceWave itself is in: without them only the imports are missing.
@@ -818,7 +831,7 @@ namespace ViceWaveStudio
             string installedPng = Path.Combine(_selected.TargetDir, "ViceWaveStation", "logo.png");
             LoadPreviewImage(File.Exists(installedPng) ? installedPng : null);
 
-            bool keroseneOnly = _selected.HasViceWaveKerosene && !_selected.HasViceWaveStandalone;
+            bool keroseneOnly = _selected.HasViceWaveKerosene && !_selected.HasViceWaveStandalone && !_selected.HasViceWaveVise;
             StandaloneSettingsPanel.IsEnabled = !keroseneOnly;
             BtnSaveSettings.IsEnabled = !keroseneOnly;
             SubStandaloneIni.Text = Strings.T(keroseneOnly ? "SubKeroseneNote" : "SubStandaloneIni");
@@ -978,6 +991,75 @@ namespace ViceWaveStudio
                 : Strings.F("ToolDepsMissing", string.Join(", ", missing.ConvertAll(tool => tool.Name)), download, disk, free);
             BtnInstallDeps.Content = Strings.T(missing.Count == 0 ? "BtnToolsUpdate" : "BtnToolsDownload");
             BtnInstallDeps.IsEnabled = _selected != null && !_busy;
+            RefreshSignIn();
+        }
+
+        private bool _signInLoading;
+
+        private void RefreshSignIn()
+        {
+            var mode = SignInMode.Off;
+            try { if (_selected != null) mode = YouTubeSignIn.State(_selected.TargetDir); } catch (IOException) { }
+            _signInLoading = true;
+            CmbSignIn.ItemsSource = new[] { Strings.T("SignOff"), Strings.T("SignFirefox"), Strings.T("SignFile") };
+            CmbSignIn.SelectedIndex = mode == SignInMode.Custom ? -1 : (int)mode;
+            _signInLoading = false;
+            ToolSignDesc.Text = Strings.T(mode == SignInMode.Custom ? "ToolSignCustom" : "ToolSignDesc");
+            CmbSignIn.IsEnabled = _selected != null && !_busy;
+            BtnTestSignIn.IsEnabled = _selected != null && !_busy && mode != SignInMode.Off && OfficialReleases.MissingTools(_selected.TargetDir).TrueForAll(tool => tool.Part != OfficialReleases.YtDlp);
+        }
+
+        private void SaySignIn(string text, string brush)
+        {
+            ToolsStatusText.Text = text;
+            ToolsStatusText.Foreground = (Brush)FindResource(brush);
+        }
+
+        private void SignIn_Changed(object sender, SelectionChangedEventArgs e)
+        {
+            if (_loading || _signInLoading || _selected == null || CmbSignIn.SelectedIndex < 0) return;
+            string target = _selected.TargetDir;
+            var mode = (SignInMode)CmbSignIn.SelectedIndex;
+            try
+            {
+                string cookies = null;
+                if (mode == SignInMode.File)
+                {
+                    var dlg = new Microsoft.Win32.OpenFileDialog { Title = Strings.T("PickCookies"), Filter = Strings.T("FileFilterCookies") };
+                    string found = YouTubeSignIn.FoundCookies(target);
+                    if (found != null) { dlg.InitialDirectory = Path.GetDirectoryName(found); dlg.FileName = Path.GetFileName(found); }
+                    if (dlg.ShowDialog(this) != true) { RefreshSignIn(); return; }
+                    if (!YouTubeSignIn.LooksLikeCookies(dlg.FileName)) { RefreshSignIn(); SaySignIn(Strings.T("ErrCookies"), "ErrorBrush"); return; }
+                    cookies = dlg.FileName;
+                }
+                YouTubeSignIn.Set(target, mode, cookies);
+                RefreshSignIn();
+                if (mode == SignInMode.Firefox && !YouTubeSignIn.FirefoxReady()) SaySignIn(Strings.T("MsgNoFirefox"), "ErrorBrush");
+                else SaySignIn(Strings.T(mode == SignInMode.Off ? "MsgSignOff" : "MsgSignSaved"), "SuccessBrush");
+            }
+            catch (Exception ex) { RefreshSignIn(); SaySignIn(ex.Message, "ErrorBrush"); }
+        }
+
+        private async void TestSignIn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_busy || _selected == null) return;
+            string target = _selected.TargetDir;
+            _busy = true;
+            RefreshToolStatus();
+            RefreshManageCard();
+            SaySignIn(Strings.T("MsgSignTesting"), "TextSecondary");
+            try
+            {
+                string error = await Task.Run(() => YouTubeSignIn.Test(target));
+                SaySignIn(error == null ? Strings.T("MsgSignWorks") : Strings.F("MsgSignFailed", error), error == null ? "SuccessBrush" : "ErrorBrush");
+            }
+            catch (Exception ex) { SaySignIn(ex.Message, "ErrorBrush"); }
+            finally
+            {
+                _busy = false;
+                RefreshToolStatus();
+                RefreshManageCard();
+            }
         }
 
         // Asks first, with the space they take. True when they were downloaded.

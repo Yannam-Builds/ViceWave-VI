@@ -76,6 +76,9 @@ namespace ViceWaveStudio.Core
     {
         public const string KeroseneAsi = "SpotifyRadio.asi";
         public const string StandaloneAsi = "ViceWaveStandalone.asi";
+        public const string ViseAsi = "ViceWaveVISE.asi";
+        public static readonly string[] AllAsis = { KeroseneAsi, StandaloneAsi, ViseAsi };
+        public static string AsiFor(ViceWaveEdition edition) => AllAsis[(int)edition];
 
         public static string PayloadRoot()
         {
@@ -258,11 +261,38 @@ namespace ViceWaveStudio.Core
             return "Vice Spotify";
         }
 
-        public static void SaveStationAppearance(string gameFolder, string targetDir, string stationName, string customPngPath, Action<string> onProgress, bool resetToDefault = false)
+        private static string CheckStationName(string stationName)
         {
             string cleanName = (stationName ?? "").Trim();
             if (string.IsNullOrEmpty(cleanName) || Encoding.UTF8.GetByteCount(cleanName) > 95 || Regex.IsMatch(cleanName, @"[\x00-\x1F\x7F~]"))
                 throw new ArgumentException("Station name must be 1 to 95 UTF-8 bytes without control characters or tildes.");
+            return cleanName;
+        }
+
+        // Moves what BackupFiles put away back to where it was.
+        private static void RestoreFiles(string targetDir, string backupRoot)
+        {
+            if (backupRoot == null || !Directory.Exists(backupRoot)) return;
+            string parent = Path.GetDirectoryName(RunnerDiscovery.TrimDir(targetDir)) ?? targetDir;
+            foreach (string sub in Directory.GetDirectories(backupRoot))
+                foreach (string file in Directory.GetFiles(sub))
+                {
+                    string home = Path.Combine(parent, Path.GetFileName(sub), Path.GetFileName(file));
+                    try { if (!File.Exists(home)) File.Move(file, home); } catch { }
+                }
+        }
+
+        // Into the game's file: swapping the icon in memory doesn't work on every PC.
+        private static void PlaceIcon(string gameFolder, string targetDir, byte[] bc1, Action<string> onProgress)
+        {
+            if (string.IsNullOrEmpty(gameFolder) || !File.Exists(RadioIconPatcher.ArchivePath(gameFolder))) return;
+            onProgress?.Invoke("Checking the station's radio-wheel icon...");
+            RadioIconPatcher.PlaceRadioIcon(gameFolder, bc1);
+        }
+
+        public static void SaveStationAppearance(string gameFolder, string targetDir, string stationName, string customPngPath, Action<string> onProgress, bool resetToDefault = false)
+        {
+            string cleanName = CheckStationName(stationName);
 
             string stationDir = Path.Combine(targetDir, "ViceWaveStation");
             Directory.CreateDirectory(stationDir);
@@ -303,38 +333,24 @@ namespace ViceWaveStudio.Core
                     throw new FileNotFoundException("Default radio icon texture (SpotifyRadioLogo.bc1) is missing.");
             }
 
-            if (!string.IsNullOrEmpty(gameFolder) && File.Exists(RadioIconPatcher.ArchivePath(gameFolder)))
-            {
-                onProgress?.Invoke("Updating WKTT radio-wheel icon in ttdb_ui.ttpf...");
-                RadioIconPatcher.InstallRadioIcon(gameFolder, bc1);
-            }
+            PlaceIcon(gameFolder, targetDir, bc1, onProgress);
         }
 
-        public static string Install(string gameFolder, string targetDir, ViceWaveEdition edition, string musicFolder, string stationName, string customPngPath, Action<string> onProgress)
+        public static string Install(string gameFolder, string targetDir, ViceWaveEdition edition, string musicFolder, string stationName, string customPngPath, Action<string> onProgress, out string note)
         {
+            note = null;
             string cleanTarget = RunnerDiscovery.TrimDir(targetDir);
             var running = RunnerDiscovery.RunningGameProcesses(cleanTarget, gameFolder);
             if (running.Count > 0)
                 throw new InvalidOperationException(Strings.F("MsgCloseGame", string.Join(", ", running)));
 
-            string asiName = edition == ViceWaveEdition.Kerosene ? KeroseneAsi : StandaloneAsi;
+            string asiName = AsiFor(edition);
             string asiSource = ResolvePayloadFile(asiName, Path.Combine("src", asiName));
             if (string.IsNullOrEmpty(asiSource))
                 throw new FileNotFoundException($"Missing {asiName} in the ViceWave installation payload.");
 
-            // Back up old conflicting adapters and the opposite ViceWave edition across target & sibling folders.
-            var toBackup = RunnerDiscovery.FindOldAdapters(cleanTarget);
-            string oppName = edition == ViceWaveEdition.Kerosene ? StandaloneAsi : KeroseneAsi;
             string parentDir = Path.GetDirectoryName(cleanTarget) ?? cleanTarget;
-            foreach (string dir in new[] { cleanTarget, Path.Combine(parentDir, "mods"), Path.Combine(parentDir, "plugins") })
-            {
-                string opp = Path.Combine(dir, oppName);
-                if (File.Exists(opp)) toBackup.Add(opp);
-            }
-            string backupDir = toBackup.Count > 0 ? BackupFiles(cleanTarget, toBackup, "vicewave-previous") : null;
-
-            onProgress?.Invoke($"Installing {asiName}...");
-            AtomicInstallFile(asiSource, Path.Combine(cleanTarget, asiName), true);
+            CheckStationName(string.IsNullOrWhiteSpace(stationName) ? ReadStationName(cleanTarget) : stationName);
 
             string helperSrc = ResolvePayloadFile("server-library.mjs", Path.Combine("installer", "server-library.mjs"));
             if (helperSrc != null)
@@ -369,12 +385,29 @@ namespace ViceWaveStudio.Core
                     SaveStandaloneSettings(cleanTarget, st);
                 }
             }
-            else if (edition == ViceWaveEdition.Standalone && !File.Exists(Path.Combine(cleanTarget, "ViceWave.ini")))
+            else if (edition != ViceWaveEdition.Kerosene && !File.Exists(Path.Combine(cleanTarget, "ViceWave.ini")))
             {
                 SaveStandaloneSettings(cleanTarget, new StandaloneSettings());
             }
 
-            SaveStationAppearance(gameFolder, cleanTarget, string.IsNullOrWhiteSpace(stationName) ? ReadStationName(cleanTarget) : stationName, customPngPath, onProgress);
+            // Last, once everything else is there: back up old conflicting adapters and the other ViceWave editions across target & sibling folders.
+            var toBackup = RunnerDiscovery.FindOldAdapters(cleanTarget);
+            foreach (string dir in new[] { cleanTarget, Path.Combine(parentDir, "mods"), Path.Combine(parentDir, "plugins") }.Distinct(StringComparer.OrdinalIgnoreCase))
+                foreach (string other in AllAsis.Where(name => name != asiName))
+                    if (File.Exists(Path.Combine(dir, other))) toBackup.Add(Path.Combine(dir, other));
+            string backupDir = toBackup.Count > 0 ? BackupFiles(cleanTarget, toBackup, "vicewave-previous") : null;
+
+            onProgress?.Invoke($"Installing {asiName}...");
+            try { AtomicInstallFile(asiSource, Path.Combine(cleanTarget, asiName), true); }
+            catch
+            {
+                RestoreFiles(cleanTarget, backupDir);   // the edition that was there goes on working
+                throw;
+            }
+
+            // ViceWave is in now. The icon is only a picture: when it can't be placed, the rest still counts.
+            try { SaveStationAppearance(gameFolder, cleanTarget, string.IsNullOrWhiteSpace(stationName) ? ReadStationName(cleanTarget) : stationName, customPngPath, onProgress); }
+            catch (Exception ex) { note = Strings.F("MsgIconFailed", ex.Message); }
 
             return backupDir;
         }
@@ -509,7 +542,7 @@ namespace ViceWaveStudio.Core
         public static bool OfflineWanted(string targetDir)
         {
             if (string.IsNullOrEmpty(targetDir)) return false;
-            if (File.Exists(Path.Combine(targetDir, StandaloneAsi))) { try { return LoadStandaloneSettings(targetDir).OfflineMode; } catch { return false; } }
+            if (File.Exists(Path.Combine(targetDir, StandaloneAsi)) || File.Exists(Path.Combine(targetDir, ViseAsi))) { try { return LoadStandaloneSettings(targetDir).OfflineMode; } catch { return false; } }
             return KeroseneValues(targetDir).Any(l => l.Trim() == "ViceWave/Offline Mode=1");
         }
 
@@ -601,7 +634,7 @@ namespace ViceWaveStudio.Core
 
             if (!string.IsNullOrEmpty(targetDir) && Directory.Exists(targetDir))
             {
-                foreach (string name in new[] { KeroseneAsi, StandaloneAsi })
+                foreach (string name in AllAsis)
                 {
                     string p = Path.Combine(targetDir, name);
                     if (File.Exists(p))
@@ -625,10 +658,11 @@ namespace ViceWaveStudio.Core
                 {
                     Path.Combine(targetDir, "ViceHook.log"),
                     Path.Combine(parent, "ViceHook.log"),
+                    Path.Combine(parent, "mods", "ViceHook.log"),
                     Path.Combine(parent, "vise.log")
                 }.Distinct(StringComparer.OrdinalIgnoreCase).Where(File.Exists).ToList();
 
-                var rx = new Regex(@"vicewave|spotify radio|spotify-radio|\[Kerosene\]|plugin .* loaded|loaded plain ASI|ViceHook|error|fail|crash", RegexOptions.IgnoreCase);
+                var rx = new Regex(@"vicewave|spotify radio|spotify-radio|\[Kerosene\]|plugin .* loaded|loaded plain ASI|ViceHook|textures:|phone apps?:|game ui (?:phone|picture|radio)|error|fail|crash", RegexOptions.IgnoreCase);
                 foreach (string logFile in logs)
                 {
                     var linesList = new List<string>();
@@ -663,10 +697,8 @@ namespace ViceWaveStudio.Core
                 foreach (string file in Directory.GetFiles(targetDir))
                 {
                     string name = Path.GetFileName(file);
-                    if (name.Equals(KeroseneAsi, StringComparison.OrdinalIgnoreCase) ||
-                        name.StartsWith(KeroseneAsi + ".previous", StringComparison.OrdinalIgnoreCase) ||
-                        name.Equals(StandaloneAsi, StringComparison.OrdinalIgnoreCase) ||
-                        name.StartsWith(StandaloneAsi + ".previous", StringComparison.OrdinalIgnoreCase) ||
+                    if (AllAsis.Any(asi => name.Equals(asi, StringComparison.OrdinalIgnoreCase) ||
+                            name.StartsWith(asi + ".previous", StringComparison.OrdinalIgnoreCase)) ||
                         name.Equals("server-library.mjs", StringComparison.OrdinalIgnoreCase))
                     {
                         File.Delete(file);

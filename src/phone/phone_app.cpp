@@ -1,6 +1,7 @@
 // ViceWave as an app on the in-game phone. See phone_app.h.
 #define NOMINMAX
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
@@ -11,7 +12,9 @@
 #include <string>
 #include <thread>
 #include "natives.h"   // ViceHook SDK
+#include "keys.h"
 #include "phone_app.h"
+#include "vise.h"
 
 namespace phone_app {
 namespace {
@@ -43,9 +46,11 @@ struct Hook {
     void (*blockKey)(int) = nullptr;
     int (*keyToText)(DWORD, char*, int) = nullptr;
     void (*releaseTexture)(int) = nullptr;
+    int (*shown)(uint32_t) = nullptr;
 } hook;
 
 LogFn g_log = nullptr;
+KeepFn g_keep = nullptr;
 bool g_started = false;
 int g_event = 0;
 std::unique_ptr<phone_ui::Screen> g_screen;
@@ -55,6 +60,87 @@ unsigned short g_before = 0;
 unsigned g_keysBefore = 0;
 int g_held = -1;                    // the direction held, for repeats
 unsigned long long g_repeatAt = 0, g_modelAt = 0;
+
+// ---- VISE --------------------------------------------------------------------------------------------------------------
+// ViceHook puts its tiles after Settings, and only when Settings is the last one. VISE puts its mods' tiles there first, so
+// with one of those ours never came. With VISE running the tile is one of VISE's instead, on its pages with the others.
+// Without ViceHook's calls for the phone (VISE's own ViceHook.dll has none) the screen is a panel over the phone.
+bool g_panel = false;
+std::atomic<int> g_panelTexture{-1};
+
+namespace tile {
+uint32_t id = 0;                    // ours in VISE; 0: ViceHook has the tile
+bool claimed = false, refused = false;
+unsigned long long nextTry = 0;
+
+// VISE is ready some time after the add-ons: asked once a second until it takes the tile or can't.
+void join(unsigned long long now) {
+    if (id || refused || now < nextTry) return;
+    nextTry = now + 1000;
+    const auto state = vise::state();
+    if (state == vise::State::TooOld) {
+        refused = true;
+        g_log("vicewave: phone app: this VISE is too old for it (0.9.7 and newer can)");
+    }
+    if (state != vise::State::Ready) return;
+    uint32_t mine = 0, opened = 0;
+    const int added = vise::call(vise::AppAdd, "vicewave", "ViceWave", static_cast<uint64_t>(kIcon), &mine);
+    if (added == vise::kUnavailable && !mine) return;       // not yet
+    // With an id and "unavailable" the phone is just closed: the tile comes when it opens.
+    if (!mine || (added != vise::kOk && added != vise::kUnavailable) || vise::call(vise::AppPoll, mine, &opened) != vise::kOk) {
+        if (mine) vise::call(vise::AppRemove, mine);
+        refused = true;
+        char line[96];
+        snprintf(line, sizeof line, "vicewave: phone app: VISE didn't take it (%d)%s", added, g_panel ? "" : ", it stays with ViceHook");
+        g_log(line);
+        return;
+    }
+    id = mine;
+    if (hook.appRemove && !g_panel) hook.appRemove(kApp);
+    g_log("vicewave: phone app: on the home screen through VISE, with its other apps");
+}
+bool chosen() {
+    uint32_t opened = 0;
+    return id && vise::call(vise::AppPoll, id, &opened) == vise::kOk && opened == id;
+}
+// While our screen is up VISE leaves its pages alone; it watches the arrow keys and the pad itself.
+void claim(bool on) {
+    if (!id || on == claimed) return;
+    claimed = vise::call(vise::OverlaySet, id, on ? 1 : 0, static_cast<const char*>(on ? "ViceWave" : nullptr)) == vise::kOk && on;
+}
+void leave() {
+    if (id) { claim(false); vise::call(vise::AppRemove, id); }
+    id = 0;
+    claimed = refused = false;
+    nextTry = 0;
+}
+}  // namespace tile
+
+bool phoneOut() {
+    if (!g_panel) return hook.screenOpen() != FALSE;
+    int32_t open = 0;
+    return tile::id && vise::call(vise::PhoneIsOpen, &open) == vise::kOk && open;
+}
+// The screen over the phone in your hand, where VISE says the phone is (its mods can move that), a little bigger to be read.
+void drawPanel() {
+    const int texture = g_panelTexture.load();
+    if (texture < 0) return;
+    float x = .775f, y = .445f, w = .175f, h = .485f;
+    vise::call(vise::PhoneRect, &x, &y, &w, &h);
+    RECT window{0, 0, 16, 9};
+    DWORD process = 0;
+    const HWND front = GetForegroundWindow();
+    GetWindowThreadProcessId(front, &process);
+    static float aspect = 16.f / 9;
+    if (process == GetCurrentProcessId() && GetClientRect(front, &window) && window.bottom > 0 && window.right > 0)
+        aspect = float(window.right) / float(window.bottom);
+    const float tall = std::min(.9f, std::max(h, .62f)), wide = tall * phone_ui::kWidth / phone_ui::kHeight / aspect;
+    const float left = std::min(std::max(x + w / 2 - wide / 2, .02f), .98f - wide);
+    const float top = std::min(std::max(y + h / 2 - tall / 2, .03f), .97f - tall);
+    const float edge = .008f;
+    drawRect(left - edge / aspect, top - edge, wide + 2 * edge / aspect, tall + 2 * edge, 0x0B0B0DFFu);
+    drawImage(texture, left, top, wide, tall, 1);
+}
 
 // ---- the painter ------------------------------------------------------------------------------------------------------
 enum class Showing { None, Name, App };
@@ -79,6 +165,7 @@ void paintLoop() {
     Showing shown = Showing::None;
     bool again = false;
     int names = 0;   // how often the name is still put there again
+    const auto hide = [] { if (g_panel) g_panelTexture = -1; else hook.show(0); };
     for (;;) {
         Showing want;
         bool dirty;
@@ -104,7 +191,7 @@ void paintLoop() {
         static_cast<void>(dirty);
         again = false;
         if (want == Showing::None) {
-            hook.show(0);
+            hide();
             shown = want;
             continue;
         }
@@ -112,14 +199,15 @@ void paintLoop() {
         if (!pixels) {
             const std::lock_guard<std::mutex> guard(g_lock);
             if (g_painterError.empty()) g_painterError = "could not draw the phone screen: " + g_screen->error();
-            hook.show(0);
+            hide();
             shown = want;
             continue;
         }
         turn ^= 1;
         if (textures[turn] < 0) textures[turn] = hook.texture(pixels, phone_ui::kWidth, phone_ui::kHeight);
         else hook.setPixels(textures[turn], pixels, phone_ui::kWidth, phone_ui::kHeight);
-        if (!layers[turn] && textures[turn] >= 0) {
+        if (g_panel) g_panelTexture = textures[turn];
+        else if (!layers[turn] && textures[turn] >= 0) {
             const int layer = hook.layerBegin(0);
             if (layer > 0) {
                 drawImage(textures[turn], 0, 0, 1, 1, 1);
@@ -132,7 +220,7 @@ void paintLoop() {
         shown = want;
         again = want == Showing::App && g_screen->moving();
     }
-    hook.show(0);
+    hide();
     for (const int layer : layers) if (layer) hook.layerFree(layer);
     if (hook.releaseTexture) for (const int texture : textures) if (texture >= 0) hook.releaseTexture(texture);
     if (com) CoUninitialize();
@@ -175,14 +263,18 @@ void onSelect(const char*, const char* json, void*) {
 
 }  // namespace
 
-bool start(LogFn log) {
+bool start(LogFn log, KeepFn keep) {
     if (g_started) return true;
     g_log = log;
+    g_keep = keep;
     const HMODULE vh = GetModuleHandleW(L"ViceHook.dll");
     const auto find = [&](auto& f, const char* name) {
         f = vh ? reinterpret_cast<std::remove_reference_t<decltype(f)>>(reinterpret_cast<void*>(GetProcAddress(vh, name))) : nullptr;
         return f != nullptr;
     };
+    bool draws = find(hook.texture, "createTextureFromPixels");
+    draws &= find(hook.setPixels, "setTexturePixels");
+    draws &= find(hook.blockKey, "blockGameKey");
     bool all = find(hook.appAdd, "phoneAppAdd");
     all &= find(hook.appRemove, "phoneAppRemove");
     all &= find(hook.focused, "phoneFocusedApp");
@@ -193,38 +285,39 @@ bool start(LogFn log) {
     all &= find(hook.layerBegin, "layerBegin");
     all &= find(hook.layerEnd, "layerEnd");
     all &= find(hook.layerFree, "layerFree");
-    all &= find(hook.texture, "createTextureFromPixels");
-    all &= find(hook.setPixels, "setTexturePixels");
-    all &= find(hook.blockKey, "blockGameKey");
     find(hook.releaseTexture, "releaseTexture");
     find(hook.keyToText, "keyToText");
-    if (!all) { log("vicewave: phone app: needs ViceHook 0.26.0 or newer"); return false; }
-    if (!hook.appAdd(kApp, kIcon)) { log("vicewave: phone app: this game build's phone isn't supported"); return false; }
-    hook.focused();   // starts ViceHook's watch on the phone
-    g_event = hook.subscribe(self(), "phone_select", &onSelect, nullptr);
-    if (!g_event) { hook.appRemove(kApp); log("vicewave: phone app: no phone events from ViceHook"); return false; }
+    find(hook.shown, "phoneAppShown");
+    g_panel = draws && !all && vise::here();
+    if (!draws || (!all && !g_panel)) { log("vicewave: phone app: needs ViceHook 0.26.0 or newer, or VISE 0.9.7 or newer"); return false; }
+    if (!g_panel) {
+        // VISE may still take the tile when this game build's phone is one ViceHook can't add to.
+        if (!hook.appAdd(kApp, kIcon) && !vise::here()) { log("vicewave: phone app: this game build's phone isn't supported"); return false; }
+        hook.focused();   // starts ViceHook's watch on the phone
+        g_event = hook.subscribe(self(), "phone_select", &onSelect, nullptr);
+        if (!g_event) { hook.appRemove(kApp); log("vicewave: phone app: no phone events from ViceHook"); return false; }
+    }
     g_screen = std::make_unique<phone_ui::Screen>();
     g_quit = g_dirty = false;
     g_want = Showing::None;
     g_painterError.clear();
     try { g_painter = std::thread(paintLoop); }
     catch (...) {
-        hook.unsubscribe(g_event);
-        hook.appRemove(kApp);
+        if (!g_panel) { hook.unsubscribe(g_event); hook.appRemove(kApp); }
         g_screen.reset();
         log("vicewave: phone app: no thread to draw on");
         return false;
     }
     g_started = true;
-    log("vicewave: phone app added to the home screen");
+    log(g_panel ? "vicewave: phone app: waiting for VISE's phone (its screen is a panel over the phone here)" : "vicewave: phone app added to the home screen");
     return true;
 }
 
 void stop() {
     if (!g_started) return;
     g_started = false;
-    hook.unsubscribe(g_event);
-    hook.appRemove(kApp);
+    if (!g_panel) { hook.unsubscribe(g_event); hook.appRemove(kApp); }
+    tile::leave();
     { const std::lock_guard<std::mutex> guard(g_lock); g_quit = true; }
     g_wake.notify_all();
     if (g_painter.joinable()) g_painter.join();
@@ -257,11 +350,11 @@ std::wstring picked() { return g_open ? g_screen->picked() : std::wstring{}; }
 void typeKeys(bool on) {
     static bool down[256]{}, before = false;
     if (!on) { before = false; return; }
-    const bool ctrl = GetAsyncKeyState(VK_CONTROL) & 0x8000, alt = GetAsyncKeyState(VK_MENU) & 0x8000;
+    const bool ctrl = keys::down(VK_CONTROL), alt = keys::down(VK_MENU);
     std::wstring text;
     for (int vk = 0x20; vk <= 0xE2; ++vk) {
         if (!(vk == VK_SPACE || (vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z') || (vk >= VK_NUMPAD0 && vk <= VK_DIVIDE) || vk >= 0xBA)) continue;
-        const bool now = GetAsyncKeyState(vk) & 0x8000, pressed = now && !down[vk];
+        const bool now = keys::down(vk), pressed = now && !down[vk];
         down[vk] = now;
         if (!pressed || !before || ctrl != alt) continue;   // both: AltGr
         char out[16]{};
@@ -293,9 +386,20 @@ void tick(unsigned long long now, const Input& input) {
         {0x0001, VK_UP, Key::Up}, {0x0002, VK_DOWN, Key::Down}, {0x0004, VK_LEFT, Key::Left}, {0x0008, VK_RIGHT, Key::Right},
         {0x1000, VK_RETURN, Key::Ok}, {0x2000, VK_BACK, Key::Back}};
     unsigned keys = 0;
-    if (input.keyboard) for (int i = 0; i < 6; ++i) if (GetAsyncKeyState(kButtons[i].key) & 0x8000) keys |= 1u << i;
+    if (input.keyboard) for (int i = 0; i < 6; ++i) if (keys::down(kButtons[i].key)) keys |= 1u << i;
 
-    const bool up = hook.screenOpen() != FALSE;
+    tile::join(now);
+    const bool up = phoneOut();
+    if (tile::chosen() && !g_open) g_chosen = true;
+    // Say so when the phone has been out a while and the tile never came: in a player's log it looked like all was well.
+    static unsigned long long upSince = 0;
+    static bool missing = false;
+    if (!up) upSince = 0;
+    else if (!upSince) upSince = now;
+    else if (!missing && !g_panel && !tile::id && hook.shown && now - upSince > 3000 && hook.shown(kApp) == 0) {
+        missing = true;
+        g_log("vicewave: phone app: the phone is out but ViceWave isn't on it; another mod's apps may be keeping it off");
+    }
     if (g_chosen) {
         g_chosen = false;
         if (up && (g_open || !otherInFront())) {
@@ -313,7 +417,7 @@ void tick(unsigned long long now, const Input& input) {
     }
     if (!up) g_open = false;
     static bool pasting = false;   // Ctrl+V, wherever you are in the app
-    const bool paste = g_open && input.keyboard && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState('V') & 0x8000);
+    const bool paste = g_open && input.keyboard && (keys::down(VK_CONTROL)) && (keys::down('V'));
     if (paste) hook.blockKey('V');
     if (paste && !pasting) {
         const bool words = g_screen->typing();
@@ -354,9 +458,12 @@ void tick(unsigned long long now, const Input& input) {
     if (g_open || g_linger) {
         blockGameInput(VH_BLOCK_PAD_NAV | (typing ? VH_BLOCK_KEYBOARD : 0));
         for (const auto& b : kButtons) hook.blockKey(b.key);
+        if (g_keep) g_keep(typing);
     }
     holdFront(g_open);
-    want(g_open ? Showing::App : up && hook.focused() == kApp && !otherInFront() ? Showing::Name : Showing::None, false);
+    tile::claim(up && (g_open || g_linger));
+    want(g_open ? Showing::App : up && !g_panel && hook.focused() == kApp && !otherInFront() ? Showing::Name : Showing::None, false);
+    if (g_open && g_panel) drawPanel();
 }
 
 }  // namespace phone_app

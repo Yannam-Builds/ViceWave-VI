@@ -4,13 +4,13 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { printBanner, terminal } from './installer-banner.mjs';
-import { installRadioIcon, restoreRadioIcon, loadCustomIcon } from './installer-radio-icon.mjs';
+import { dropIconCopies, installRadioIcon, keepOriginalIcon, restoreRadioIcon, loadCustomIcon } from './installer-radio-icon.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import * as extras from './installer-extras.mjs';
 import { importTools, installTools, installViceHook, missingTools, needed, newerDownloader, toolSpace, newest, olderThan, startedAs, viceHookDetails } from './official.mjs';
 
 const addon = 'SpotifyRadio.asi';
-const files = { kerosene: addon, standalone: 'ViceWaveStandalone.asi' };
+export const files = { kerosene: addon, standalone: 'ViceWaveStandalone.asi', vise: 'ViceWaveVISE.asi' };
 const competitors = ['SpotifyRadioAmbient.asi', 'SpotifyRadioVise.asi', 'zSpotifyRadioTrial.dll', 'SpotifyRadioTrial.dll'];
 // Helpers an older Spotify Radio / ViceWave install keeps next to its adapter. Moved only with an adapter.
 const companions = ['SpotifyRadioMetadata.exe', 'SpotifySpatialAudio.exe', 'SpotifyRadio.ini'];
@@ -42,7 +42,7 @@ export async function chooseFolders(ui, answer, saved = loadPaths(), edition = '
 
 async function resolveFolders(ui, answer, game, build, edition) {
     let found;
-    try { found = discover(game, build, edition === 'kerosene'); }
+    try { found = discover(game, build, edition === 'kerosene', edition); }
     catch (error) { error.inputs = { game, build }; throw error; }
     let mods = found.mods[0];
     if (found.mods.length > 1) {
@@ -100,8 +100,19 @@ function viceHookFor(mods) {
     if (path.basename(mods).toLowerCase() === 'plugins') {
         const parent = path.join(path.dirname(mods), 'ViceHook.dll');
         if (fs.existsSync(parent)) return parent;
+        // VISE uses the one the runner loads from mods\ when that is there first.
+        const beside = path.join(path.dirname(mods), 'mods', 'ViceHook.dll');
+        if (isViseFolder(mods) && fs.existsSync(beside)) return beside;
     }
     return null;
+}
+
+// VISE's plugins folder: beside vise_core.dll, or with VISE's ViceHook.dll next to it and none inside.
+export function isViseFolder(dir) {
+    if (path.basename(dir).toLowerCase() !== 'plugins') return false;
+    const parent = path.dirname(dir);
+    return ['vise_core.dll', 'vise.ini'].some(name => fs.existsSync(path.join(parent, name))) ||
+        fs.existsSync(path.join(parent, 'ViceHook.dll')) && !fs.existsSync(path.join(dir, 'ViceHook.dll'));
 }
 
 function checkMods(mods, needsKerosene = true) {
@@ -218,7 +229,7 @@ export function detectBuildName(mods) {
     return isVise ? label + ' (VISE)' : label;
 }
 
-export function discover(gameInput, buildInput, needsKerosene = true) {
+export function discover(gameInput, buildInput, needsKerosene = true, edition = 'any') {
     const game = findGame(gameInput);
     const build = normalizeBuildRoot(folderOf(buildInput, name => name.endsWith('.exe')));
     const leaf = path.basename(build).toLowerCase();
@@ -246,8 +257,12 @@ export function discover(gameInput, buildInput, needsKerosene = true) {
         seen.add(key);
         return true;
     });
-    const candidates = locations.filter(dir => fs.existsSync(dir) && (!needsKerosene || fs.existsSync(path.join(dir, 'Kerosene.asi'))) && Boolean(viceHookFor(dir)));
+    const candidates = locations.filter(dir => fs.existsSync(dir) && (!needsKerosene || fs.existsSync(path.join(dir, 'Kerosene.asi'))) && Boolean(viceHookFor(dir)) &&
+        (edition !== 'vise' || isViseFolder(dir)) && (edition !== 'standalone' || !isViseFolder(dir)));
     if (!candidates.length) {
+        if (edition === 'vise') throw new Error('Could not find VISE there (a plugins folder beside vise_core.dll). Install VISE in the build first, or pick another edition.');
+        if (edition === 'standalone' && locations.some(dir => fs.existsSync(dir) && isViseFolder(dir) && viceHookFor(dir)))
+            throw new Error('This build loads mods through VISE. Run setup again and pick the VISE edition.');
         throw new Error('Could not find ' + (needsKerosene ? 'ViceHook.dll and Kerosene.asi together' : 'ViceHook.dll') + '. Checked ' +
             locations.join(', ') + '. Install both in the build first.');
     }
@@ -318,11 +333,29 @@ export function saveStationAppearance(appearance) {
     }
 }
 
+// The station's icon goes into the game's file: swapping it in memory doesn't work on every PC. The original is kept in a small
+// file, and the 845 MB copies of older setups go. Null when no such copy was made for it.
+export function placeIcon(game, mods, texture) {
+    let kept = false;
+    try { kept = keepOriginalIcon(game); } catch {}
+    const changed = installRadioIcon(game, texture);
+    if (kept) {
+        if (changed) fs.rmSync(changed.backup, { force: true });
+        dropIconCopies(game);
+        return null;
+    }
+    // A copy of the game's file is kept once, not again at every change of the icon.
+    if (changed && !changed.backup.endsWith('.spotify-radio-v08-vicewave.previous')) { fs.unlinkSync(changed.backup); return null; }
+    return changed;
+}
+
 export function install(game, mods, source, onProgress = () => {}, icon = { mode: 'vicewave' }, name = addon) {
     onProgress("Checking the station's radio-wheel icon…");
     let changed = null;
-    if (icon.mode === 'vicewave' || icon.mode === 'custom') changed = installRadioIcon(game, icon.texture);
-    else if (icon.mode === 'restore') changed = restoreRadioIcon(game);
+    try {
+        if (icon.mode === 'vicewave' || icon.mode === 'custom') changed = placeIcon(game, mods, icon.texture);
+        else if (icon.mode === 'restore') changed = restoreRadioIcon(game);
+    } catch (error) { onProgress('The radio-wheel icon stays as it is: ' + error.message); }   // the music doesn't need it
     try {
         onProgress("Installing " + name + "…");
         installAddon(mods, source, name);
@@ -394,11 +427,15 @@ async function askSignIn(ui, answer, mods) {
     if (mode === 'firefox' && !extras.firefoxProfiles())
         ui.note('Firefox is not installed or has no profile yet. Install it, sign in to YouTube there, then run "YouTube Sign-in.bat" to test.');
     if (mode === 'file') {
-        ui.row('Save it as', result.cookies);
-        ui.note('Export the youtube.com cookies in Netscape format (a "cookies.txt" browser extension does this) and save them with that name.');
-        try { spawn('explorer.exe', [extras.toolsFolder(mods)], { detached: true, stdio: 'ignore' }).unref(); } catch {}
-        if (!fs.existsSync(result.cookies)) await answer('Press Enter once the file is there');
         if (!fs.existsSync(result.cookies)) {
+            ui.row('Save it as', result.cookies);
+            ui.note('Export the youtube.com cookies in Netscape format (a "cookies.txt" browser extension does this) and save them with that name.');
+            try { spawn('explorer.exe', [extras.toolsFolder(mods)], { detached: true, stdio: 'ignore' }).unref(); } catch {}
+            await answer('Press Enter once the file is there');
+            result.cookies = extras.setSignIn(mods, 'file').cookies;      // it may be there under a name of its own
+        }
+        if (fs.existsSync(result.cookies)) ui.row('Cookies file', result.cookies);
+        else {
             extras.setSignIn(mods, 'off');
             ui.note('No cookies file yet, so sign-in stays off. Save the file, then run "YouTube Sign-in.bat".');
             return;
@@ -426,8 +463,9 @@ async function main() {
         if (!stationOnly && !signInOnly) {
             ui.row('[1]', 'Kerosene edition: its menu is a page inside Kerosene');
             ui.row('[2]', 'Standalone: no Kerosene needed, its menu opens with Ctrl+F7');
-            edition = (await answer('Which ViceWave? [Enter: 1]')) === '2' ? 'standalone' : 'kerosene';
-            ui.note('Setup gets ViceHook' + (edition === 'kerosene' ? ' and Kerosene' : '') + ' for you if you don\'t have ' + (edition === 'kerosene' ? 'them' : 'it') + ' yet.');
+            ui.row('[3]', 'VISE: for VISE without Kerosene, its menu opens with Ctrl+F7');
+            edition = { 2: 'standalone', 3: 'vise' }[await answer('Which ViceWave? [Enter: 1]')] ?? 'kerosene';
+            if (edition !== 'vise') ui.note('Setup gets ViceHook' + (edition === 'kerosene' ? ' and Kerosene' : '') + ' for you if you don\'t have ' + (edition === 'kerosene' ? 'them' : 'it') + ' yet.');
             ui.write('');
         }
         let chosen;
@@ -485,7 +523,7 @@ async function main() {
                     prompts.pause();
                     try {
                         // Its own updater keeps settings and backs up; older ones don't have it.
-                        if (fs.existsSync(updater)) spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'update.bat'], { cwd: path.dirname(updater), stdio: 'inherit' });
+                        if (fs.existsSync(updater)) await extras.keepNewerViceHook(mods, () => spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'update.bat'], { cwd: path.dirname(updater), stdio: 'inherit' }));
                         else await extras.installKerosene(extras.keroseneTarget(chosen.buildInput));
                     } finally { prompts.resume(); }
                 }
@@ -519,7 +557,7 @@ async function main() {
             ui.note('This icon is shared by builds using the same game folder.');
             if (!/^y(?:es)?$/i.test(await answer('Apply station appearance? [y/N]'))) return;
             saveStationAppearance(appearance);
-            const changed = installRadioIcon(found.game, appearance.texture);
+            const changed = placeIcon(found.game, mods, appearance.texture);
             if (changed) ui.row('Icon backup', changed.backup);
             savePaths(chosen.gameInput, chosen.buildInput);
             ui.note('Station appearance is ready for the next launch.');
@@ -539,8 +577,10 @@ async function main() {
             }
         }
         const target = { game: found.game, mods };
-        const file = files[edition], other = path.join(mods, files[edition === 'kerosene' ? 'standalone' : 'kerosene']);
-        if (fs.existsSync(other)) old.push(other);   // the two can't run together
+        const file = files[edition];
+        for (const dir of new Set([mods, path.resolve(mods, '..', 'mods'), path.resolve(mods, '..', 'plugins')].map(dir => path.resolve(dir))))
+            for (const other of Object.values(files))
+                if (other !== file && fs.existsSync(path.join(dir, other))) old.push(path.join(dir, other));   // only one can run
         ui.section('Review installation');
         ui.row('Build', detectBuildName(mods));
         ui.row('Game', target.game);

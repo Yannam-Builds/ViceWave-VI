@@ -9,6 +9,10 @@
 //
 // Build with build.bat, then copy SpotifyRadio.asi next to Kerosene.asi in the mods folder.
 #define NOMINMAX
+#include "keys.h"
+#ifdef VICEWAVE_STANDALONE
+#include "pad_guard.h"
+#endif
 #include "kerosene_addon.h"
 
 #include <math.h>
@@ -45,6 +49,11 @@
 
 #ifdef VICEWAVE_STANDALONE
 void saveStandaloneConfig();
+#ifdef VICEWAVE_VISE
+#define VICEWAVE_EDITION "VISE"
+#else
+#define VICEWAVE_EDITION "Standalone"
+#endif
 #endif
 
 namespace {
@@ -804,7 +813,7 @@ void trackWheelHold(unsigned long long now) {
     auto& h = g_hold;
     if (!g_enabled || !g_nativeReady) { h.open = h.weapons = false; return; }
     for (int vk = 0x08; vk < 0xFF; ++vk) {
-        if (!(GetAsyncKeyState(vk) & 0x8000)) h.keyDown[vk] = 0;
+        if (!(keys::down(vk))) h.keyDown[vk] = 0;
         else if (!h.keyDown[vk]) h.keyDown[vk] = now;
     }
     Pad pad{};
@@ -834,6 +843,9 @@ void trackWheelHold(unsigned long long now) {
             if (h.key) snprintf(line, sizeof line, "vicewave: radio wheel open, held by key 0x%02X", h.key);
             else if (h.pad) snprintf(line, sizeof line, "vicewave: radio wheel open, held by pad button 0x%04X", h.pad);
             else snprintf(line, sizeof line, "vicewave: radio wheel open, nothing held (the labels decide)");
+            logInfo(line);
+            snprintf(line, sizeof line, "vicewave: station icon: the game has taken it %d times%s", station_icon::reads(),
+                station_icon::throughVise() ? ", and VISE shows it" : "");
             logInfo(line);
         }
         return;
@@ -951,6 +963,11 @@ void readStickShortcuts(unsigned long long now) {
     previous = pad.buttons;
     if (!held) return;
     blockGameInput(VH_BLOCK_PAD_NAV);
+#ifdef VICEWAVE_STANDALONE
+    pad_guard::keep();
+#else
+    if (g_api && KEROSENE_API_HAS(g_api, input_capture)) g_api->input_capture(g_api->context, KEROSENE_CAPTURE_PAD_NAV);
+#endif
     if (pressed & kX) previousTrack();
     if (pressed & kB) nextTrack();
     if (pressed & kA) cycleRadioVolume();
@@ -977,7 +994,7 @@ void readWheel() {
     if (g_getPad && g_controlPreset != 4) g_getPad(&pad);
     unsigned keys = 0;
     for (size_t i = 0; i < std::size(kWheelBindings) && focused && g_controlPreset != 2 && g_controlPreset != 3; ++i)
-        if (GetAsyncKeyState(kWheelBindings[i].key) & 0x8000) keys |= 1u << i;
+        if (keys::down(kWheelBindings[i].key)) keys |= 1u << i;
     const auto pressed = wasOpen ? static_cast<unsigned short>(pad.buttons & ~g_prevButtons) : 0;
     const unsigned pressedKeys = wasOpen ? keys & ~previousKeys : 0;
     g_prevButtons = pad.buttons;
@@ -1039,10 +1056,10 @@ void readKeyboard() {
     static unsigned previous = 0;
     unsigned current = 0;
     for (size_t i = 0; i < std::size(keys); ++i)
-        if (GetAsyncKeyState(keys[i]) & 0x8000) current |= 1u << i;
+        if (keys::down(keys[i])) current |= 1u << i;
     const unsigned press = current & ~previous;
     previous = current;
-    if (!press || !(GetAsyncKeyState(VK_CONTROL) & 0x8000) || !(GetAsyncKeyState(VK_MENU) & 0x8000)) return;
+    if (!press || !(keys::down(VK_CONTROL)) || !(keys::down(VK_MENU))) return;
     if (!gameFocused() || !safeNow()) return;
     if (press & 1) {
         togglePlay(sourceState());
@@ -3255,20 +3272,30 @@ void phoneAction(const phone_ui::Action& action) {
     }
     g_timer = 1.0;   // the rules run this frame, so the screen follows at once
 }
+#ifdef VICEWAVE_STANDALONE
+void keepFromPhone(bool) { pad_guard::keep(); }
+#else
+void keepFromPhone(bool typing) {
+    if (!g_api || !KEROSENE_API_HAS(g_api, block_key)) return;
+    g_api->input_capture(g_api->context, KEROSENE_CAPTURE_PAD_NAV | (typing ? KEROSENE_CAPTURE_KEYBOARD : 0));
+    for (const uint32_t key : {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_BACK}) g_api->block_key(g_api->context, key);
+}
+#endif
 void phoneTick(unsigned long long now) {
     step("phone: start");
     if (!g_iconTried && !g_libraryData.empty()) {
         g_iconTried = true;
-        std::wstring logo;
-        const auto folder = online_import::addonFolder();
-        for (const wchar_t* place : {L"ViceWaveStation\\logo.png", L"Kerosene\\addons\\local.pranav.spotify-radio\\ViceWaveStation\\logo.png"})
-            if (logo.empty() && !folder.empty() && GetFileAttributesW((folder + place).c_str()) != INVALID_FILE_ATTRIBUTES) logo = folder + place;
-        station_icon::start(logo);
+        station_icon::start();      // again after a reload; else it was done as this was loaded
     }
-    if (const auto line = station_icon::takeLog(); !line.empty()) logInfo(line.c_str());
+    station_icon::tick(now);
+    for (std::string lines = station_icon::takeLog(); !lines.empty();) {
+        const auto end = lines.find('\n');
+        logInfo(lines.substr(0, end).c_str());
+        lines = end == std::string::npos ? std::string{} : lines.substr(end + 1);
+    }
     if (g_phoneApp && !g_phoneTried && safeNow()) {
         g_phoneTried = true;
-        phone_app::start(logInfo);
+        phone_app::start(logInfo, keepFromPhone);
     }
     step("phone: app");
     phone_app::Input input;
@@ -3298,6 +3325,10 @@ void KEROSENE_CALL onEffectsOff(void*, const KeroEventV1*) { onEnabled(nullptr, 
 // Everything ViceWave started stops here, and the game gets back what it took. Its code may be unloaded right after.
 void shutDown() {
     phone_app::stop();
+    keys::stop();
+#ifdef VICEWAVE_STANDALONE
+    pad_guard::stop();
+#endif
     station_icon::stop();
     dropHeadset();
     pickUpBoombox();
@@ -3429,7 +3460,7 @@ void writeDefaultStandaloneIni(const std::wstring& path) {
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return;
     static const char kDefaultIni[] =
-        "; ViceWave Standalone (No Kerosene required)\r\n"
+        "; ViceWave " VICEWAVE_EDITION " (No Kerosene required)\r\n"
         "; Edit this file or use ViceWave Setup & Studio. Changes reload live in-game within 2 seconds.\r\n"
         "\r\n"
         "[ViceWave]\r\n"
@@ -3686,7 +3717,7 @@ void saveStandaloneConfig() {
     const std::string musicUtf8 = utf8Of(g_libraryFolder);
     const std::string routeAppUtf8 = utf8Of(g_routeApp);
     fprintf(f,
-        "; ViceWave Standalone (No Kerosene required)\r\n"
+        "; ViceWave " VICEWAVE_EDITION " (No Kerosene required)\r\n"
         "; Press Ctrl+F7 in-game for the live editor, or edit here (reloads within 2s).\r\n"
         "\r\n"
         "[ViceWave]\r\n"
@@ -3918,7 +3949,7 @@ void standaloneEditorTick() {
     }
 
     const bool focused = gameWindowFocused();
-    auto keyDown = [focused](int vk) { return focused && (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    auto keyDown = [focused](int vk) { return focused && (keys::down(vk)) != 0; };
 
     Pad pad{};
     const bool hasPad = focused && g_getPad && g_getPad(&pad);
@@ -3964,6 +3995,7 @@ void standaloneEditorTick() {
         if (g_editor.blockLinger) {
             if (anyMenuControlHeld()) {
                 if (g_blockInput) g_blockInput(1u | 2u);  // VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV
+                pad_guard::keep();
             } else {
                 g_editor.blockLinger = false;
             }
@@ -3973,6 +4005,7 @@ void standaloneEditorTick() {
 
     // Block game keyboard + pad nav every frame while open (just like Kerosene)
     if (g_blockInput) g_blockInput(1u | 2u);
+    pad_guard::keep();
 
     // Close: Esc / Backspace / Numpad 0 / Pad B
     const bool closeKey = keyDown(VK_ESCAPE) || keyDown(VK_BACK) || keyDown(VK_NUMPAD0);
@@ -4221,7 +4254,17 @@ bool onlyCopy() {
     return false;
 }
 
+// The Kerosene edition goes first when both are installed (VODKA can load one from mods and one from plugins).
+bool keroseneRuns() {
+    wchar_t name[64];
+    swprintf_s(name, L"Local\\ViceWaveKerosene-%lu", GetCurrentProcessId());
+    const HANDLE other = OpenMutexW(SYNCHRONIZE, FALSE, name);
+    if (other) CloseHandle(other);
+    return other != nullptr;
+}
+
 void standaloneMain() {
+    if (keroseneRuns()) { logInfo("vicewave: the Kerosene edition is running; this one stays off"); return; }
     g_debugLog = readDebugSwitch();
     loadStationName();
     resetRide();
@@ -4249,8 +4292,8 @@ void standaloneMain() {
     });
     spatial::start();
     loadStandaloneConfig(true);                          // opens the internet gate, unless Offline Mode is on
-    logInfo("vicewave: standalone " VICEWAVE_VERSION " ready (Ctrl+F7 or RB+Down live editor)");
-    toast("ViceWave Standalone ready (Ctrl+F7 / RB+Down)");
+    logInfo("vicewave: " VICEWAVE_EDITION " edition " VICEWAVE_VERSION " ready (Ctrl+F7 or RB+Down live editor)");
+    toast("ViceWave ready (Ctrl+F7 / RB+Down)");
 
     LARGE_INTEGER freq{}, last{};
     QueryPerformanceFrequency(&freq);
@@ -4264,12 +4307,19 @@ void standaloneMain() {
         last = now;
         if (dt < 0.0) dt = 0.0;
         if (dt > 0.1) dt = 0.1;
+        Pad pad{};
+        pad_guard::tick(GetTickCount64(), g_getPad && g_getPad(&pad), logInfo);
         standaloneEditorTick();
         onTick(nullptr, dt);
         if (g_boomboxAsked) { g_boomboxAsked = false; placeBoombox(nullptr); }
         if (g_headphonesAsked) { g_headphonesAsked = false; changeHeadphones(nullptr); }
         if (!g_editor.open && g_clock - g_iniCheckAt > 2.0) {
             g_iniCheckAt = g_clock;
+            if (keroseneRuns()) {
+                logInfo("vicewave: the Kerosene edition is running; this one stops");
+                standaloneShutdown();
+                return;
+            }
             loadStandaloneConfig(false);
         }
     }
@@ -4282,6 +4332,7 @@ BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID reserved) {
         DisableThreadLibraryCalls(mod);
         g_standaloneModule = mod;
         if (!onlyCopy()) { logLine("vicewave: loaded a second time; this copy stays off"); return TRUE; }
+        station_icon::start();
         scriptRegister(mod, standaloneMain);
         using Handler = void (*)(HMODULE, void (*)());
         if (const auto before = reinterpret_cast<Handler>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ViceHook.dll"), "unloadHandlerRegister"))))
@@ -4333,6 +4384,7 @@ struct NewestCopy {
         wchar_t text[32];
         swprintf_s(text, L"%llx", static_cast<unsigned long long>(base()));
         SetEnvironmentVariableW(kName, text);
+        station_icon::start();
     }
     static uintptr_t base() {
         HMODULE self = nullptr;
@@ -4361,11 +4413,18 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     return KEROSENE_OK;
 }
 
+HANDLE g_runs = nullptr;
+
 KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* api) {
-    if (api->size < sizeof(KeroseneApiV1) || !KEROSENE_API_HAS(api, item_set_saved) ||
+    if (!KEROSENE_API_HAS(api, item_set_saved) ||
         !KEROSENE_API_HAS(api, subscribe) || !KEROSENE_API_HAS(api, add_text_input))
         return KEROSENE_UNSUPPORTED_ABI;
     g_api = api;
+    {   // the other editions stay off while this one runs
+        wchar_t name[64];
+        swprintf_s(name, L"Local\\ViceWaveKerosene-%lu", GetCurrentProcessId());
+        if (!g_runs) g_runs = CreateMutexW(nullptr, FALSE, name);
+    }
     g_debugLog = readDebugSwitch();
     loadStationName();
     void* c = api->context;
@@ -4550,6 +4609,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
 
 KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
     shutDown();
+    if (g_runs) { CloseHandle(g_runs); g_runs = nullptr; }
     g_api = nullptr;
 }
 }

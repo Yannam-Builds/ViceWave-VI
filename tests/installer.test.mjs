@@ -4,12 +4,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { detectBuildName, discover, inspect, installAddon, findOldAddons, backupOldAddons, restoreOldAddons } from '../installer/installer-menu.mjs';
+import { detectBuildName, discover, inspect, installAddon, findOldAddons, backupOldAddons, placeIcon, restoreOldAddons } from '../installer/installer-menu.mjs';
 import { keroseneTarget } from '../installer/installer-extras.mjs';
 import { uninstallPlan, uninstall, buildReport, iconFiles } from '../installer/installer-tools.mjs';
-import { installRadioIcon, radioIconMatches } from '../installer/installer-radio-icon.mjs';
-import { forget, importTools, installTools, missingTools, olderThan, toolSpace, readRelease, replaceFile, source, startedAs, withPackage } from '../installer/official.mjs';
-import { iniValue, setMusicFolder, musicFolder } from '../installer/installer-extras.mjs';
+import { installRadioIcon, radioIconMatches, stockSlot } from '../installer/installer-radio-icon.mjs';
+import { forget, importTools, installTools, missingTools, olderThan, toolSpace, readRelease, replaceFile, source, startedAs, viceHookDetails, withPackage } from '../installer/official.mjs';
+import { cookiesFile, iniValue, keepNewerViceHook, setMusicFolder, setSignIn, signInState, musicFolder } from '../installer/installer-extras.mjs';
 import { deflateSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 
@@ -295,4 +295,112 @@ test('replaced files are kept, settings survive, and a linked folder still runs'
     fs.symlinkSync(real, link, 'junction');
     for (const folder of [real, link]) assert.equal(spawnSync(process.execPath, [path.join(folder, 'server-library.mjs')]).status, 1, 'it runs and asks for its settings');
     assert.equal(startedAs(new URL('../installer/official.mjs', import.meta.url).href), false);
+});
+
+// A file with the details a DLL has, as far as setup reads them.
+const dllWith = (version, description = 'ViceHook, by 0x000NULL') => Buffer.concat(
+    [['FileDescription', description], ['FileVersion', version]].map(([key, value]) => Buffer.from(key + '\0' + value + '\0\0', 'utf16le')));
+
+test('the game\'s icon file: our icon goes in, the original is kept in a small file, and no copy of the archive stays', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vicewave-icon-test-'));
+    const was = { ...stockSlot };
+    t.after(() => { Object.assign(stockSlot, was); fs.rmSync(dir, {recursive: true, force: true}); });
+    const mods = path.join(dir, 'runner', 'mods'), game = path.join(dir, 'game');
+    fs.mkdirSync(mods, {recursive: true});
+    const { archive } = iconFiles(game), name = path.basename(archive), small = name + '.vicewave-original-icon';
+    fs.mkdirSync(path.dirname(archive), {recursive: true});
+    const files = () => fs.readdirSync(path.dirname(archive)).sort();
+    // Bytes that don't pack, so an icon of ours takes another size than the game's own.
+    const original = Buffer.from(Array.from({length: 32768}, (_, i) => i % 97 === 0 ? i * 31 >> 3 & 255 : 7)), ours = Buffer.alloc(32768, 9), other = Buffer.alloc(32768, 3);
+    const stock = archiveWith(original, 'the rest of the game');
+    const stored = deflateSync(original).length;
+    Object.assign(stockSlot, { start: 512, stored, room: Math.ceil(stored / 256) * 256 });
+
+    fs.writeFileSync(archive, stock);
+    for (const icon of [ours, other, ours, ours]) {
+        assert.equal(placeIcon(game, mods, icon), null);
+        assert.ok(radioIconMatches(archive, icon));
+        assert.deepEqual(files(), [name, small]);
+    }
+    assert.ok(fs.statSync(archive + '.vicewave-original-icon').size < 10000);
+    assert.equal(uninstall(uninstallPlan(game, mods)), true);
+    assert.ok(fs.readFileSync(archive).equals(stock), 'uninstall: the very same file');
+    assert.deepEqual(files(), [name]);
+
+    // As 2.0.4 left it: patched, the original in a copy of the archive, and another copy.
+    fs.writeFileSync(archive + '.spotify-radio-v08-vicewave.previous', stock);
+    fs.writeFileSync(archive, archiveWith(ours, 'the rest of the game'));
+    fs.copyFileSync(archive, archive + '.vicewave-icon-1.previous');
+    assert.equal(placeIcon(game, mods, other), null);
+    assert.ok(radioIconMatches(archive, other));
+    assert.deepEqual(files(), [name, small]);
+    uninstall(uninstallPlan(game, mods));
+    assert.ok(fs.readFileSync(archive).equals(stock));
+
+    // Our copy isn't the original: it is found in the one an older Spotify Radio made, and that one is left there.
+    fs.writeFileSync(archive + '.spotify-radio-original', stock);
+    fs.writeFileSync(archive + '.spotify-radio-v08-vicewave.previous', archiveWith(other, 'the rest of the game'));
+    fs.writeFileSync(archive, archiveWith(ours, 'the rest of the game'));
+    placeIcon(game, mods, ours);
+    assert.deepEqual(files(), [name, name + '.spotify-radio-original', small].sort());
+    fs.unlinkSync(archive + '.spotify-radio-original');
+    uninstall(uninstallPlan(game, mods));
+    assert.ok(fs.readFileSync(archive).equals(stock));
+
+    // No original anywhere: what was there is kept, once.
+    fs.writeFileSync(archive, archiveWith(other, 'the rest of the game'));
+    assert.ok(placeIcon(game, mods, ours));
+    assert.equal(placeIcon(game, mods, other), null);
+    assert.deepEqual(files(), [name, name + '.spotify-radio-v08-vicewave.previous']);
+});
+
+test('the three editions: each finds its own folder, and VISE\'s plugins folder is told apart', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vicewave-editions-'));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    const binary = library => { const bytes = Buffer.alloc(128); bytes.writeUInt16LE(0x5a4d, 0); bytes.writeUInt32LE(64, 60); bytes.writeUInt32LE(0x4550, 64); bytes.writeUInt16LE(0x8664, 68); bytes.writeUInt16LE(library ? 0x2000 : 0, 86); return bytes; };
+    const exe = binary(false), dll = binary(true);
+    const game = path.join(dir, 'game'), build = path.join(dir, 'vodka'), mods = path.join(build, 'mods'), plugins = path.join(build, 'plugins');
+    for (const folder of [game, mods, plugins]) fs.mkdirSync(folder, {recursive: true});
+    fs.writeFileSync(path.join(game, 'game_scarlett_master.exe'), exe);
+    fs.writeFileSync(path.join(mods, 'ViceHook.dll'), dll);
+    fs.writeFileSync(path.join(mods, 'Kerosene.asi'), dll);
+    const find = edition => discover(game, build, edition === 'kerosene', edition).mods;
+    assert.deepEqual(find('standalone'), [mods]);
+    assert.throws(() => find('vise'), /Could not find VISE/);
+    fs.writeFileSync(path.join(build, 'vise_core.dll'), dll);          // VISE beside a ViceHook that is in mods
+    assert.deepEqual(find('vise'), [plugins]);
+    assert.deepEqual(find('standalone'), [mods]);
+    assert.deepEqual(find('kerosene'), [mods]);
+    fs.rmSync(mods, {recursive: true});                                // VISE alone, with its own ViceHook.dll
+    fs.writeFileSync(path.join(build, 'ViceHook.dll'), dll);
+    assert.deepEqual(find('vise'), [plugins]);
+    assert.throws(() => find('standalone'), /pick the VISE edition/);
+    assert.equal(setMusicFolder(plugins, path.join(dir, 'music'), 'vise'), path.join(dir, 'music'));
+    assert.ok(fs.existsSync(path.join(plugins, 'ViceWave.ini')));
+    fs.writeFileSync(path.join(plugins, 'ViceWaveVISE.asi'), 'addon');
+    assert.deepEqual(uninstallPlan(game, plugins).files, [path.join(plugins, 'ViceWaveVISE.asi')]);
+});
+
+test('Kerosene never brings an older ViceHook, and a cookies file is found under the name Windows gave it', async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vicewave-hook-test-'));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    const mods = path.join(dir, 'mods'), dll = path.join(mods, 'ViceHook.dll');
+    fs.mkdirSync(mods);
+    const run = async (had, brings) => {
+        if (had) fs.writeFileSync(dll, dllWith(had)); else fs.rmSync(dll, {force: true});
+        await keepNewerViceHook(mods, () => fs.writeFileSync(dll, dllWith(brings)));
+        return viceHookDetails(dll).version;
+    };
+    assert.equal(await run('0.31.0', '0.29.2'), '0.31.0');
+    assert.equal(await run('0.28.1', '0.29.2'), '0.29.2');
+    assert.equal(await run(null, '0.29.2'), '0.29.2');
+
+    const tools = path.join(dir, 'ViceWaveTools');
+    fs.mkdirSync(tools);
+    assert.equal(cookiesFile(tools), path.join(tools, 'youtube-cookies.txt'));
+    fs.writeFileSync(path.join(tools, 'youtube-cookies.txt.txt'), 'x');
+    const { config, cookies } = setSignIn(mods, 'file');
+    assert.equal(path.basename(cookies), 'youtube-cookies.txt.txt');
+    assert.ok(fs.readFileSync(config, 'utf8').includes(cookies));
+    assert.equal(signInState(mods), 'file');
 });

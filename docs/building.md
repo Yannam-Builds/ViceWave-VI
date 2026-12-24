@@ -22,12 +22,12 @@
 
 ## Build
 
-Run `src\build.bat` with the Visual Studio C++ tools installed. The version is in `src\version.h`. Set `VICEHOOK_SDK` to the ViceHook SDK folder, and add Kerosene's `include` folder to the compiler's `INCLUDE` path if they aren't next to the repository. It makes `SpotifyRadio.asi` and `ViceWaveStandalone.asi`.
+Run `src\build.bat` with the Visual Studio C++ tools installed. The version is in `src\version.h`. Set `VICEHOOK_SDK` to the ViceHook SDK folder, and add Kerosene's `include` folder to the compiler's `INCLUDE` path if they aren't next to the repository. Kerosene's header has to be from 0.14.5 or newer. It makes `SpotifyRadio.asi`, `ViceWaveStandalone.asi` and `ViceWaveVISE.asi`.
 
 ## Tests
 
 - `node --test tests/installer.test.mjs tests/station-icon.test.mjs`
-- The `.cpp` files in `tests` build on their own with any C++17 compiler. `downloads.cpp`, `song_info.cpp`, `lyrics_and_paths.cpp`, `sound_outputs.cpp`, `card_window.cpp` and `player/library_test.cpp` need Windows. The build line for `tests/player/queue_test.cpp` is at its top.
+- The `.cpp` files in `tests` build on their own with any C++17 compiler. `downloads.cpp`, `song_info.cpp`, `lyrics_and_paths.cpp`, `sound_outputs.cpp`, `closing.cpp`, `card_window.cpp` and `player/library_test.cpp` need Windows. The build line for `tests/player/queue_test.cpp` is at its top.
 - `tools\phone_preview.bat <folder>` and `tools\lyrics_preview.bat <folder>` draw every screen to pictures and check that the buttons lead where they should.
 - `tools\readme_shots.bat <folder>` draws the plain pictures behind the ones in the README.
 

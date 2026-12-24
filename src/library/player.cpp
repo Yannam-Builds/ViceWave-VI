@@ -562,6 +562,7 @@ public:
     std::mt19937 rng{std::random_device{}()};
     bool ready = false, shuffle = true;
     std::atomic<bool> playing{true};
+    unsigned long long retryAt = 0, retryNextAt = 0;   // no song would open: not tried again before this
     bool hold = false, waiting = false;   // for the next searched song
     int repeatLeft = -1;                  // -1 off, 0 forever, n more plays
     std::map<std::wstring, Loudness> loud;   // lower-case path -> measurement
@@ -759,6 +760,7 @@ public:
             say("%d songs in %s%s", int(songs.size()), utf8(music).c_str(), files.linked.empty() ? "" : " (with linked folders)");
         } else if (!fresh.empty() || !edited.empty() || removed) {
             recountMoods();
+            retryAt = retryNextAt = 0;       // something changed: worth a new try now
             say("library: %d new, now %d songs", int(fresh.size()), alive());
         }
         if (!toMeasure.empty()) wake.notify_all();
@@ -837,6 +839,7 @@ public:
             place = step(1);
         }
         dec.reset(); decSong = -1;
+        retryAt = GetTickCount64() + 5000;
         return false;
     }
     void flush() {
@@ -886,6 +889,7 @@ public:
             }
             place = (place + 1) % int(order.size());
         }
+        retryNextAt = GetTickCount64() + 1000;
         return false;
     }
     void promoteNext() {
@@ -941,7 +945,7 @@ public:
         else at = startPlace;
     }
     void fill() {   // decode into the ring while there's room
-        if (!playing || order.empty()) return;
+        if (!playing || order.empty() || (!dec && GetTickCount64() < retryAt)) return;
         if (waiting) {
             if (hold) return;
             waiting = false;                 // none came after all: your own go on
@@ -954,7 +958,7 @@ public:
             const double songLen = decSong >= 0 ? songs[decSong].seconds : 0.0;
             const int xfadeSec = std::clamp(cfg.crossfade, 0, 8);
             const double preOpenWindow = std::max<double>(xfadeSec + 4.0, 5.0);
-            if (!nextDec && songLen > 0 && (songLen - decPos) <= preOpenWindow)
+            if (!nextDec && songLen > 0 && (songLen - decPos) <= preOpenWindow && GetTickCount64() >= retryNextAt)
                 prepareNext();
             if (!xfadeActive && nextDec && xfadeSec > 0 && songLen > double(xfadeSec * 2 + 4) &&
                 (songLen - decPos) <= double(xfadeSec)) {

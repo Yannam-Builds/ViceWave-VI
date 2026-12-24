@@ -399,6 +399,9 @@ inline std::string logTail() {
     return std::string(buffer, got);
 }
 
+// Nothing was saved, though the tool ends as if all went well.
+inline bool tooBig(const std::string& log) { return log.find("File is larger than max-filesize") != std::string::npos; }
+
 // The last "ERROR:" line of the tool's log, in words a player can act on.
 inline void explainFailure() {
     detail[0] = 0;
@@ -422,10 +425,9 @@ inline void explainFailure() {
     if (has("403")) snprintf(detail, sizeof detail, "YouTube refused the download. Run ViceWave setup to update the YouTube tools, then try again.");
     else if (has("timed out") || has("getaddrinfo") || has("Unable to connect") || has("Connection"))
         snprintf(detail, sizeof detail, "Couldn't reach YouTube's servers. Check your connection and try again.");
+    else if (has("unavailable") || has("Private video")) snprintf(detail, sizeof detail, "That video is unavailable or private.");
     else if (has("Sign in")) snprintf(detail, sizeof detail, "YouTube wants a sign-in for this video. Choose YouTube sign-in in ViceWave setup.");
     else if (has("cookie")) snprintf(detail, sizeof detail, "YouTube sign-in failed: the cookies could not be read. Run setup again.");
-    else if (has("unavailable") || has("Private video")) snprintf(detail, sizeof detail, "That video is unavailable or private.");
-    else if (has("File is larger")) snprintf(detail, sizeof detail, "That track is over the 100 MB limit.");
     else snprintf(detail, sizeof detail, "Import failed:%.170s", line.c_str());
 }
 
@@ -453,7 +455,10 @@ inline bool poll() {
     if (wholeList) countList();
     // A playlist with a few songs gone ends as an error, but the others are there.
     succeeded = code == 0 || (wholeList && saved > 0);
-    if (succeeded) message = "Import finished. The library will rescan.";
+    if (succeeded && !wholeList && tooBig(logTail())) {   // the tool calls that a success
+        succeeded = false;
+        message = "That song is over the 100 MB limit, so it wasn't saved.";
+    } else if (succeeded) message = "Import finished. The library will rescan.";
     else {
         explainFailure();
         message = detail[0] ? detail : failure;

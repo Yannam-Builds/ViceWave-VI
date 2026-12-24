@@ -1,7 +1,8 @@
 #pragma once
 // ViceWave as an app on the in-game phone: the tile, the buttons while it is open, and its screen (phone_ui.h) handed to
 // ViceHook. Needs ViceHook 0.26.0 (phoneAppAdd, phoneScreenShow, phoneFocusedApp and the phone_select event); on an
-// older one start() says so and nothing else happens. Everything is called from the script thread.
+// older one, or on VISE's own ViceHook.dll, VISE 0.9.7 does it with a panel over the phone. Without either start() says so and
+// nothing else happens. Everything is called from the script thread.
 #include "phone_ui.h"
 
 namespace phone_app {
@@ -13,7 +14,11 @@ struct Input {
     bool keyboard = false;        // the game window is in front
 };
 
-bool start(LogFn log);            // false: this ViceHook or game build can't have a phone app
+// Called on every tick the phone underneath must not get the buttons; typing: nor any key. ViceHook's own block misses pads
+// the runner reads by itself (a PlayStation pad on VODKA), so Kerosene's is asked too.
+using KeepFn = void (*)(bool typing);
+
+bool start(LogFn log, KeepFn keep = nullptr);   // false: this ViceHook or game build can't have a phone app
 void stop();
 void tick(unsigned long long now, const Input& input);
 bool open();                      // the app is on the phone's screen

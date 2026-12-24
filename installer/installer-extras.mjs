@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { needed, olderThan, withPackage, replaceFile, backupFolder } from './official.mjs';
+import { needed, olderThan, withPackage, replaceFile, backupFolder, viceHookDetails } from './official.mjs';
 
 export { olderThan };
 export const recommendedKerosene = needed.kerosene;
@@ -134,7 +134,24 @@ function copyKeroseneFiles(payloadMods, targetDir, includeViceHook) {
     }
 }
 
+// Kerosene brings the ViceHook it was made with, which can be older than the one that is there. The newer one stays.
+export async function keepNewerViceHook(mods, work) {
+    const dll = path.join(mods, 'ViceHook.dll'), had = viceHookDetails(dll);
+    const bytes = had?.official ? fs.readFileSync(dll) : null;
+    const result = await work();
+    const has = bytes && viceHookDetails(dll);
+    if (has && olderThan(has.version, had.version)) {
+        const held = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ViceWave-setup-')), 'ViceHook.dll');
+        try { fs.writeFileSync(held, bytes); replaceFile(held, dll, backupFolder(mods)); }
+        finally { fs.rmSync(path.dirname(held), { recursive: true, force: true }); }
+    }
+    return result;
+}
+
 export async function installKerosene(target) {
+    return keepNewerViceHook(target.modsDir || path.join(target.build, 'mods'), () => putKerosene(target));
+}
+async function putKerosene(target) {
     const { build, variant, mode = 'larp-bat', modsDir, vdTarget } = target;
     return withPackage(variant, (payload, version) => {
         const payloadMods = path.join(payload, 'mods');
@@ -183,12 +200,18 @@ export function firefoxProfiles() {
     try { return fs.readdirSync(root).length > 0; } catch { return false; }
 }
 
+// The cookies file, under the names it tends to get: Windows hides ".txt", so typing it saves "youtube-cookies.txt.txt".
+export function cookiesFile(folder) {
+    const names = ['youtube-cookies.txt', 'youtube-cookies.txt.txt', 'youtube-cookies', 'www.youtube.com_cookies.txt', 'youtube.com_cookies.txt', 'cookies.txt', 'cookies.txt.txt'];
+    return path.join(folder, names.find(name => fs.existsSync(path.join(folder, name))) ?? names[0]);
+}
+
 // mode: 'off', 'firefox' or 'file'. Writes (or removes) the yt-dlp.conf ViceWave hands to yt-dlp.
 export function setSignIn(mods, mode) {
     const folder = toolsFolder(mods);
     fs.mkdirSync(folder, { recursive: true });
     const config = path.join(folder, 'yt-dlp.conf');
-    const cookies = path.join(folder, 'youtube-cookies.txt');
+    const cookies = cookiesFile(folder);
     if (mode === 'off') { if (fs.existsSync(config)) fs.unlinkSync(config); return { config: null, cookies }; }
     const line = mode === 'firefox' ? '--cookies-from-browser firefox' : '--cookies "' + cookies + '"';
     fs.writeFileSync(config, '# Written by ViceWave setup: the YouTube sign-in for imports.\r\n' + line + '\r\n');
@@ -218,7 +241,7 @@ export function testSignIn(mods) {
 export function installMixerIndex(mods, edition = 'kerosene') {
     const source = fileURLToPath(new URL('./data/custom-index.lsix', import.meta.url));
     if (!fs.existsSync(source)) return 'not in this ZIP';
-    const target = path.join(edition === 'standalone' ? path.join(mods, 'ViceWaveData') : path.dirname(valuesFile(mods)), 'custom-index.lsix');
+    const target = path.join(edition !== 'kerosene' ? path.join(mods, 'ViceWaveData') : path.dirname(valuesFile(mods)), 'custom-index.lsix');
     fs.mkdirSync(path.dirname(target), { recursive: true });
     if (fs.existsSync(target) && fs.statSync(target).size >= fs.statSync(source).size) return 'kept the one already installed';
     const stage = target + '.installing';
@@ -259,7 +282,7 @@ export function iniValue(file, section, key, value) {
 }
 
 export function musicFolder(mods, edition = 'kerosene') {
-    if (edition === 'standalone') {
+    if (edition !== 'kerosene') {
         const own = iniValue(path.join(mods, 'ViceWave.ini'), 'MusicLibrary', 'MusicFolder');
         if (own) return own;
     }
@@ -280,7 +303,7 @@ export function setMusicFolder(mods, folder, edition = 'kerosene') {
     if (!path.isAbsolute(typed)) return null;   // a whole path only, never one relative to wherever setup runs
     const full = path.resolve(typed);
     fs.mkdirSync(full, { recursive: true });
-    if (edition === 'standalone') {      // ViceWave fills in the rest with its defaults
+    if (edition !== 'kerosene') {      // ViceWave fills in the rest with its defaults
         iniValue(path.join(mods, 'ViceWave.ini'), 'MusicLibrary', 'MusicFolder', full);
         return full;
     }

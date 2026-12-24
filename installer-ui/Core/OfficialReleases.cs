@@ -286,6 +286,21 @@ namespace ViceWaveStudio.Core
             catch { return null; }
         }
 
+        // Kerosene brings the ViceHook it was made with, which can be older than the one that is there. The newer one stays.
+        public static async Task<T> KeepNewerViceHookAsync<T>(string targetDir, Func<Task<T>> work)
+        {
+            string dll = Path.Combine(targetDir, "ViceHook.dll"), had = ViceHookVersion(dll, out bool official);
+            byte[] bytes = had != null && official ? File.ReadAllBytes(dll) : null;
+            T result = await work().ConfigureAwait(false);
+            if (bytes != null && OlderThan(ViceHookVersion(dll, out _), had))
+            {
+                string held = Path.Combine(Path.GetTempPath(), "ViceWave-setup-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".dll");
+                try { File.WriteAllBytes(held, bytes); ReplaceFile(held, dll, BackupFolder(targetDir)); }
+                finally { try { File.Delete(held); } catch { } }
+            }
+            return result;
+        }
+
         public static string BackupFolder(string targetDir)
         {
             string target = RunnerDiscovery.TrimDir(targetDir);

@@ -72,6 +72,7 @@
         <RegistryValue Root="HKCU" Key="Software\ViceWave\Components" Name="CoreAddons" Type="integer" Value="1" KeyPath="yes" />
         <File Source="$(var.StageDir)\payload\SpotifyRadio.asi" />
         <File Source="$(var.StageDir)\payload\ViceWaveStandalone.asi" />
+        <File Source="$(var.StageDir)\payload\ViceWaveVISE.asi" />
         <File Source="$(var.StageDir)\payload\server-library.mjs" />
         <RemoveFolder Id="CleanPayloadFolder" On="uninstall" />
       </Component>
@@ -116,7 +117,7 @@
       <Component Id="StartMenuShortcut" Guid="03839725-B7F8-4D3A-148A-5077483E4A07">
         <Shortcut Id="ApplicationStartMenuShortcut"
                   Name="ViceWave Setup"
-                  Description="Install and configure ViceWave (Kerosene and Standalone)"
+                  Description="Install and configure ViceWave (Kerosene, Standalone and VISE)"
                   Target="[#ViceWaveStudioExe]"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="ViceWaveIcon" />

@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.0.5
+
+- **YouTube sign-in in the Windows app**: under Manage, with Firefox or a cookies file, and a test. Only the `.bat` setup had it.
+- **New: a VISE edition**, for VISE 0.9.7 or newer without Kerosene. The phone app is on VISE's phone, and its screen is a panel over the phone when ViceHook isn't there. All three editions use ViceHook and VISE, whichever is there, and the Kerosene one goes first when two are installed.
+- **The station's logo shows with VISE** even when the game read its own icon first.
+- **Setup makes no more 845 MB copies** of the game's icon file. It keeps the original icon in a 7 KB file, and removes the copies older setups made.
+- **Fixed**: with VISE and a mod that adds its own phone apps, such as Vice Living, ViceWave was missing from the phone. With VISE 0.9.7 or newer it is on VISE's pages now, with the others.
+- **Fixed**: with a PlayStation controller, buttons pressed in the phone app or the Standalone menu also reached the phone or the game behind it. Fixed in every edition.
+- **Fixed**: the arrow keys, Enter and Backspace did nothing once the phone app was open, nor any key in the Standalone menu. A controller worked.
+- **Fixed**: a song over 100 MB said "Import finished" though nothing was saved.
+- **Fixed**: closing the game could leave your music app on a muted sound output until the next start. After a close you cancelled, the next one pauses the music again too.
+- **Fixed**: installing or updating Kerosene in setup could replace a newer ViceHook with an older one.
+- **Fixed**: a private video was reported as a problem with your cookies.
+- **Fixed**: a cookies file saved as `youtube-cookies.txt.txt` wasn't found.
+- **Fixed**: a music folder where no song can be played kept a processor core busy.
+- **Fixed**: when switching editions in the Windows app failed, the old edition stayed in the backup folder. A problem with the icon no longer makes the whole setup fail.
+- **Fixed**: the Windows app could show no edition as chosen when its install page opened.
+- **ViceWave's log** has the lines about the station's logo and the phone now.
+
 ## 2.0.4
 
 - **Search YouTube on the in-game phone** and play a song without saving it first. Search songs, videos, albums, artists and playlists, with your last searches kept.

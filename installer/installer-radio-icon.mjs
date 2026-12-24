@@ -52,7 +52,7 @@ function findLogo(fd) {
             end > size || length <= 0 || length > 65536)
             break;
         const texture = inflateSync(read(fd, length, start), { maxOutputLength: 32768 });
-        if (texture.length === 32768) return { table, i, start, end, size, texture };
+        if (texture.length === 32768) return { table, i, start, end, size, texture, stored: length };
         break;
     }
     throw new Error('This game archive has no supported WKTT logo slot.');
@@ -93,6 +93,52 @@ const backupForEdit = archive => {
     return fs.existsSync(original) ? archive + '.vicewave-icon-' + randomUUID() + '.previous' : original;
 };
 
+// The game's own icon as it is stored in build 1.0.2.1, so the file can be put back exactly as it was.
+export const stockSlot = { start: 104080640, stored: 5850, room: 6912 };
+const isStock = slot => slot.start === stockSlot.start && slot.stored === stockSlot.stored && slot.end - slot.start === stockSlot.room;
+const slotIn = file => {
+    const fd = fs.openSync(file, 'r');
+    try { const slot = findLogo(fd); return { ...slot, raw: read(fd, slot.end - slot.start, slot.start) }; }
+    finally { fs.closeSync(fd); }
+};
+
+// The copies of the whole archive (845 MB each) that setup made. The first one can hold the original icon.
+export function iconCopies(game) {
+    const archive = archivePath(game), name = path.basename(archive);
+    let names = [];
+    try { names = fs.readdirSync(path.dirname(archive)); } catch {}
+    return names.filter(file => file === name + '.spotify-radio-v08-vicewave.previous' || file.startsWith(name + '.vicewave-icon-') && file.endsWith('.previous'))
+        .map(file => path.join(path.dirname(archive), file));
+}
+const originalFile = archive => archive + '.vicewave-original-icon';
+// The original icon: from the small file setup keeps, or any copy that still has it (ViceWave's own, or an older Spotify Radio's).
+function stockCopy(game) {
+    const archive = archivePath(game);
+    try {
+        const raw = fs.readFileSync(originalFile(archive));
+        const texture = raw.length === stockSlot.room && inflateSync(raw.subarray(0, stockSlot.stored), { maxOutputLength: 32768 });
+        if (texture?.length === 32768) return { raw, texture, stored: stockSlot.stored };
+    } catch {}
+    for (const file of [...iconCopies(game), archive + '.spotify-radio-original', archive + '.spotify-radio-v08.previous']) {
+        try { const slot = slotIn(file); if (isStock(slot)) return slot; } catch {}
+    }
+    return null;
+}
+export function dropIconCopies(game) { for (const file of iconCopies(game)) fs.rmSync(file, { force: true }); }
+
+// Keeps the game's own icon in a file of 7 KB, so no copy of the 845 MB archive is needed. False: it isn't there to keep.
+export function keepOriginalIcon(game) {
+    const archive = archivePath(game);
+    let slot = null;
+    try { slot = slotIn(archive); } catch {}
+    const original = slot && isStock(slot) ? slot : stockCopy(game);
+    if (!original) return false;
+    fs.writeFileSync(originalFile(archive), original.raw);
+    return stockCopy(game) !== null;
+}
+export const hasOriginalIcon = game => fs.existsSync(originalFile(archivePath(game))) || iconCopies(game).length > 0;
+export function dropOriginalIcon(game) { dropIconCopies(game); fs.rmSync(originalFile(archivePath(game)), { force: true }); }
+
 export function installRadioIcon(game, replacement = fs.readFileSync(logo)) {
     const archive = archivePath(game);
     return replaceRadioIcon(archive, backupForEdit(archive), replacement);
@@ -100,12 +146,13 @@ export function installRadioIcon(game, replacement = fs.readFileSync(logo)) {
 
 export function restoreRadioIcon(game) {
     const archive = archivePath(game);
-    const original = originalIconBackup(archive);
-    if (!fs.existsSync(original)) return null;
-    return replaceRadioIcon(archive, backupForEdit(archive), radioIcon(original));
+    const original = originalIconBackup(archive), stock = stockCopy(game);
+    if (!stock && !fs.existsSync(original)) return null;
+    return replaceRadioIcon(archive, backupForEdit(archive), stock ? stock.texture : radioIcon(original), stock);
 }
 
-function replaceRadioIcon(archive, backup, replacement) {
+// stored: a slot whose bytes go in as they are, so the file ends up the same as the one they came from.
+function replaceRadioIcon(archive, backup, replacement, stored = null) {
     if (!fs.lstatSync(archive).isFile() || path.relative(archive, fs.realpathSync(archive)) !== '')
         throw new Error('The radio texture archive must be a regular file.');
     const staging = archive + '.spotify-radio.installing';
@@ -116,10 +163,10 @@ function replaceRadioIcon(archive, backup, replacement) {
         const source = fs.openSync(archive, 'r');
         try {
             const { table, i, start, end, size, texture } = findLogo(source);
-            if (texture.equals(replacement)) return null;
-            const compressed = deflateSync(replacement, { level: 9 });
-            const packed = Buffer.alloc(Math.ceil(compressed.length / 256) * 256);
-            compressed.copy(packed);
+            if (texture.equals(replacement) && (!stored || stored.raw.length === end - start)) return null;
+            const compressed = stored ? stored.raw.subarray(0, stored.stored) : deflateSync(replacement, { level: 9 });
+            const packed = stored ? stored.raw : Buffer.alloc(Math.ceil(compressed.length / 256) * 256);
+            if (!stored) compressed.copy(packed);
             const delta = packed.length - (end - start);
             const descriptor = table.readBigUInt64LE(i * 8);
             table.writeBigUInt64LE(BigInt(packed.length - compressed.length) << 52n |

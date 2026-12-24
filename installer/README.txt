@@ -1,4 +1,4 @@
-ViceWave 2.0.4
+ViceWave 2.0.5
 ==============
 
 REQUIREMENTS: READ THIS FIRST
@@ -15,8 +15,9 @@ REQUIREMENTS: READ THIS FIRST
   VICEWAVE WILL NOT START ON AN OLDER KEROSENE.
 
 - Standalone Edition needs no Kerosene, only ViceHook.
-- VISE builds (LARP More Better, Kelvaroq): the radio works. The phone app
-  and the headphones it puts on need the real ViceHook.
+- VISE Edition is Standalone for VISE 0.9.7 or newer (LARP More Better,
+  Kelvaroq, VODKA with VISE). Without ViceHook the phone app's screen is a
+  panel over the phone.
 - YouTube downloads need yt-dlp, FFmpeg and QuickJS. Setup downloads them for
   you: 139 MB, and 131 MB of space (290 MB free while it installs).
 - Spotify, a browser or another app: nothing to set up. ViceWave moves the
@@ -28,12 +29,12 @@ SETUP
 =====
 1. CLOSE THE GAME and extract the ZIP.
 2. Run "Install ViceWave.bat". It needs Node.js and offers to install it.
-3. Pick the Kerosene edition or Standalone, then paste or drag in your game
+3. Pick the Kerosene, Standalone or VISE edition, then paste or drag in your game
    folder and your build folder. If ViceHook or Kerosene is missing or old,
    setup offers the newest official release. It asks before each download.
 4. Check what it found and confirm. Old radio add-ons go to a backup.
 5. Start the game, open Kerosene > Addons > ViceWave and switch on Enabled.
-   Standalone has its own menu: Ctrl+F7, or RB + D-pad down.
+   Standalone and VISE have their own menu: Ctrl+F7, or RB + D-pad down.
 6. Tune a car to Vice Spotify (it takes WKTT's place) and play something.
 
 To play your own files, open ViceWave on the in-game phone and pick your
@@ -98,7 +99,7 @@ Menu & Standalone Live Editor
   The main page has what you use every drive (Now Playing, Car Radio, Game Mixer,
   Radio Volume). Everything else sits on its own page: Player Card, Lyrics,
   Radio Wheel, Shortcuts, Music Library, Import Music, On Foot, Experimental.
-- Standalone Edition (ViceWaveStandalone.asi, no Kerosene required): Press
+- Standalone and VISE (ViceWaveStandalone.asi, ViceWaveVISE.asi): Press
   Ctrl+F7 on keyboard or RB+D-Pad Down on controller for the animated live
   in-game editor, or edit ViceWave.ini (auto-reloads within 2 s).
 

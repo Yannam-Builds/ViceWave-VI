@@ -120,7 +120,10 @@ namespace ViceWaveStudio.Core
         public static string LoaderFolder(KeroseneInstallPlan plan) =>
             plan.Variant == OfficialReleases.KeroseneLarp && plan.Mode == "larp-bat" ? Path.GetDirectoryName(plan.TargetDir) : null;
 
-        public static Task<string> InstallAsync(KeroseneInstallPlan plan, Action<string> onProgress)
+        public static Task<string> InstallAsync(KeroseneInstallPlan plan, Action<string> onProgress) =>
+            OfficialReleases.KeepNewerViceHookAsync(plan.TargetDir, () => PutAsync(plan, onProgress));
+
+        private static Task<string> PutAsync(KeroseneInstallPlan plan, Action<string> onProgress)
         {
             string backup = OfficialReleases.BackupFolder(plan.TargetDir);
             return OfficialReleases.WithPackageAsync(plan.Variant, onProgress, package =>

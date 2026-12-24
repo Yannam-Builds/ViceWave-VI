@@ -10,7 +10,8 @@ namespace ViceWaveStudio.Core
     public enum ViceWaveEdition
     {
         Kerosene = 0,
-        Standalone = 1
+        Standalone = 1,
+        Vise = 2          // Standalone for VISE's plugins folder
     }
 
     public sealed class RunnerCandidate
@@ -26,6 +27,14 @@ namespace ViceWaveStudio.Core
         public string KeroseneVersion { get; set; }
         public bool HasViceWaveKerosene { get; set; }
         public bool HasViceWaveStandalone { get; set; }
+        public bool HasViceWaveVise { get; set; }
+        public bool HasViceWave => HasViceWaveKerosene || HasViceWaveStandalone || HasViceWaveVise;
+        public bool Has(ViceWaveEdition edition) => edition == ViceWaveEdition.Kerosene ? HasViceWaveKerosene
+            : edition == ViceWaveEdition.Vise ? HasViceWaveVise : HasViceWaveStandalone;
+        // The edition without Kerosene this folder takes, and the one it has or would get.
+        public ViceWaveEdition OwnMenuEdition => IsVise ? ViceWaveEdition.Vise : ViceWaveEdition.Standalone;
+        public ViceWaveEdition Edition => HasViceWaveVise || HasViceWaveStandalone || (!HasViceWaveKerosene && !HasKerosene)
+            ? OwnMenuEdition : ViceWaveEdition.Kerosene;
         public List<string> OldAdapters { get; set; } = new List<string>();
     }
 
@@ -122,6 +131,9 @@ namespace ViceWaveStudio.Core
             {
                 string parent = Path.Combine(Path.GetDirectoryName(targetDir) ?? "", "ViceHook.dll");
                 if (File.Exists(parent)) return parent;
+                // VISE uses the one the runner loads from mods\ when that is there first.
+                string beside = Path.Combine(Path.GetDirectoryName(targetDir) ?? "", "mods", "ViceHook.dll");
+                if (IsViseFolder(targetDir) && File.Exists(beside)) return beside;
             }
             return null;
         }
@@ -225,6 +237,15 @@ namespace ViceWaveStudio.Core
             return found;
         }
 
+        // VISE's plugins folder: beside vise_core.dll, or with VISE's ViceHook.dll next to it and none inside.
+        public static bool IsViseFolder(string dir)
+        {
+            if (!string.Equals(Path.GetFileName(TrimDir(dir)), "plugins", StringComparison.OrdinalIgnoreCase)) return false;
+            string parent = Path.GetDirectoryName(TrimDir(dir)) ?? "";
+            return File.Exists(Path.Combine(parent, "vise_core.dll")) || File.Exists(Path.Combine(parent, "vise.ini")) ||
+                (File.Exists(Path.Combine(parent, "ViceHook.dll")) && !File.Exists(Path.Combine(dir, "ViceHook.dll")));
+        }
+
         public static List<RunnerCandidate> DiscoverTargets(string buildInput, ViceWaveEdition edition)
         {
             var results = new List<RunnerCandidate>();
@@ -276,10 +297,9 @@ namespace ViceWaveStudio.Core
                 bool hasKero = IsValidPe64(keroPath, true);
                 if (edition == ViceWaveEdition.Kerosene && !hasKero) continue;
 
-                bool isVise = string.Equals(Path.GetFileName(dir), "plugins", StringComparison.OrdinalIgnoreCase) &&
-                              !File.Exists(Path.Combine(dir, "ViceHook.dll"));
-
-                // For Standalone on a VODKA build that has BOTH mods\ (ViceHook) and plugins\ (VISE): prefer whichever already has plugins/Kerosene or show both.
+                // A VODKA build can have both mods\ (ViceHook, for Standalone) and plugins\ (VISE, for its own edition).
+                bool isVise = IsViseFolder(dir);
+                if (edition != ViceWaveEdition.Kerosene && isVise != (edition == ViceWaveEdition.Vise)) continue;
                 string hookVersion = OfficialReleases.ViceHookVersion(vh, out bool hookOfficial);
                 results.Add(new RunnerCandidate
                 {
@@ -294,13 +314,14 @@ namespace ViceWaveStudio.Core
                     KeroseneVersion = hasKero ? ReadKeroseneVersion(dir) : null,
                     HasViceWaveKerosene = File.Exists(Path.Combine(dir, "SpotifyRadio.asi")),
                     HasViceWaveStandalone = File.Exists(Path.Combine(dir, "ViceWaveStandalone.asi")),
+                    HasViceWaveVise = File.Exists(Path.Combine(dir, "ViceWaveVISE.asi")),
                     OldAdapters = FindOldAdapters(dir)
                 });
             }
 
             // Sort so targets with Kerosene or VISE plugins appear first cleanly.
             return results
-                .OrderByDescending(r => r.HasViceWaveKerosene || r.HasViceWaveStandalone)
+                .OrderByDescending(r => r.HasViceWave)
                 .ThenByDescending(r => r.HasKerosene)
                 .ToList();
         }

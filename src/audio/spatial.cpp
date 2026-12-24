@@ -61,8 +61,11 @@ HHOOK g_msgHook = nullptr;
 std::atomic<bool> g_exitHooksInstalled{false};
 std::atomic<void (*)()> g_exitPauseFn{nullptr};
 std::atomic<bool> g_exitPauseRan{false};
+std::atomic<ULONGLONG> g_closingAt{0};   // the game began to close: apps are put back, and none is moved again
+constexpr ULONGLONG kClosingFor = 10000; // still there after this, the close was cancelled
 
 void runExitPauseAndRestore() {
+    g_closingAt.store(GetTickCount64(), std::memory_order_release);   // first, so the worker can't move one back
     if (!g_exitPauseRan.exchange(true, std::memory_order_acq_rel)) {
         if (auto fn = g_exitPauseFn.load(std::memory_order_acquire)) fn();
     }
@@ -668,17 +671,21 @@ void run() {
             Route route;
             ULONGLONG recheck = 0;
             ULONGLONG silentSince = 0;
-            ULONGLONG nextAppScan = 0;
+            ULONGLONG nextAppScan = 0, nextWindowLook = 0;
             std::wstring previousApp = L"spotify.exe";
             autoRouter.recover(*devices.Get());          // what a crashed game left behind
             while (!stopping) {
                 const HWND watched = g_watchedGameHwnd.load(std::memory_order_relaxed);
                 if (watched && !IsWindow(watched)) {
                     runExitPauseAndRestore();
-                    if (autoRouter.hasRouted()) {
-                        autoRouter.restoreAll();
-                        setRouteInfo("restored app to its original Windows output (window closed)");
+                    if (GetTickCount64() >= nextWindowLook) {   // the game may have made itself a new one
+                        nextWindowLook = GetTickCount64() + 1000;
+                        if (findGameMainWindow()) { removeWindowHook(); ensureExitHooks(); }
                     }
+                }
+                if (const auto since = g_closingAt.load(std::memory_order_acquire); since && GetTickCount64() - since >= kClosingFor) {
+                    g_closingAt.store(0, std::memory_order_relaxed);
+                    g_exitPauseRan.store(false, std::memory_order_relaxed);   // the next close pauses the music again
                 }
                 if (GetTickCount64() >= nextAppScan) {
                     scanAudioApps(*devices.Get());
@@ -722,6 +729,17 @@ void run() {
                 }
                 local.reset();
                 retryLocal = 0;
+                if (g_closingAt.load(std::memory_order_acquire)) {
+                    stream.reset();
+                    recheck = 0;
+                    if (autoRouter.hasRouted()) {
+                        autoRouter.restoreAll();
+                        setRouteInfo("restored app to its original Windows output (the game is closing)");
+                    }
+                    playback = Status::Idle;
+                    Sleep(25);
+                    continue;
+                }
                 if (app != previousApp && autoRouter.hasRouted()) {
                     autoRouter.restoreAll();
                     setRouteInfo("restored app to its original Windows output");
@@ -807,6 +825,7 @@ void run() {
 void start() {
     if (worker) return;
     stopping = false;
+    g_closingAt.store(0, std::memory_order_relaxed);
     g_exitPauseRan.store(false, std::memory_order_relaxed);
     try { worker = new std::thread(run); }
     catch (...) { playback = Status::Unavailable; }

@@ -32,6 +32,8 @@ namespace ViceWaveStudio.Core
             public long End;
             public long Size;
             public byte[] Texture;
+            public long Stored;
+            public byte[] Raw;      // the slot as it is in the file, with the room after the texture
         }
 
         private static byte[] ReadExact(FileStream fs, long position, int count)
@@ -154,7 +156,9 @@ namespace ViceWaveStudio.Core
                         Start = start,
                         End = end,
                         Size = size,
-                        Texture = inflated
+                        Texture = inflated,
+                        Stored = length,
+                        Raw = ReadExact(fs, start, (int)(end - start))
                     };
                 }
                 break;
@@ -194,6 +198,73 @@ namespace ViceWaveStudio.Core
             }
         }
 
+        // The game's own icon as build 1.0.2.1 stores it, so the file can be put back exactly as it was.
+        private static bool IsStock(LogoSlot slot) => slot.Start == 104080640 && slot.Stored == 5850 && slot.End - slot.Start == 6912;
+
+        private static LogoSlot SlotIn(string file)
+        {
+            using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read)) return FindLogo(fs);
+        }
+
+        // The copies of the whole archive (845 MB each) that setup made.
+        private static string[] IconCopies(string gameFolder)
+        {
+            string archive = ArchivePath(gameFolder), dir = Path.GetDirectoryName(archive);
+            if (!Directory.Exists(dir)) return new string[0];
+            return new[] { OriginalBackupPath(gameFolder) }.Where(File.Exists)
+                .Concat(Directory.GetFiles(dir, Path.GetFileName(archive) + ".vicewave-icon-*.previous")).ToArray();
+        }
+
+        private static void DropIconCopies(string gameFolder)
+        {
+            foreach (string file in IconCopies(gameFolder)) { try { File.Delete(file); } catch { } }
+        }
+
+        private static string OriginalFile(string gameFolder) => ArchivePath(gameFolder) + ".vicewave-original-icon";
+
+        // The original icon: from the small file setup keeps, or any copy that still has it (ViceWave's own, or an older Spotify Radio's).
+        private static LogoSlot StockCopy(string gameFolder)
+        {
+            string archive = ArchivePath(gameFolder);
+            try
+            {
+                byte[] raw = File.Exists(OriginalFile(gameFolder)) ? File.ReadAllBytes(OriginalFile(gameFolder)) : new byte[0];
+                if (raw.Length == 6912)
+                {
+                    byte[] texture = ZlibInflate(raw.Take(5850).ToArray());
+                    if (texture.Length == TextureBytes) return new LogoSlot { Raw = raw, Stored = 5850, Texture = texture };
+                }
+            }
+            catch { }
+            foreach (string file in IconCopies(gameFolder).Concat(new[] { archive + ".spotify-radio-original", archive + ".spotify-radio-v08.previous" }))
+            {
+                try { if (File.Exists(file)) { var slot = SlotIn(file); if (IsStock(slot)) return slot; } } catch { }
+            }
+            return null;
+        }
+
+        // Keeps the game's own icon in a file of 7 KB, so no copy of the 845 MB archive is needed. False: it isn't there to keep.
+        public static bool KeepOriginalIcon(string gameFolder)
+        {
+            LogoSlot slot = null;
+            try { slot = SlotIn(ArchivePath(gameFolder)); } catch (InvalidDataException) { }
+            var original = slot != null && IsStock(slot) ? slot : StockCopy(gameFolder);
+            if (original == null) return false;
+            File.WriteAllBytes(OriginalFile(gameFolder), original.Raw);
+            return StockCopy(gameFolder) != null;
+        }
+
+        // The icon goes into the game's file. The original is kept in the small file, and the copies of older setups go.
+        public static void PlaceRadioIcon(string gameFolder, byte[] bc1)
+        {
+            bool kept = false;
+            try { kept = KeepOriginalIcon(gameFolder); } catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
+            string copy = InstallRadioIcon(gameFolder, bc1);
+            if (!kept) return;
+            if (!string.IsNullOrEmpty(copy) && File.Exists(copy)) { try { File.Delete(copy); } catch { } }
+            DropIconCopies(gameFolder);
+        }
+
         public static string InstallRadioIcon(string gameFolder, byte[] replacementBc1)
         {
             string archive = ArchivePath(gameFolder);
@@ -214,21 +285,21 @@ namespace ViceWaveStudio.Core
         {
             string archive = ArchivePath(gameFolder);
             string backup = OriginalBackupPath(gameFolder);
-            if (!File.Exists(archive) || !File.Exists(backup)) return false;
+            var stock = StockCopy(gameFolder);
+            if (!File.Exists(archive) || (stock == null && !File.Exists(backup))) return false;
 
             // Patch only the original WKTT texture back into the live archive so other UI mods stay intact.
-            byte[] originalBc1;
-            using (var src = new FileStream(backup, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                originalBc1 = FindLogo(src).Texture;
-            }
+            byte[] originalBc1 = (stock ?? SlotIn(backup)).Texture;
             string transient = archive + ".vicewave-restore-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".previous";
-            ReplaceRadioIcon(archive, transient, originalBc1);
+            ReplaceRadioIcon(archive, transient, originalBc1, stock);
             if (File.Exists(transient)) { try { File.Delete(transient); } catch { } }
+            DropIconCopies(gameFolder);
+            try { File.Delete(OriginalFile(gameFolder)); } catch { }
             return true;
         }
 
-        private static string ReplaceRadioIcon(string archive, string backup, byte[] replacement)
+        // stored: a slot whose bytes go in as they are, so the file ends up the same as the one they came from.
+        private static string ReplaceRadioIcon(string archive, string backup, byte[] replacement, LogoSlot stored = null)
         {
             if (!File.Exists(archive)) throw new FileNotFoundException("Missing radio texture archive: " + archive);
             if (replacement == null || replacement.Length != TextureBytes)
@@ -243,12 +314,12 @@ namespace ViceWaveStudio.Core
                 using (var source = new FileStream(archive, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     LogoSlot slot = FindLogo(source);
-                    if (slot.Texture.SequenceEqual(replacement)) return null;
+                    if (slot.Texture.SequenceEqual(replacement) && (stored == null || stored.Raw.Length == slot.End - slot.Start)) return null;
 
-                    byte[] compressed = ZlibDeflate(replacement);
-                    int packedLen = ((compressed.Length + 255) / 256) * 256;
-                    byte[] packed = new byte[packedLen];
-                    Buffer.BlockCopy(compressed, 0, packed, 0, compressed.Length);
+                    byte[] compressed = stored == null ? ZlibDeflate(replacement) : stored.Raw.Take((int)stored.Stored).ToArray();
+                    int packedLen = stored == null ? ((compressed.Length + 255) / 256) * 256 : stored.Raw.Length;
+                    byte[] packed = stored == null ? new byte[packedLen] : stored.Raw;
+                    if (stored == null) Buffer.BlockCopy(compressed, 0, packed, 0, compressed.Length);
 
                     long delta = packedLen - (slot.End - slot.Start);
                     ulong desc = BitConverter.ToUInt64(slot.Table, slot.Index * 8);
