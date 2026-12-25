@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases"><img src="https://img.shields.io/github/downloads/Yannam-Builds/spotify-radio-kerosene/total?color=ff2e88&label=downloads" alt="Total Downloads"></a>
+  <a href="https://github.com/Yannam-Builds/ViceWave-VI/releases"><img src="https://img.shields.io/github/downloads/Yannam-Builds/ViceWave-VI/total?color=ff2e88&label=downloads" alt="Total Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-3C8D72" alt="GPL-3.0 license"></a>
   <a href="#setup"><img src="https://img.shields.io/badge/Windows-x64-4d8edb" alt="Windows x64"></a>
   <a href="#setup"><img src="https://img.shields.io/badge/Kerosene_or_Standalone-ViceHook_%2F_VISE-6c647a" alt="Kerosene or Standalone on ViceHook / VISE"></a>
