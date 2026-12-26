@@ -431,6 +431,15 @@ void tick(unsigned long long now, const Input& input) {
     const bool typing = g_open && input.keyboard && hook.keyToText && g_screen->typing();
     typeKeys(typing);
     if (g_open) {
+        constexpr unsigned short kLB = 0x0100, kRB = 0x0200;
+        const bool lbPressed = (input.buttons & kLB) && !(g_before & kLB);
+        const bool rbPressed = (input.buttons & kRB) && !(g_before & kRB);
+        if (lbPressed != rbPressed) {
+            const int dir = rbPressed ? 1 : -1;
+            const int current = static_cast<int>(g_screen->tab());
+            g_screen->openTab(static_cast<phone_ui::Tab>((current + dir + phone_ui::kTabs) % phone_ui::kTabs));
+            want(Showing::App, true);
+        }
         for (int i = 0; i < 6 && g_open; ++i) {
             const auto& b = kButtons[i];
             const bool down = (input.buttons & b.button) || (keys & (1u << i));

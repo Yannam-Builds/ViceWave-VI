@@ -2964,7 +2964,7 @@ phone_ui::Model phoneModel() {
             g_hit.library.clear();
             auto out = std::make_shared<std::vector<phone_ui::Song>>();
             out->reserve(now->size());
-            for (const auto& s : *now) out->push_back({s.id, wide(s.title.c_str()), wide(s.artist.c_str()), wide(s.album.c_str()), s.cover, s.seconds});
+            for (const auto& s : *now) out->push_back({s.id, wide(s.title.c_str()), wide(s.artist.c_str()), wide(s.album.c_str()), s.cover, s.folder, s.seconds});
             listed = now;
             songs = std::move(out);
         }

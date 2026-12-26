@@ -48,7 +48,7 @@ struct Status {
 struct SongInfo {
     int id = -1;
     std::string title, artist, album;
-    std::wstring file, cover;    // the song file; a cover image file beside it ("" if none)
+    std::wstring file, cover, folder; // immediate subfolder under the selected music folder
     double seconds = 0;
 };
 struct Queue {
