@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v2.0.5"><img src="https://img.shields.io/badge/download-v2.0.5-ff2e88?style=for-the-badge" alt="Download ViceWave v2.0.5"></a>
+  <a href="https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/tag/v2.1.0"><img src="https://img.shields.io/badge/download-v2.1.0-ff2e88?style=for-the-badge" alt="Download ViceWave v2.1.0"></a>
   <a href="https://discord.gg/kXcbRZvH8G"><img src="https://img.shields.io/badge/join-Discord-24292f?style=for-the-badge&logo=discord&logoColor=white" alt="Join the ViceWave Discord"></a>
 </p>
 
@@ -57,14 +57,14 @@ ViceWave puts your own music on a real in-game radio station. Play Spotify, Spot
 - **Kerosene** comes with the right ViceHook. By hand: [Kerosene releases](https://github.com/ACDevkit/Kerosene/releases), or run `update.bat` in your `mods\Kerosene` folder if you have it already.
 - **Standalone Edition** needs no Kerosene, only ViceHook. By hand: [ViceHook releases](https://github.com/0x000NULL/vicehook/releases).
 - **VISE Edition** is Standalone for **VISE 0.9.7 or newer**, without Kerosene (LARP More Better, Kelvaroq, VODKA with VISE). Without ViceHook, the phone app's screen is a panel over the phone in your hand. With Kerosene on VISE, take the Kerosene edition.
-- **Take out other radio mods** that replace WKTT. Setup moves the ones it knows to a backup.
+- **Take out other radio mods** that replace a station. Setup moves the ones it knows to a backup.
 
 **Only for some features:**
 
 | You want | You also need |
 |---|---|
 | YouTube search and downloads | **yt-dlp**, **FFmpeg** and **QuickJS**. Setup downloads them for you (139 MB, takes 131 MB) |
-| Spotify, a browser or another app through the car | **Nothing to set up.** ViceWave moves the app to a spare Windows output by itself and puts it back when you pause or quit. Your PC only has to have a spare one: a monitor with sound, unused speakers or a virtual cable all count. Local Files doesn't need it |
+| Spotify, a browser or another app through the car | **Nothing to set up.** ViceWave turns the app down where it plays, so far that you can't hear it, plays it from the car instead, and gives it its volume back when you pause or quit. You don't need a second sound output |
 | The `.bat` setup | **Node.js** (it offers to install it). The `.msi` doesn't need it |
 
 # SETUP
@@ -77,9 +77,9 @@ Setup can't replace files the game is using.
 
 | File | Best for |
 |---|---|
-| [**ViceWave-2.0.5-Setup.msi**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.5/ViceWave-2.0.5-Setup.msi) (recommended) | A normal Windows installer, English or Español. Finds your build by itself |
-| [**ViceWave-2.0.5-win64.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.5/ViceWave-2.0.5-win64.zip) | The `.bat` setup, in a console window |
-| [**ViceWave-2.0.5-Kerosene-Workshop.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.0.5/ViceWave-2.0.5-Kerosene-Workshop.zip) | Installing it from inside Kerosene |
+| [**ViceWave-2.1.0-Setup.msi**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.1.0/ViceWave-2.1.0-Setup.msi) (recommended) | A normal Windows installer, English or Español. Finds your build by itself |
+| [**ViceWave-2.1.0-win64.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.1.0/ViceWave-2.1.0-win64.zip) | The `.bat` setup, in a console window |
+| [**ViceWave-2.1.0-Kerosene-Workshop.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.1.0/ViceWave-2.1.0-Kerosene-Workshop.zip) | Installing it from inside Kerosene |
 
 ### 3. Install
 
@@ -102,7 +102,7 @@ Something not working, installing by hand, or uninstalling? See [troubleshooting
 
 ## Features
 
-- **A real station.** WKTT's slot becomes **Vice Spotify**, with its own name and logo in every radio wheel. [Use your own](docs/guide.md#custom-station-name-and-artwork) if you like.
+- **A real station.** **Vice Spotify** is on every radio wheel next to the game's own stations, with its own name and logo. [Use your own](docs/guide.md#custom-station-name-and-artwork) if you like.
 - **Any music source.** Spotify, Spotifast, TIDAL, a browser, anything playing on Windows, or your own music folder.
 - **Plays where the game would.** The car, a car you left running, headphones, a boombox or a Radio on the street, with distance, muffling and panning.
 - **A phone app** with your library, queue, lyrics, volume, seeking and settings.
@@ -127,14 +127,15 @@ Something not working, installing by hand, or uninstalling? See [troubleshooting
 
 ## Tested on
 
-2.0 was tested on VODKA. The radio itself was tested earlier on LARP More Better (VISE), SHADDER and Kelvaroq (VISE), and setup also finds LARP, VIctory, Darner, Foxhound and Ocean Drive. ViceWave checks the game code it reads before using it, and turns a feature off rather than guessing when something doesn't match.
+2.1 was tested on VODKA and LARP More Better (VISE). The radio itself was tested earlier on SHADDER and Kelvaroq (VISE), and setup also finds LARP, VIctory, Darner, Foxhound and Ocean Drive. ViceWave checks the game code it reads before using it, and turns a feature off rather than guessing when something doesn't match.
 
 ## Credits
 
 - **Alex Guale Muñoz** for [Spotify Radio](https://github.com/alexguale0508/LARP-SpotifyRadio), where the WKTT station takeover and the radio receiver findings this builds on come from.
 - **SardineCat** for the on-foot headgear and portable radio research in LARP-SpotifyRadio.
-- **kunaiss** for the [custom radio mod](https://github.com/kunaiss/GTA-6-Custom-Radio-Station), and **mastersword64** for the [original FM mod](https://github.com/mastersword64/GTA6-FM), the mod it's built on: their packet-index approach is what Game Mixer's recognition is modelled on. The `custom-index.lsix` ViceWave ships is generated by its own `tools/build_index.py` (packet fingerprints only, no audio).
+- **kunaiss** for the [custom radio mod](https://github.com/kunaiss/GTA-6-Custom-Radio-Station), and **mastersword64** for the [original FM mod](https://github.com/mastersword64/GTA6-FM), the mod it's built on: their packet-index approach is what Game Mixer's recognition is modelled on. The index built into ViceWave is generated by its own `tools/build_index.py` (packet fingerprints only, no audio).
 - [SponsorBlock](https://sponsor.ajay.app) and the people who mark videos there, for the parts **Skip Talking in Videos** leaves out ([CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)).
+- **c4k3ss** for the idea behind **Quiet Capture**: turn the app down where it plays and turn the capture back up.
 - [Kerosene](https://github.com/ACDevkit/Kerosene) for the add-on menu, and ViceHook and [VISE](https://github.com/letilav0/VISE) for the runtime.
 
 Spotify is a trademark of Spotify AB. ViceWave isn't affiliated with or endorsed by Spotify, and the release contains no game files.

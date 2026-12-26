@@ -6,7 +6,7 @@ Everything lives in **Kerosene > Addons > ViceWave** and is saved by Kerosene. T
 
 | Page | What's on it |
 |---|---|
-| **ViceWave** (first page) | Now Playing, Play / Pause, Next, Previous, **Enabled** (off until you switch it on), **Play On**, **Player**, **Pause On Exit**, **Game Mixer**, **Auto-Route App Audio**, **Radio Volume**, **Volume**, **Offline Mode** |
+| **ViceWave** (first page) | Now Playing, Play / Pause, Next, Previous, **Enabled** (off until you switch it on), **Play On**, **Player**, **Pause On Exit**, **Game Mixer**, **Auto-Route App Audio**, **Quiet Capture**, **Replace WKTT**, **Radio Volume**, **Volume**, **Offline Mode** |
 | **Player Card** | Show Card, Card Style, Dynamic Accent Theme, Pill Position, Card X, Card Y, Card Size, Preview Card |
 | **Lyrics** | Synced Lyrics, Find Lyrics Online, Lyrics Language, Lyrics X, Lyrics Y, Lyrics Size, Lyrics Font, Lyrics Animation, Lyrics Fade, Lyrics Color, Behind the Lyrics, Next Line, Preview Lyrics |
 | **Radio Wheel** | Wheel Controls (which prompts to show), Controls Panel, Track and Artist, Seek Strip, Seek Strip Y, Trigger Seeking, Seek Step |

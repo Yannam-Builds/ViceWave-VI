@@ -51,7 +51,7 @@ Outside a car the sound is placed in the world. It fades with distance, loses it
 
 **Play On** (first page) can also start the music on Radio OFF, the ON DEMAND tab, in any vehicle, or only when you press Play. **Pause On Exit** pauses it when you tune away, walk out of range or leave a car with its engine off.
 
-Loading a save straight into a car tuned to WKTT is handled too: ViceWave switches that car's radio off for a moment, takes over the slot, and tunes it back to Vice Spotify.
+Vice Spotify is a station of its own, next to WKTT. That needs ViceHook 0.24.0 or newer; without it, or with **Replace WKTT** on, it takes WKTT's place. Loading a save straight into a car tuned to it is handled too: ViceWave switches that car's radio off for a moment and tunes it back.
 
 ## Controls
 
@@ -129,16 +129,21 @@ If YouTube asks for a sign-in (a bot check or an age-restricted video), open **M
 
 For the music to come out of the car instead of your speakers, ViceWave captures the app and plays it through the game's audio or its own spatialized output.
 
-With **Auto-Route App Audio** enabled (on by default on the first page), ViceWave automatically moves your active music app (Spotify, Spotifast, Chrome, Edge, Firefox, VLC, TIDAL...) to an unused Windows output device while Vice Spotify plays, then restores it to its original output on pause, exit, or unload. No manual Volume Mixer setup is required as long as Windows has a second output device (such as a second monitor audio device, virtual cable, or secondary sound device).
+With **Auto-Route App Audio** enabled (on by default on the first page), ViceWave keeps your music app (Spotify, Spotifast, Chrome, Edge, Firefox, VLC, TIDAL...) out of your speakers while Vice Spotify plays, and puts everything back on pause, exit, or unload. There are two ways:
+
+- **Quiet Capture** on (the default): the app stays on its output, turned down to about -80 dB, and ViceWave turns it back up in the game. You don't need a second output. In Windows' Volume Mixer the app shows at 0 while this is on. If the game crashes, the volume comes back the next time it starts.
+- **Quiet Capture** off, or an app that can't be captured that way: the app is moved to an unused Windows output, such as a monitor with sound or a virtual cable.
 
 Prefer to route it yourself? Switch **Auto-Route App Audio** off, open Windows **Volume mixer**, send your music app to an output you're not listening to (keep the app unmuted), and leave the game on your normal speakers or headphones. **Now Playing** shows what plays. Local Files needs none of this.
 
 ## Game Mixer
 
-**Game Mixer** (first page, under **Car Radio**, on by default) plays your music through the car radio's own audio instead of Windows speakers: the car radio switches it on and off, and distance and the cabin sound like any station. Setup installs the full packet index (`custom-index.lsix`, packet fingerprints only, no audio). If the index is missing, ViceWave falls back cleanly to Windows audio output without playing the stock carrier audio. For desktop app audio the app still has to play on a separate silent output; Local Files needs nothing. Changing the Game Mixer toggle takes effect after a restart.
+**Game Mixer** (first page, under **Car Radio**, on by default) plays your music through the car radio's own audio instead of Windows speakers: the car radio switches it on and off, and distance and the cabin sound like any station. What it needs is built into ViceWave (packet fingerprints only, no audio). Changing the Game Mixer toggle takes effect after a restart.
 
 ## Custom station name and artwork
 
-Edit `ViceWaveStation/station.ini` and replace `ViceWaveStation/logo.png` before first setup. The template ships with **Vice Spotify** and the original ViceWave logo. Setup copies the files into the selected build's `mods/ViceWaveStation` folder. Updates reuse the installed copies.
+Open the `ViceWaveStation` folder next to ViceWave's `.asi`, double-click **Change name and logo.bat**, type a name or choose a picture, and press **Save**. You see it the next time you start the game.
 
-For an existing installation, close the game and edit the files under `mods/ViceWaveStation`. The add-on reads the name on launch. Run **Update Station Artwork.bat** to apply a changed PNG to WKTT. Use a square 256 × 256 PNG for best results. The artwork is shared by builds using the same game folder.
+The logo has to be a square PNG, 256 x 256 to 2048 x 2048 pixels and at most 5 MB. ViceWave uses it at 256 x 256, and a transparent background looks best. A logo that breaks these rules is ignored and the built-in one shows.
+
+**Update Station Artwork.bat** also writes the logo into the game's file, for builds where it can't be swapped in memory (VODKA without VISE).

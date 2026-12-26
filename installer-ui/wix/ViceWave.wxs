@@ -109,6 +109,7 @@
       <Component Id="ThirdPartyLicenses" Guid="F2728614-A6E7-4C29-0379-4F66372D3906">
         <RegistryValue Root="HKCU" Key="Software\ViceWave\Components" Name="ThirdPartyLicenses" Type="integer" Value="1" KeyPath="yes" />
         <File Source="$(var.StageDir)\payload\licenses\Kenney-input-prompts-CC0.txt" />
+        <File Source="$(var.StageDir)\payload\licenses\Kerosene-LICENSE.txt" />
         <File Source="$(var.StageDir)\payload\licenses\stb_vorbis-LICENSE.txt" />
         <RemoveFolder Id="CleanLicensesFolder" On="uninstall" />
       </Component>
