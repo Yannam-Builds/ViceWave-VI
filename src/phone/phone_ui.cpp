@@ -516,6 +516,18 @@ private:
         if (FAILED(write->CreateTextLayout(s.c_str(), UINT32(s.size()), f.Get(), 4000, 100, &layout)) || FAILED(layout->GetMetrics(&m))) return 0;
         return m.widthIncludingTrailingWhitespace;
     }
+    void scrollLine(const std::wstring& s, const ComPtr<IDWriteTextFormat>& f, float x, float y, float w, float h, D2D1_COLOR_F c) {
+        if (s.empty() || w <= 0) return;
+        if (widthOf(s, f) <= w) { text(s, f, x, y, w, h, c); return; }
+        const size_t from = static_cast<size_t>(last * 5.0) % (s.size() + 8);
+        std::wstring shown;
+        for (size_t i = 0; i < s.size() && widthOf(shown, f) < w - 24; ++i) {
+            const size_t at = from + i;
+            shown.push_back(at < s.size() ? s[at] : L' ');
+        }
+        moving = true;
+        text(shown, f, x, y, w, h, c);
+    }
     void glyph(wchar_t c, const ComPtr<IDWriteTextFormat>& f, float cx, float cy, D2D1_COLOR_F color) {
         text(std::wstring(1, c), f, cx - 40, cy - 40, 80, 80, color, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
@@ -940,7 +952,9 @@ private:
             text(r.title, bold26, tx, y + 9, right - tx, 34, now ? rgb(accent) : rgb(kText));
             const bool loud = r.kind == Kind::App && r.id == 1;
             if (loud) box(tx, y + 53, 8, 8, 4, rgb(accent));
-            text(under, small19, tx + (loud ? 16 : 0), y + 43, right - tx - (loud ? 16 : 0), 28, rgb(kDim));
+            if (d && d->state == Download::State::Failed)
+                scrollLine(under, small19, tx + (loud ? 16 : 0), y + 43, right - tx - (loud ? 16 : 0), 28, rgb(kDim));
+            else text(under, small19, tx + (loud ? 16 : 0), y + 43, right - tx - (loud ? 16 : 0), 28, rgb(kDim));
         }
     }
 
