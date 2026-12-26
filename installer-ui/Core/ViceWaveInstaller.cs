@@ -282,12 +282,13 @@ namespace ViceWaveStudio.Core
                 }
         }
 
-        // Into the game's file: swapping the icon in memory doesn't work on every PC.
+        // WKTT gets its own logo back, and the station's picture goes where the game shows it for ViceWave's own station: swapping it
+        // in memory doesn't work on every PC.
         private static void PlaceIcon(string gameFolder, string targetDir, byte[] bc1, Action<string> onProgress)
         {
             if (string.IsNullOrEmpty(gameFolder) || !File.Exists(RadioIconPatcher.ArchivePath(gameFolder))) return;
             onProgress?.Invoke("Checking the station's radio-wheel icon...");
-            RadioIconPatcher.PlaceRadioIcon(gameFolder, bc1);
+            if (!RadioIconPatcher.PlaceIcons(gameFolder, bc1)) throw new InvalidDataException(Strings.T("MsgWkttNoCopy"));
         }
 
         public static void SaveStationAppearance(string gameFolder, string targetDir, string stationName, string customPngPath, Action<string> onProgress, bool resetToDefault = false)
@@ -298,6 +299,16 @@ namespace ViceWaveStudio.Core
             Directory.CreateDirectory(stationDir);
             string iniPath = Path.Combine(stationDir, "station.ini");
             File.WriteAllText(iniPath, $"# ViceWave station name (up to 95 UTF-8 bytes)\r\nName={cleanName}\r\n", new UTF8Encoding(false));
+
+            // The window that changes the name and logo later on.
+            string picker = ResolvePayloadFile(Path.Combine("ViceWaveStation", "files", "editor.ps1"), Path.Combine("installer", "ViceWaveStation", "files", "editor.ps1"));
+            if (picker != null)
+            {
+                string from = Path.GetDirectoryName(Path.GetDirectoryName(picker));
+                Directory.CreateDirectory(Path.Combine(stationDir, "files"));
+                foreach (string name in new[] { "Change name and logo.bat", "README.txt", Path.Combine("files", "editor.ps1"), Path.Combine("files", "default-logo.png") })
+                    if (File.Exists(Path.Combine(from, name))) File.Copy(Path.Combine(from, name), Path.Combine(stationDir, name), true);
+            }
 
             string defaultPng = ResolvePayloadFile(Path.Combine("ViceWaveStation", "logo.png"), Path.Combine("installer", "ViceWaveStation", "logo.png"), Path.Combine("assets", "SpotifyRadioLogo.png"));
             string defaultBc1 = ResolvePayloadFile(Path.Combine("assets", "SpotifyRadioLogo.bc1"), Path.Combine("installer", "assets", "SpotifyRadioLogo.bc1"));
@@ -315,6 +326,7 @@ namespace ViceWaveStudio.Core
             }
             else if (!string.IsNullOrEmpty(customPngPath) && File.Exists(customPngPath))
             {
+                RadioIconPatcher.LoadIconAsBc1(customPngPath);   // says what is wrong with it before anything changes
                 if (!string.Equals(Path.GetFullPath(customPngPath), Path.GetFullPath(targetPng), StringComparison.OrdinalIgnoreCase))
                     File.Copy(customPngPath, targetPng, true);
                 if (defaultPng != null && File.Exists(defaultPng) && Sha256File(targetPng) == Sha256File(defaultPng) && defaultBc1 != null)
@@ -325,8 +337,11 @@ namespace ViceWaveStudio.Core
             else
             {
                 if (!File.Exists(targetPng) && defaultPng != null) File.Copy(defaultPng, targetPng, true);
+                bc1 = null;
                 if (File.Exists(targetPng) && defaultPng != null && Sha256File(targetPng) != Sha256File(defaultPng))
-                    bc1 = RadioIconPatcher.LoadIconAsBc1(targetPng);
+                    try { bc1 = RadioIconPatcher.LoadIconAsBc1(targetPng); }
+                    catch (InvalidDataException) { }   // ViceWave doesn't use a logo that breaks the rules either
+                if (bc1 != null) { }
                 else if (defaultBc1 != null)
                     bc1 = File.ReadAllBytes(defaultBc1);
                 else
@@ -356,17 +371,10 @@ namespace ViceWaveStudio.Core
             if (helperSrc != null)
                 AtomicInstallFile(helperSrc, Path.Combine(cleanTarget, "server-library.mjs"), false);
 
-            string idxSource = ResolvePayloadFile(Path.Combine("data", "custom-index.lsix"), Path.Combine("installer", "data", "custom-index.lsix"));
-            if (idxSource != null)
-            {
-                onProgress?.Invoke("Installing Game Mixer packet index...");
-                string idxDest = edition == ViceWaveEdition.Kerosene
-                    ? Path.Combine(cleanTarget, "Kerosene", "addons", "local.pranav.spotify-radio", "custom-index.lsix")
-                    : Path.Combine(cleanTarget, "ViceWaveData", "custom-index.lsix");
-                Directory.CreateDirectory(Path.GetDirectoryName(idxDest));
-                if (!File.Exists(idxDest) || new FileInfo(idxDest).Length < new FileInfo(idxSource).Length)
-                    AtomicInstallFile(idxSource, idxDest, false);
-            }
+            // Game Mixer's packet index was a file of 24 MB. Since 2.1 what it needs is built in, so the old one goes.
+            foreach (string folder in new[] { Path.Combine(cleanTarget, "Kerosene", "addons", "local.pranav.spotify-radio"), Path.Combine(cleanTarget, "ViceWaveData") })
+                foreach (string index in new[] { "custom-index.lsix", "custom-index.dat" })
+                    try { File.Delete(Path.Combine(folder, index)); } catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
 
             Directory.CreateDirectory(Path.Combine(parentDir, "ViceWaveTools"));
 
@@ -705,7 +713,9 @@ namespace ViceWaveStudio.Core
                     }
                 }
             }
-            return !string.IsNullOrEmpty(gameFolder) && RadioIconPatcher.RestoreRadioIcon(gameFolder);
+            if (string.IsNullOrEmpty(gameFolder)) return false;
+            bool station = RadioIconPatcher.RestoreStationPicture(gameFolder);
+            return RadioIconPatcher.RestoreRadioIcon(gameFolder) || station;
         }
     }
 }

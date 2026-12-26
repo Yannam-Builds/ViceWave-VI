@@ -24,10 +24,26 @@ constexpr uint32_t kBytes = kSide * kSide / 2;               // BC1
 // WKTT's logo (0x1F5A153C36033D58) in the stock data\ttdb\ui\ttdb_ui.ttpf of build 1.0.2.1: 5,850 bytes in 6,912 of room.
 constexpr uint64_t kOffset = 104080640;
 constexpr uint32_t kStored[] = {5850, 6912};
+// For a station of ViceWave's own: a test picture of four stripes in the same file, 256 x 256 with one mip, in two pieces.
+// KERO Radio (Kerosene) uses the one of four triangles.
+constexpr uint64_t kSpare = 0xDDC56A09B8ED7C0Eull;
+struct Piece { uint64_t offset; uint32_t stored, padding, blocks; };
+constexpr Piece kSpareAt[] = {{728586240, 256, 185, 1024}, {728586496, 256, 151, 4096}};
+// Setup writes the logo there as well, for where it can't be swapped, always in the same room (installer-radio-icon.mjs).
+constexpr Piece kSpareSet[] = {{728586240, 8448, 245, 1024}, {728586240 + 8448, 33024, 245, 4096}};
+// Setup before 2.1 wrote ViceWave's logo over WKTT's in the game's file. It takes this much more room, and all after it moved.
+constexpr uint64_t kPatched = 8704;
+constexpr uint16_t kLayout[] = {
+#include "station_icon_layout.inl"
+};
+static_assert(std::size(kLayout) == 1024 + 4096);
 
 BOOL (*g_remove)(int) = nullptr;
 HANDLE g_thread = nullptr;
-std::array<std::atomic<int>, 2> g_swaps{};
+std::array<std::atomic<int>, 12> g_swaps{};
+std::vector<uint8_t> g_wktt;                  // the logo as WKTT's picture is kept
+std::atomic<bool> g_own{false};               // the spare picture is the logo
+int (*g_add)(const char*, uint64_t, uint32_t, uint32_t, const void*) = nullptr;
 int (*g_reads)(int) = nullptr;
 std::mutex g_logLock;
 std::string g_said;
@@ -50,15 +66,17 @@ uint32_t blockAt(uint32_t x, uint32_t y) {
 uint16_t pack(const uint8_t* p) { return uint16_t((p[0] >> 3) << 11 | (p[1] >> 2) << 5 | p[2] >> 3); }
 std::array<int, 3> unpack(uint16_t c) { return {(c >> 11 & 31) * 255 / 31, (c >> 5 & 63) * 255 / 63, (c & 31) * 255 / 31}; }
 
-std::vector<uint8_t> encode(const std::vector<uint8_t>& rgba) {
-    std::vector<uint8_t> out(kBytes);
-    for (int by = 0; by < kBlocks; ++by) for (int bx = 0; bx < kBlocks; ++bx) {
+// Row by row, without the weaving, for any square size
+std::vector<uint64_t> encodePlain(const std::vector<uint8_t>& rgba, int side) {
+    const int blocks = side / 4;
+    std::vector<uint64_t> out(size_t(blocks) * blocks);
+    for (int by = 0; by < blocks; ++by) for (int bx = 0; bx < blocks; ++bx) {
         const uint8_t* texel[16];
         int darkest = 1 << 30, brightest = -1;
         uint16_t low = 0, high = 0;
         bool clear = false;
         for (int i = 0; i < 16; ++i) {
-            const uint8_t* p = texel[i] = &rgba[size_t((by * 4 + i / 4) * kSide + bx * 4 + i % 4) * 4];
+            const uint8_t* p = texel[i] = &rgba[size_t((by * 4 + i / 4) * side + bx * 4 + i % 4) * 4];
             if (p[3] < 128) { clear = true; continue; }
             const int light = 2 * p[0] + 4 * p[1] + p[2];
             if (light < darkest) { darkest = light; low = pack(p); }
@@ -85,12 +103,59 @@ std::vector<uint8_t> encode(const std::vector<uint8_t>& rgba) {
             }
             picks |= pick << (2 * i);
         }
-        uint8_t* to = &out[size_t(blockAt(uint32_t(bx), uint32_t(by))) * 8];
-        std::memcpy(to, &c0, 2);
-        std::memcpy(to + 2, &c1, 2);
-        std::memcpy(to + 4, &picks, 4);
+        out[size_t(by) * blocks + bx] = uint64_t(c0) | uint64_t(c1) << 16 | uint64_t(picks) << 32;
     }
     return out;
+}
+std::vector<uint8_t> encode(const std::vector<uint8_t>& rgba) {   // as WKTT's picture is kept
+    const auto plain = encodePlain(rgba, kSide);
+    std::vector<uint8_t> out(kBytes);
+    for (uint32_t y = 0; y < uint32_t(kBlocks); ++y) for (uint32_t x = 0; x < uint32_t(kBlocks); ++x)
+        std::memcpy(&out[size_t(blockAt(x, y)) * 8], &plain[size_t(y) * kBlocks + x], 8);
+    return out;
+}
+// As the spare one is kept: the picture, then the same at half the size, both woven into its two pieces.
+std::vector<uint64_t> encodeSpare(const std::vector<uint8_t>& rgba) {
+    constexpr int half = kSide / 2;
+    std::vector<uint8_t> small_(size_t(half) * half * 4);
+    for (int y = 0; y < half; ++y) for (int x = 0; x < half; ++x) for (int k = 0; k < 4; ++k) {
+        const auto at = [&](int dx, int dy) { return int(rgba[size_t((y * 2 + dy) * kSide + x * 2 + dx) * 4 + k]); };
+        small_[size_t(y * half + x) * 4 + k] = uint8_t((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4);
+    }
+    auto blocks = encodePlain(rgba, kSide);
+    const auto mip = encodePlain(small_, half);
+    blocks.insert(blocks.end(), mip.begin(), mip.end());
+    std::vector<uint64_t> out(std::size(kLayout));
+    for (size_t i = 0; i < out.size(); ++i) out[i] = kLayout[i] < blocks.size() ? blocks[kLayout[i]] : 0;
+    return out;
+}
+bool swapIn(uint64_t offset, uint32_t stored, const void* bytes, size_t size) {
+    const int id = g_add ? g_add("ttdb_ui.ttpf", offset, stored, uint32_t(size), bytes) : 0;
+    if (id <= 0) return false;
+    for (auto& swap : g_swaps) if (int none = 0; swap.compare_exchange_strong(none, id)) return true;
+    return false;
+}
+bool swapWktt() {
+    bool ok = !g_wktt.empty();
+    for (const uint32_t stored : kStored) ok = ok && swapIn(kOffset, stored, g_wktt.data(), g_wktt.size());
+    return ok;
+}
+bool swapSpare() {
+    if (g_rgba.empty()) return false;
+    const auto blocks = encodeSpare(g_rgba);
+    size_t at = 0;
+    bool ok = true;
+    for (const Piece& p : kSpareAt) {
+        for (const uint64_t moved : {uint64_t(0), kPatched}) for (const uint32_t stored : {p.stored, p.stored - p.padding})
+            ok = ok && swapIn(p.offset + moved, stored, &blocks[at], size_t(p.blocks) * 8);
+        at += p.blocks;
+    }
+    at = 0;
+    for (const Piece& p : kSpareSet) {
+        for (const uint32_t stored : {p.stored, p.stored - p.padding}) ok = ok && swapIn(p.offset, stored, &blocks[at], size_t(p.blocks) * 8);
+        at += p.blocks;
+    }
+    return ok;
 }
 
 std::vector<uint8_t> decode(const std::vector<uint8_t>& bytes) {   // the built-in logo is only there as the game keeps it
@@ -116,6 +181,10 @@ std::vector<uint8_t> decode(const std::vector<uint8_t>& bytes) {   // the built-
     return out;
 }
 
+// The rules for a logo of your own, the same as in ViceWaveStation\files\editor.ps1.
+constexpr UINT kLogoLeast = 256, kLogoMost = 2048;
+constexpr ULONGLONG kLogoBytes = 5ull * 1024 * 1024;
+
 std::vector<uint8_t> fromPicture(const std::wstring& file) {
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICBitmapDecoder> decoder;
@@ -123,9 +192,16 @@ std::vector<uint8_t> fromPicture(const std::wstring& file) {
     ComPtr<IWICBitmapScaler> scale;
     ComPtr<IWICFormatConverter> convert;
     std::vector<uint8_t> rgba(size_t(kSide) * kSide * 4);
+    WIN32_FILE_ATTRIBUTE_DATA about{};
+    GUID kind{};
+    UINT width = 0, height = 0;
+    if (!file.empty() && GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &about) &&
+        (ULONGLONG(about.nFileSizeHigh) << 32 | about.nFileSizeLow) > kLogoBytes) return {};
     if (file.empty() || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
         FAILED(wic->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) ||
-        FAILED(decoder->GetFrame(0, &frame)) || FAILED(wic->CreateBitmapScaler(&scale)) ||
+        FAILED(decoder->GetContainerFormat(&kind)) || kind != GUID_ContainerFormatPng ||
+        FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&width, &height)) || width != height ||
+        width < kLogoLeast || width > kLogoMost || FAILED(wic->CreateBitmapScaler(&scale)) ||
         FAILED(scale->Initialize(frame.Get(), kSide, kSide, WICBitmapInterpolationModeFant)) || FAILED(wic->CreateFormatConverter(&convert)) ||
         FAILED(convert->Initialize(scale.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) ||
         FAILED(convert->CopyPixels(nullptr, kSide * 4, UINT(rgba.size()), rgba.data()))) return {};
@@ -159,10 +235,14 @@ std::string takeLog() {
 // only runs once they are. No std::thread: one that nobody stopped would end the whole game as it closes.
 void start() {
     if (g_thread) return;
+    {
+        const HMODULE vh = GetModuleHandleW(L"ViceHook.dll");
+        g_own = vh && GetProcAddress(vh, "radioStationAdd") && GetProcAddress(vh, "radioStationIcon") && GetProcAddress(vh, "textureSwapAdd");
+    }
     g_thread = CreateThread(nullptr, 0, [](void*) -> DWORD {
         const HMODULE vh = GetModuleHandleW(L"ViceHook.dll");
         using AddFn = int (*)(const char*, uint64_t, uint32_t, uint32_t, const void*);
-        const auto add = vh ? reinterpret_cast<AddFn>(reinterpret_cast<void*>(GetProcAddress(vh, "textureSwapAdd"))) : nullptr;
+        g_add = vh ? reinterpret_cast<AddFn>(reinterpret_cast<void*>(GetProcAddress(vh, "textureSwapAdd"))) : nullptr;
         g_remove = vh ? reinterpret_cast<BOOL (*)(int)>(reinterpret_cast<void*>(GetProcAddress(vh, "textureSwapRemove"))) : nullptr;
         g_reads = vh ? reinterpret_cast<int (*)(int)>(reinterpret_cast<void*>(GetProcAddress(vh, "textureSwapReads"))) : nullptr;
         wchar_t path[MAX_PATH]{};
@@ -174,23 +254,33 @@ void start() {
         const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
         g_rgba = fromPicture(logo);
         const bool own = !g_rgba.empty();
-        const auto bytes = own ? encode(g_rgba) : builtIn();
-        if (!own) g_rgba = decode(bytes);
+        g_wktt = own ? encode(g_rgba) : builtIn();
+        if (!own) g_rgba = decode(g_wktt);
+        if (!own && !logo.empty())
+            say("vicewave: station icon: logo.png isn't used: it has to be a square PNG, 256 to 2048 pixels a side and at most 5 MB");
         if (com) CoUninitialize();
         g_drawn = true;
-        if (!add || !g_remove) {
+        if (!g_add || !g_remove) {
             if (!vise::here()) say("vicewave: station icon: this ViceHook can't swap textures (0.25.0 and newer can); using the game file's");
             return 0;
         }
-        bool ok = !bytes.empty();
-        for (size_t i = 0; ok && i < std::size(kStored); ++i) {
-            g_swaps[i] = add("ttdb_ui.ttpf", kOffset, kStored[i], kBytes, bytes.data());
-            ok = g_swaps[i] != 0;
-        }
+        // WKTT keeps its own picture as long as ViceWave can have a station beside it.
+        const bool ok = g_own ? swapSpare() : swapWktt();
         say(!ok ? "vicewave: station icon: the swap was refused (ViceHook.log says why)" :
             own ? "vicewave: station icon: your logo is ready in memory" : "vicewave: station icon: ViceWave's logo is ready in memory");
         return 0;
     }, nullptr, 0, nullptr);
+}
+uint64_t picture() { return g_own ? kSpare : kAsset; }
+void takeWktts() {
+    if (g_thread) WaitForSingleObject(g_thread, INFINITE);
+    if (!g_own.exchange(false)) return;
+    if (g_picture) {
+        vise::call(vise::PictureBind, uint64_t(kSpare), uint64_t(0));
+        vise::call(vise::PictureBind, uint64_t(kAsset), g_picture);
+    }
+    for (auto& swap : g_swaps) if (const int id = swap.exchange(0); id && g_remove) g_remove(id);
+    if (g_add && !swapWktt()) say("vicewave: station icon: the swap was refused (ViceHook.log says why)");
 }
 void tick(unsigned long long now) {
     if (g_picture || g_tries >= 60 || !g_drawn || g_rgba.empty() || now < g_nextTry) return;
@@ -200,7 +290,7 @@ void tick(unsigned long long now) {
     uint64_t picture = 0;
     int how = vise::call(vise::PictureRgba, "vicewave_station", uint32_t(kSide), uint32_t(kSide), static_cast<const uint8_t*>(g_rgba.data()),
         g_rgba.size(), &picture);
-    if (how == vise::kOk && picture) how = vise::call(vise::PictureBind, uint64_t(kAsset), picture);
+    if (how == vise::kOk && picture) how = vise::call(vise::PictureBind, station_icon::picture(), picture);
     if (how == vise::kOk && picture) {
         g_picture = picture;
         say("vicewave: station icon: shown through VISE");
@@ -215,7 +305,7 @@ int reads() {
 void stop() {
     if (g_thread) { WaitForSingleObject(g_thread, INFINITE); CloseHandle(g_thread); g_thread = nullptr; }
     if (g_picture) {
-        vise::call(vise::PictureBind, uint64_t(kAsset), uint64_t(0));
+        vise::call(vise::PictureBind, picture(), uint64_t(0));
         vise::call(vise::PictureRelease, g_picture);
     }
     g_picture = g_nextTry = 0;

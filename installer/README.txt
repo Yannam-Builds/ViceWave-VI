@@ -1,4 +1,4 @@
-ViceWave 2.0.5
+ViceWave 2.1.0
 ==============
 
 REQUIREMENTS: READ THIS FIRST
@@ -20,10 +20,9 @@ REQUIREMENTS: READ THIS FIRST
   panel over the phone.
 - YouTube downloads need yt-dlp, FFmpeg and QuickJS. Setup downloads them for
   you: 139 MB, and 131 MB of space (290 MB free while it installs).
-- Spotify, a browser or another app: nothing to set up. ViceWave moves the
-  app to a spare Windows sound output by itself and puts it back when you
-  pause or quit. Your PC only has to have a spare one, such as a monitor
-  with sound or a virtual cable. Local Files doesn't need it.
+- Spotify, a browser or another app: nothing to set up. ViceWave turns
+  the app down so far that you can't hear it, plays it in the game instead,
+  and gives it its volume back when you pause or quit.
 
 SETUP
 =====
@@ -35,7 +34,7 @@ SETUP
 4. Check what it found and confirm. Old radio add-ons go to a backup.
 5. Start the game, open Kerosene > Addons > ViceWave and switch on Enabled.
    Standalone and VISE have their own menu: Ctrl+F7, or RB + D-pad down.
-6. Tune a car to Vice Spotify (it takes WKTT's place) and play something.
+6. Tune a car to Vice Spotify and play something.
 
 To play your own files, open ViceWave on the in-game phone and pick your
 folder under Apps > Settings > Music.
@@ -80,10 +79,10 @@ Out of the wheel: hold the right stick in, then X previous, B next, A volume.
 Audio
 -----
 Player starts on Any Music: whatever plays on Windows (Spotify, Spotifast,
-YouTube in a browser, VLC...). Auto-Route App Audio is on by default:
-ViceWave automatically routes your music app to an unused silent Windows
-output while Vice Spotify plays and restores it on pause or exit. No manual
-Volume Mixer setup is needed when you have a second output device.
+YouTube in a browser, VLC...). Auto-Route App Audio and
+Quiet Capture are on by default: your music app is turned down so far that
+you only hear it in the game, and gets its volume back on pause or exit.
+With Quiet Capture off it is moved to a spare Windows sound output instead.
 
 For your own files choose Local Files. Local Files supports gapless
 playback, equal-power crossfade (0-8 s under Music Library > Crossfade),

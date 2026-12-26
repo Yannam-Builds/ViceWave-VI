@@ -233,21 +233,10 @@ export function testSignIn(mods) {
     return { ok: result.status === 0 && !error, title: (result.stdout || '').trim(), error };
 }
 
-// ---- Game Mixer packet index ----------------------------------------------------------------------------------------
-
-// Game Mixer uses packet fingerprints (files\data\custom-index.lsix, built from audio.rpf by tools\build_index.py)
-// alongside live station stream ownership. It goes in the add-on's Kerosene data folder; a fuller copy already there
-// is kept.
-export function installMixerIndex(mods, edition = 'kerosene') {
-    const source = fileURLToPath(new URL('./data/custom-index.lsix', import.meta.url));
-    if (!fs.existsSync(source)) return 'not in this ZIP';
-    const target = path.join(edition !== 'kerosene' ? path.join(mods, 'ViceWaveData') : path.dirname(valuesFile(mods)), 'custom-index.lsix');
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    if (fs.existsSync(target) && fs.statSync(target).size >= fs.statSync(source).size) return 'kept the one already installed';
-    const stage = target + '.installing';
-    fs.copyFileSync(source, stage);
-    fs.renameSync(stage, target);
-    return 'installed';
+// Game Mixer's packet index was a file of 24 MB beside the add-on. Since 2.1 what it needs is built in, so the old one goes.
+export function dropMixerIndex(mods) {
+    for (const folder of [path.join(mods, 'ViceWaveData'), path.dirname(valuesFile(mods))])
+        for (const name of ['custom-index.lsix', 'custom-index.dat']) fs.rmSync(path.join(folder, name), { force: true });
 }
 
 // ---- Local Files music folder ------------------------------------------------------------------------------------

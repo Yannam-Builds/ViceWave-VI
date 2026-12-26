@@ -4,7 +4,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { printBanner, terminal } from './installer-banner.mjs';
-import { dropIconCopies, installRadioIcon, keepOriginalIcon, restoreRadioIcon, loadCustomIcon } from './installer-radio-icon.mjs';
+import { placeIcons, restoreRadioIcon, loadCustomIcon } from './installer-radio-icon.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import * as extras from './installer-extras.mjs';
 import { importTools, installTools, installViceHook, missingTools, needed, newerDownloader, toolSpace, newest, olderThan, startedAs, viceHookDetails } from './official.mjs';
@@ -319,9 +319,12 @@ export function stationAppearance(mods) {
     const name = ini.match(/^[ \t]*Name=[ \t]*([^\r\n]*?)[ \t]*$/im)?.[1];
     if (!name || Buffer.byteLength(name, 'utf8') > 95 || /[\x00-\x1f\x7f~]/.test(name))
         throw new Error('Set Name= to a station name of up to 95 UTF-8 bytes without control characters or tildes in ' + config.source);
-    const texture = fs.readFileSync(artwork.source).equals(fs.readFileSync(defaultImage))
-        ? undefined : loadCustomIcon(artwork.source);
-    return { folder, files, name, texture };
+    let texture, problem = '';
+    if (!fs.readFileSync(artwork.source).equals(fs.readFileSync(defaultImage))) {
+        try { texture = loadCustomIcon(artwork.source); }
+        catch (error) { problem = error.message; }   // ViceWave doesn't use it either and shows its own logo
+    }
+    return { folder, files, name, texture, problem };
 }
 
 export function saveStationAppearance(appearance) {
@@ -331,29 +334,23 @@ export function saveStationAppearance(appearance) {
         if (source !== target && !fs.existsSync(target))
             fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
     }
+    for (const name of ['Change name and logo.bat', 'README.txt', 'files'])   // the window that changes them
+        fs.cpSync(path.join(stationTemplate, name), path.join(appearance.folder, name), { recursive: true });
 }
 
-// The station's icon goes into the game's file: swapping it in memory doesn't work on every PC. The original is kept in a small
-// file, and the 845 MB copies of older setups go. Null when no such copy was made for it.
-export function placeIcon(game, mods, texture) {
-    let kept = false;
-    try { kept = keepOriginalIcon(game); } catch {}
-    const changed = installRadioIcon(game, texture);
-    if (kept) {
-        if (changed) fs.rmSync(changed.backup, { force: true });
-        dropIconCopies(game);
-        return null;
-    }
-    // A copy of the game's file is kept once, not again at every change of the icon.
-    if (changed && !changed.backup.endsWith('.spotify-radio-v08-vicewave.previous')) { fs.unlinkSync(changed.backup); return null; }
-    return changed;
+// WKTT gets its own logo back, and the station's picture goes where the game shows it for ViceWave's own station: swapping it in
+// memory doesn't work on every PC. What was there is kept in small files beside the game's.
+export function placeIcon(game, mods, texture, onProgress = () => {}) {
+    if (placeIcons(game, texture) === 'missing')
+        onProgress('WKTT still shows a ViceWave logo: no copy of its own is left. Get the original data\\ttdb\\ui\\ttdb_ui.ttpf again, then run setup.');
+    return null;
 }
 
 export function install(game, mods, source, onProgress = () => {}, icon = { mode: 'vicewave' }, name = addon) {
     onProgress("Checking the station's radio-wheel icon…");
     let changed = null;
     try {
-        if (icon.mode === 'vicewave' || icon.mode === 'custom') changed = placeIcon(game, mods, icon.texture);
+        if (icon.mode === 'vicewave' || icon.mode === 'custom') changed = placeIcon(game, mods, icon.texture, onProgress);
         else if (icon.mode === 'restore') changed = restoreRadioIcon(game);
     } catch (error) { onProgress('The radio-wheel icon stays as it is: ' + error.message); }   // the music doesn't need it
     try {
@@ -549,6 +546,7 @@ async function main() {
             }
         }
         const appearance = stationAppearance(mods);
+        if (appearance.problem) ui.note("Your logo.png isn't used: " + appearance.problem);
         if (stationOnly) {
             if (!Object.values(files).some(name => fs.existsSync(path.join(mods, name)))) throw new Error('ViceWave is not installed in ' + mods);
             ui.section('Update station artwork');
@@ -557,8 +555,7 @@ async function main() {
             ui.note('This icon is shared by builds using the same game folder.');
             if (!/^y(?:es)?$/i.test(await answer('Apply station appearance? [y/N]'))) return;
             saveStationAppearance(appearance);
-            const changed = placeIcon(found.game, mods, appearance.texture);
-            if (changed) ui.row('Icon backup', changed.backup);
+            placeIcon(found.game, mods, appearance.texture, ui.progress);
             savePaths(chosen.gameInput, chosen.buildInput);
             ui.note('Station appearance is ready for the next launch.');
             return;
@@ -616,7 +613,7 @@ async function main() {
         savePaths(chosen.gameInput, chosen.buildInput);
 
         extras.prepareImportFolder(mods);
-        ui.row('Game Mixer', 'packet index ' + extras.installMixerIndex(mods, edition));
+        extras.dropMixerIndex(mods);
 
         ui.section('Local Files');
         const music = extras.musicFolder(mods, edition);
@@ -632,12 +629,12 @@ async function main() {
 
         ui.section('Ready to play');
         ui.row('Open', edition === 'kerosene' ? 'Kerosene > Addons > ViceWave, switch on Enabled' : 'its menu with Ctrl+F7, or RB + D-pad down');
-        ui.row('Tune', appearance.name + ' (it takes WKTT\'s place on the wheel).');
+        ui.row('Tune', appearance.name + ' on the radio wheel, next to WKTT.');
         ui.section('Audio routing');
         ui.note('Player starts on Any Music: whatever plays on Windows (Spotify, YouTube, VLC...).');
         ui.note('Auto-Route App Audio is on by default: ViceWave moves your music app to an unused output while playing and restores it on pause or exit.');
         ui.note('For your own files and YouTube imports, set Player to Local Files: the Music Folder is set.');
-        ui.note('Change the station name or logo: edit ViceWaveStation in the target folder, then run "Update Station Artwork.bat".');
+        ui.note('Change the station name or logo: run "Change name and logo.bat" in the ViceWaveStation folder there.');
     } finally {
         prompts.close();
     }

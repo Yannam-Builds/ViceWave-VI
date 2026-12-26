@@ -36,8 +36,10 @@ float loudness();
 void feedGame(bool push, bool mute);
 std::size_t readGame(float* out, std::size_t frames);   // 48 kHz stereo float frames (-1..1); one reader only
 float gameDepth();                                      // seconds of audio waiting for the game
-float gameRate();                                       // current drift-compensation playback rate (~1.0)
+float gameRate();
+unsigned gameJumps();   // skips ahead since the start                                       // current drift-compensation playback rate (~1.0)
 void setAutoRoute(bool enabled);                        // automatically move desktop music apps off default speakers
+void setQuietCapture(bool enabled);                     // turn the app down where it plays instead of moving it
 void restoreAutoRoute();                                // restore any auto-routed app immediately (e.g. when disabled)
 void restoreAutoRouteImmediate();                       // synchronous emergency restore (safe on WM_CLOSE / process exit)
 void setExitPauseCallback(void (*fn)());                // optional hook run right before exit restore to pause playing music

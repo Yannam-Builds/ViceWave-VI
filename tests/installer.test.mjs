@@ -7,30 +7,35 @@ import path from 'node:path';
 import { detectBuildName, discover, inspect, installAddon, findOldAddons, backupOldAddons, placeIcon, restoreOldAddons } from '../installer/installer-menu.mjs';
 import { keroseneTarget } from '../installer/installer-extras.mjs';
 import { uninstallPlan, uninstall, buildReport, iconFiles } from '../installer/installer-tools.mjs';
-import { installRadioIcon, radioIconMatches, stockSlot } from '../installer/installer-radio-icon.mjs';
+import { installRadioIcon, placeStationPicture, radioIconMatches, stationPicture, stationPieces, stockSlot } from '../installer/installer-radio-icon.mjs';
 import { forget, importTools, installTools, missingTools, olderThan, toolSpace, readRelease, replaceFile, source, startedAs, viceHookDetails, withPackage } from '../installer/official.mjs';
 import { cookiesFile, iniValue, keepNewerViceHook, setMusicFolder, setSignIn, signInState, musicFolder } from '../installer/installer-extras.mjs';
 import { deflateSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 
-// The smallest texture archive with a WKTT logo in it that setup accepts; the last block is the game's own business.
+// The smallest texture archive with a WKTT logo and the station's test picture in it that setup accepts; the last block is the
+// game's own business.
+const stripes = [Buffer.alloc(8192, 5), Buffer.alloc(32768, 6)];
 function archiveWith(logo, rest) {
     const pad = bytes => Buffer.concat([bytes, Buffer.alloc((256 - bytes.length % 256) % 256)]);
-    const packed = deflateSync(logo), block = pad(packed), tail = pad(Buffer.from(rest));
-    const count = 4, metadata = 256;
-    const directory = Buffer.alloc(256);
+    const pieces = [logo, ...stripes].map(bytes => { const packed = deflateSync(bytes); return { packed, block: pad(packed), bytes: bytes.length }; });
+    const metadata = 256, directory = Buffer.alloc(256);
     directory.write('ETPF', 0, 'ascii');
-    directory.writeUInt32LE(1, 8);
-    directory.writeUInt32LE(0x103fc0ff, 16);
-    directory.writeUInt32LE(0x01200238, 20);
-    directory.writeBigUInt64LE(0x1f5a153c36033d58n, 32);
+    directory.writeUInt32LE(2, 8);
+    [[0x103fc0ff, 0x01200238, 0], [0x103fc0ff, 0x02200239, 0x20400008]].forEach((record, i) => record.forEach((word, k) => directory.writeUInt32LE(word, 16 + i * 16 + k * 4)));
+    directory.writeBigUInt64LE(0x1f5a153c36033d58n, 48);
+    directory.writeBigUInt64LE(0xddc56a09b8ed7c0en, 56);
     const at = (physical, virtual, slack = 0) => BigInt(slack) << 52n | BigInt(virtual / 4096) << 30n | 8n << 26n | BigInt(physical / 256);
-    const start = metadata + directory.length, next = start + block.length, size = next + tail.length;
+    const entries = [at(metadata, 4096 * 100)];
+    let physical = metadata + directory.length, virtual = 0;
+    for (const { packed, block, bytes } of pieces) { entries.push(at(physical, virtual, block.length - packed.length)); physical += block.length; virtual += bytes; }
+    const tail = pad(Buffer.from(rest));
+    entries.push(at(physical, virtual), at(physical + tail.length, virtual + 32768));
     const head = Buffer.alloc(256);
     head.write('RDS5', 0, 'ascii');
-    head.writeUInt32LE(count + 1, 4);
-    [at(metadata, 4096 * 100), at(start, 0, block.length - packed.length), at(next, 32768), at(size, 65536)].forEach((entry, i) => head.writeBigUInt64LE(entry, 24 + i * 8));
-    return Buffer.concat([head, directory, block, tail]);
+    head.writeUInt32LE(entries.length + 1, 4);
+    entries.forEach((entry, i) => head.writeBigUInt64LE(entry, 24 + i * 8));
+    return Buffer.concat([head, directory, ...pieces.map(piece => piece.block), tail]);
 }
 
 test('installs, updates, backs up the old add-on and refuses duplicate adapters', t => {
@@ -301,57 +306,74 @@ test('replaced files are kept, settings survive, and a linked folder still runs'
 const dllWith = (version, description = 'ViceHook, by 0x000NULL') => Buffer.concat(
     [['FileDescription', description], ['FileVersion', version]].map(([key, value]) => Buffer.from(key + '\0' + value + '\0\0', 'utf16le')));
 
-test('the game\'s icon file: our icon goes in, the original is kept in a small file, and no copy of the archive stays', t => {
+test('the game\'s picture file: WKTT gets its own logo back, the station\'s picture is ours, and uninstall puts the very same file back', t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vicewave-icon-test-'));
     const was = { ...stockSlot };
     t.after(() => { Object.assign(stockSlot, was); fs.rmSync(dir, {recursive: true, force: true}); });
     const mods = path.join(dir, 'runner', 'mods'), game = path.join(dir, 'game');
     fs.mkdirSync(mods, {recursive: true});
-    const { archive } = iconFiles(game), name = path.basename(archive), small = name + '.vicewave-original-icon';
+    const { archive } = iconFiles(game), name = path.basename(archive), small = name + '.vicewave-original-station';
     fs.mkdirSync(path.dirname(archive), {recursive: true});
     const files = () => fs.readdirSync(path.dirname(archive)).sort();
     // Bytes that don't pack, so an icon of ours takes another size than the game's own.
     const original = Buffer.from(Array.from({length: 32768}, (_, i) => i % 97 === 0 ? i * 31 >> 3 & 255 : 7)), ours = Buffer.alloc(32768, 9), other = Buffer.alloc(32768, 3);
-    const stock = archiveWith(original, 'the rest of the game');
+    const rest = 'the rest of the game', stock = archiveWith(original, rest);
     const stored = deflateSync(original).length;
     Object.assign(stockSlot, { start: 512, stored, room: Math.ceil(stored / 256) * 256 });
+    const shows = icon => stationPieces(icon).every((piece, n) => piece.equals(stationPicture(game)[n]));
+    const said = [];
+    const place = icon => placeIcon(game, mods, icon, line => said.push(line));
+    const clean = () => {
+        assert.equal(uninstall(uninstallPlan(game, mods)), true);
+        assert.ok(fs.readFileSync(archive).equals(stock), 'uninstall: the very same file');
+    };
 
+    // A new user: only the test picture changes, and always takes the same room.
     fs.writeFileSync(archive, stock);
     for (const icon of [ours, other, ours, ours]) {
-        assert.equal(placeIcon(game, mods, icon), null);
-        assert.ok(radioIconMatches(archive, icon));
+        place(icon);
+        assert.ok(radioIconMatches(archive, original) && shows(icon));
+        assert.equal(fs.statSync(archive).size, stock.length + 8448 + 33024 - 512);
+        assert.ok(fs.readFileSync(archive).includes(rest));
         assert.deepEqual(files(), [name, small]);
     }
-    assert.ok(fs.statSync(archive + '.vicewave-original-icon').size < 10000);
-    assert.equal(uninstall(uninstallPlan(game, mods)), true);
-    assert.ok(fs.readFileSync(archive).equals(stock), 'uninstall: the very same file');
+    assert.equal(placeStationPicture(game, ours), false);
+    clean();
     assert.deepEqual(files(), [name]);
 
-    // As 2.0.4 left it: patched, the original in a copy of the archive, and another copy.
-    fs.writeFileSync(archive + '.spotify-radio-v08-vicewave.previous', stock);
-    fs.writeFileSync(archive, archiveWith(ours, 'the rest of the game'));
-    fs.copyFileSync(archive, archive + '.vicewave-icon-1.previous');
-    assert.equal(placeIcon(game, mods, other), null);
-    assert.ok(radioIconMatches(archive, other));
+    // As 2.0.5 left it: patched, the original in the small file.
+    fs.writeFileSync(archive, archiveWith(ours, rest));
+    fs.writeFileSync(archive + '.vicewave-original-icon', stock.subarray(512, 512 + stockSlot.room));
+    place(ours);
+    assert.ok(radioIconMatches(archive, original) && shows(ours));
     assert.deepEqual(files(), [name, small]);
-    uninstall(uninstallPlan(game, mods));
-    assert.ok(fs.readFileSync(archive).equals(stock));
+    clean();
+
+    // As 2.0.4 left it: the original in a copy of the archive, and another copy.
+    fs.writeFileSync(archive + '.spotify-radio-v08-vicewave.previous', stock);
+    fs.writeFileSync(archive, archiveWith(ours, rest));
+    fs.copyFileSync(archive, archive + '.vicewave-icon-1.previous');
+    place(other);
+    assert.ok(radioIconMatches(archive, original) && shows(other));
+    assert.deepEqual(files(), [name, small]);
+    clean();
 
     // Our copy isn't the original: it is found in the one an older Spotify Radio made, and that one is left there.
     fs.writeFileSync(archive + '.spotify-radio-original', stock);
-    fs.writeFileSync(archive + '.spotify-radio-v08-vicewave.previous', archiveWith(other, 'the rest of the game'));
-    fs.writeFileSync(archive, archiveWith(ours, 'the rest of the game'));
-    placeIcon(game, mods, ours);
+    fs.writeFileSync(archive + '.spotify-radio-v08-vicewave.previous', archiveWith(other, rest));
+    fs.writeFileSync(archive, archiveWith(ours, rest));
+    place(ours);
+    assert.ok(radioIconMatches(archive, original));
     assert.deepEqual(files(), [name, name + '.spotify-radio-original', small].sort());
-    fs.unlinkSync(archive + '.spotify-radio-original');
-    uninstall(uninstallPlan(game, mods));
-    assert.ok(fs.readFileSync(archive).equals(stock));
+    clean();
+    fs.rmSync(archive + '.spotify-radio-original');
+    assert.deepEqual(said, []);
 
-    // No original anywhere: what was there is kept, once.
-    fs.writeFileSync(archive, archiveWith(other, 'the rest of the game'));
-    assert.ok(placeIcon(game, mods, ours));
-    assert.equal(placeIcon(game, mods, other), null);
-    assert.deepEqual(files(), [name, name + '.spotify-radio-v08-vicewave.previous']);
+    // No copy of the original anywhere: WKTT stays as it is and setup says so, the station's picture still goes in.
+    fs.writeFileSync(archive, archiveWith(ours, rest));
+    place(ours);
+    assert.ok(radioIconMatches(archive, ours) && shows(ours));
+    assert.match(said.join(), /WKTT still shows/);
 });
 
 test('the three editions: each finds its own folder, and VISE\'s plugins folder is told apart', t => {

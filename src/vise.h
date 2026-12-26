@@ -8,7 +8,7 @@
 namespace vise {
 
 enum Call { AppAdd = 15, AppRemove = 16, PictureRelease = 34, PictureBind = 35, PhoneIsOpen = 39, PhoneRect = 40, AppPoll = 45,
-    PictureRgba = 71, OverlaySet = 77, kCalls };
+    PictureRgba = 71, TextSet = 74, TextClear = 75, OverlaySet = 77, kCalls };
 constexpr int kOk = 0, kUnavailable = 7;
 
 struct Table {

@@ -28,6 +28,7 @@
 #include <math.h>
 
 #include "media.h"
+#include "../audio/quiet_capture.h"
 
 using namespace winrt::Windows::Media::Control;
 using PS = GlobalSystemMediaTransportControlsSessionPlaybackStatus;
@@ -168,6 +169,11 @@ int appVolume(const std::wstring& key, int set) {
         if (FAILED(c2->GetProcessId(&pid)) || pid == 0 || pid == GetCurrentProcessId()) continue;
         const std::wstring name = processName(pid);
         if (name.empty() || ignoreSession(name) || name.rfind(key, 0) != 0) continue;
+        // Turned down by Quiet Capture: the volume you know it by, not the -80 dB in the mixer.
+        if (const float yours = quiet::volume(name + L".exe", set >= 0 ? float(set) / 100.f : -1.f); yours >= 0.f) {
+            if (found < 0) found = int(yours * 100.f + 0.5f);
+            continue;
+        }
         auto vol = c.try_as<ISimpleAudioVolume>();
         if (!vol) continue;
         if (set >= 0) vol->SetMasterVolume(float(set) / 100.f, nullptr);

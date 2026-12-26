@@ -29,6 +29,7 @@ inline constexpr uintptr_t vehicleRadioCanPlay = 0x51235f0;
 inline constexpr uintptr_t resolveRadioEntity = 0x350170, resolveEntityReceiver = 0x1be5130;
 inline std::atomic<uint64_t> uiAt{0};   // last radio wheel text update: the wheel is open
 inline std::atomic<bool> enabled{false};
+inline std::atomic<bool> extraStation{false};   // ViceWave has a station of its own: WKTT is just another one
 inline std::atomic<Channel> channel{Channel::Unknown};
 inline std::atomic<Power> power{Power::Unknown};
 inline std::atomic<unsigned> volume{100};
@@ -158,6 +159,7 @@ inline bool radioText(uintptr_t widget, uint32_t& name) {
 // Every label the WKTT slot can show: ours, older Spotify Radio / ViceWave names, and the
 // stock WKTT entries across the game's localization tables (list verified by ViceWave).
 inline bool stockWktt(const char* label) {
+    if (extraStation.load(std::memory_order_relaxed)) return false;
     constexpr const char* labels[]{
         "WKTT", "NSLV", "WKTT (Sabemos la verdad)", "~fo|FontName=$font7~WKTT~fo~",
         u8"\u6d1e\u82e5\u89c2\u706b", u8"\u771f\u76f8\u5927\u63ed\u79d8",

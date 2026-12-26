@@ -44,8 +44,9 @@
       <Directory Id="INSTALLFOLDER" Name="ViceWave">
         <Directory Id="PayloadFolder" Name="payload">
           <Directory Id="AssetsFolder" Name="assets" />
-          <Directory Id="DataFolder" Name="data" />
-          <Directory Id="StationFolder" Name="ViceWaveStation" />
+          <Directory Id="StationFolder" Name="ViceWaveStation">
+            <Directory Id="StationFilesFolder" Name="files" />
+          </Directory>
           <Directory Id="LicensesFolder" Name="licenses" />
         </Directory>
       </Directory>
@@ -87,20 +88,20 @@
       </Component>
     </ComponentGroup>
 
-    <ComponentGroup Id="DataComponents" Directory="DataFolder">
-      <Component Id="MixerIndex" Guid="D05064F2-84C5-4A07-E157-2D44150B1704">
-        <RegistryValue Root="HKCU" Key="Software\ViceWave\Components" Name="MixerIndex" Type="integer" Value="1" KeyPath="yes" />
-        <File Source="$(var.StageDir)\payload\data\custom-index.lsix" />
-        <RemoveFolder Id="CleanDataFolder" On="uninstall" />
-      </Component>
-    </ComponentGroup>
-
     <ComponentGroup Id="StationComponents" Directory="StationFolder">
       <Component Id="StationDefaults" Guid="E1617503-95D6-4B18-F268-3E55261C2805">
         <RegistryValue Root="HKCU" Key="Software\ViceWave\Components" Name="StationDefaults" Type="integer" Value="1" KeyPath="yes" />
         <File Source="$(var.StageDir)\payload\ViceWaveStation\station.ini" />
         <File Source="$(var.StageDir)\payload\ViceWaveStation\logo.png" />
+        <File Source="$(var.StageDir)\payload\ViceWaveStation\README.txt" />
+        <File Source="$(var.StageDir)\payload\ViceWaveStation\Change name and logo.bat" />
         <RemoveFolder Id="CleanStationFolder" On="uninstall" />
+      </Component>
+      <Component Id="StationEditor" Directory="StationFilesFolder" Guid="9C2D7B14-6E0A-4F35-8B71-5A40D6C3E921">
+        <RegistryValue Root="HKCU" Key="Software\ViceWave\Components" Name="StationEditor" Type="integer" Value="1" KeyPath="yes" />
+        <File Source="$(var.StageDir)\payload\ViceWaveStation\files\editor.ps1" />
+        <File Source="$(var.StageDir)\payload\ViceWaveStation\files\default-logo.png" />
+        <RemoveFolder Id="CleanStationFilesFolder" On="uninstall" />
       </Component>
     </ComponentGroup>
 
@@ -130,7 +131,6 @@
       <ComponentGroupRef Id="AppComponents" />
       <ComponentGroupRef Id="PayloadComponents" />
       <ComponentGroupRef Id="AssetsComponents" />
-      <ComponentGroupRef Id="DataComponents" />
       <ComponentGroupRef Id="StationComponents" />
       <ComponentGroupRef Id="LicensesComponents" />
       <ComponentGroupRef Id="ShortcutComponents" />

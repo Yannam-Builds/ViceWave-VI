@@ -553,6 +553,8 @@ public:
     std::mutex lock;                  // everything below
     std::condition_variable wake;
     std::thread worker, measurer, finder;
+    std::vector<std::thread> movers;       // removed songs on their way to another drive
+    std::atomic<bool> ended{false};
     bool quit = false;
 
     std::vector<Song> songs;
@@ -1296,8 +1298,11 @@ void stop() {
     if (g->finder.joinable()) g->finder.join();
     if (g->worker.joinable()) g->worker.join();
     if (g->measurer.joinable()) g->measurer.join();
+    g->ended = true;
+    for (auto& mover : g->movers) mover.join();
     delete g;
     g = nullptr;
+    song_info::begin();   // the phone's search asks through it too
 }
 
 void configure(const Settings& s) {
@@ -1505,7 +1510,20 @@ bool removeCurrent(const std::wstring& expected) {
     g->clearNext();
     g->dec.reset();   // let go of the file first
     g->repeatLeft = -1;
-    if (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_COPY_ALLOWED)) {
+    // To another drive it is a copy, which can take seconds: renamed first, so the list has let go of it, then moved in the background.
+    bool moved = MoveFileExW(from.c_str(), to.c_str(), 0) != FALSE;
+    if (!moved && GetLastError() == ERROR_NOT_SAME_DEVICE) {
+        const std::wstring aside = from + L".removing";
+        moved = MoveFileExW(from.c_str(), aside.c_str(), 0) != FALSE;
+        if (moved) g->movers.emplace_back([from, aside, to, ended = &g->ended] {
+            const auto step = [](LARGE_INTEGER, LARGE_INTEGER, LARGE_INTEGER, LARGE_INTEGER, DWORD, DWORD, HANDLE, HANDLE, void* e) -> DWORD {
+                return *static_cast<std::atomic<bool>*>(e) ? PROGRESS_CANCEL : PROGRESS_CONTINUE;   // the game is closing: don't hold it up
+            };
+            if (!MoveFileWithProgressW(aside.c_str(), to.c_str(), step, ended, MOVEFILE_COPY_ALLOWED))
+                MoveFileExW(aside.c_str(), from.c_str(), 0);   // back where it was
+        });
+    }
+    if (!moved) {
         say("couldn't move %s (error %lu)", utf8(from).c_str(), GetLastError());
         g->jump(g->at, g->heardPos(g->segs[si]));
         return false;

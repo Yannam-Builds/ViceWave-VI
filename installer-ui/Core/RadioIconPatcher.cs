@@ -97,73 +97,72 @@ namespace ViceWaveStudio.Core
             }
         }
 
-        private static LogoSlot FindLogo(FileStream fs)
+        // The file's index, and where to look a texture up in it.
+        private sealed class Archive
+        {
+            public byte[] Table;
+            public int Count;
+            public long Size;
+            public long Floor;
+            public byte[] Records;
+            public int Textures;
+            public ulong Entry(int i) => BitConverter.ToUInt64(Table, i * 8);
+            public uint[] Record(ulong hash)
+            {
+                for (int i = 0; i < Textures; i++)
+                    if (BitConverter.ToUInt64(Records, Textures * 16 + i * 8) == hash)
+                        return new[] { BitConverter.ToUInt32(Records, i * 16), BitConverter.ToUInt32(Records, i * 16 + 4), BitConverter.ToUInt32(Records, i * 16 + 8) };
+                return null;
+            }
+        }
+
+        private static Archive OpenArchive(FileStream fs)
         {
             byte[] header = ReadExact(fs, 0, 24);
-            string magic = Encoding.ASCII.GetString(header, 0, 4);
             uint count = BitConverter.ToUInt32(header, 4) - 1;
-            if (magic != "RDS5" || count < 2 || count > 100000)
+            if (Encoding.ASCII.GetString(header, 0, 4) != "RDS5" || count < 2 || count > 100000)
                 throw new InvalidDataException("Unsupported radio texture archive.");
-
-            byte[] table = ReadExact(fs, 24, (int)(count * 8));
-            ulong Entry(int idx) => BitConverter.ToUInt64(table, idx * 8);
-
-            long metadata = ((24L + table.Length + 255L) / 256L) * 256L;
+            var archive = new Archive { Table = ReadExact(fs, 24, (int)(count * 8)), Count = (int)count, Size = fs.Length };
+            long metadata = ((24L + archive.Table.Length + 255L) / 256L) * 256L;
             byte[] dictionary = ReadExact(fs, metadata, 16);
-            string dictMagic = Encoding.ASCII.GetString(dictionary, 0, 4);
             uint textures = BitConverter.ToUInt32(dictionary, 8);
-            if (dictMagic != "ETPF" || textures < 1 || textures > 100000)
+            if (Encoding.ASCII.GetString(dictionary, 0, 4) != "ETPF" || textures < 1 || textures > 100000)
                 throw new InvalidDataException("Unsupported radio texture dictionary.");
-
-            byte[] records = ReadExact(fs, metadata + 16, (int)(textures * 24));
-            long offset = -1;
-            for (int i = 0; i < textures; i++)
-            {
-                ulong hash = BitConverter.ToUInt64(records, (int)(textures * 16) + i * 8);
-                if (hash != StationHash) continue;
-                uint f0 = BitConverter.ToUInt32(records, i * 16);
-                uint f1 = BitConverter.ToUInt32(records, i * 16 + 4);
-                if (f0 != 0x103FC0FFu || f1 != 0x01200238u)
-                    throw new InvalidDataException("WKTT does not have the expected 256x256 BC1 layout.");
-                offset = (long)(BitConverter.ToUInt32(records, i * 16 + 8) & 0x1FFFFFu) * 4096L;
-                break;
-            }
-
-            long size = fs.Length;
-            if (Physical(Entry((int)count - 1)) != size)
+            archive.Textures = (int)textures;
+            archive.Records = ReadExact(fs, metadata + 16, (int)(textures * 24));
+            archive.Floor = metadata + 16 + archive.Records.Length;
+            if (Physical(archive.Entry(archive.Count - 1)) != archive.Size)
                 throw new InvalidDataException("Unexpected archive length.");
+            return archive;
+        }
 
-            for (int i = 0; i < count - 1; i++)
+        // The piece of the file that holds this part of the textures' memory.
+        private static LogoSlot SlotAt(FileStream fs, Archive archive, long offset, int bytes)
+        {
+            for (int i = 0; i < archive.Count - 1; i++)
             {
-                ulong current = Entry(i);
-                ulong next = Entry(i + 1);
-                if (Virtual(current) != offset || Virtual(next) != offset + TextureBytes) continue;
-
-                long start = Physical(current);
-                long end = Physical(next);
-                long length = end - start - (long)(current >> 52);
-                int codec = (int)((current >> 26) & 15UL);
-                if (codec != 8 || start < metadata + 16 + records.Length || end > size || length <= 0 || length > 65536)
-                    break;
-
-                byte[] inflated = ZlibInflate(ReadExact(fs, start, (int)length));
-                if (inflated.Length == TextureBytes)
+                ulong current = archive.Entry(i), next = archive.Entry(i + 1);
+                if (Virtual(current) != offset || Virtual(next) != offset + bytes) continue;
+                long start = Physical(current), end = Physical(next), length = end - start - (long)(current >> 52);
+                if (((current >> 26) & 15UL) != 8 || start < archive.Floor || end > archive.Size || length <= 0 || length > 65536) return null;
+                byte[] texture = ZlibInflate(ReadExact(fs, start, (int)length));
+                return texture.Length != bytes ? null : new LogoSlot
                 {
-                    return new LogoSlot
-                    {
-                        Table = table,
-                        Index = i,
-                        Start = start,
-                        End = end,
-                        Size = size,
-                        Texture = inflated,
-                        Stored = length,
-                        Raw = ReadExact(fs, start, (int)(end - start))
-                    };
-                }
-                break;
+                    Table = archive.Table, Index = i, Start = start, End = end, Size = archive.Size, Texture = texture, Stored = length,
+                    Raw = ReadExact(fs, start, (int)(end - start))
+                };
             }
-            throw new InvalidDataException("This game archive has no supported WKTT logo slot.");
+            return null;
+        }
+
+        private static LogoSlot FindLogo(FileStream fs)
+        {
+            var archive = OpenArchive(fs);
+            uint[] record = archive.Record(StationHash);
+            if (record != null && (record[0] != 0x103FC0FFu || record[1] != 0x01200238u))
+                throw new InvalidDataException("WKTT does not have the expected 256x256 BC1 layout.");
+            return (record == null ? null : SlotAt(fs, archive, (long)(record[2] & 0x1FFFFFu) * 4096L, TextureBytes))
+                ?? throw new InvalidDataException("This game archive has no supported WKTT logo slot.");
         }
 
         public static byte[] ReadRadioIcon(string archiveFile)
@@ -254,31 +253,193 @@ namespace ViceWaveStudio.Core
             return StockCopy(gameFolder) != null;
         }
 
-        // The icon goes into the game's file. The original is kept in the small file, and the copies of older setups go.
-        public static void PlaceRadioIcon(string gameFolder, byte[] bc1)
+        // ---- the station's own picture --------------------------------------------------------------------------------
+
+        // Since 2.1 ViceWave has a station of its own and WKTT keeps its logo. The station shows a test picture of four stripes that
+        // the game never uses, 256 x 256 with one mip, in two pieces. ViceHook or VISE puts the logo there in memory; where neither
+        // can, the game draws what is in its file, so setup writes the logo there too. The same as installer-radio-icon.mjs.
+        private const ulong SpareHash = 0xDDC56A09B8ED7C0EUL;
+        private static readonly int[] SparePieces = { 8192, 32768 };
+        private static string SpareFile(string gameFolder) => ArchivePath(gameFolder) + ".vicewave-original-station";
+
+        private static LogoSlot[] FindSpare(FileStream fs)
         {
-            bool kept = false;
-            try { kept = KeepOriginalIcon(gameFolder); } catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { }
-            string copy = InstallRadioIcon(gameFolder, bc1);
-            if (!kept) return;
-            if (!string.IsNullOrEmpty(copy) && File.Exists(copy)) { try { File.Delete(copy); } catch { } }
-            DropIconCopies(gameFolder);
+            var archive = OpenArchive(fs);
+            uint[] record = archive.Record(SpareHash);
+            if (record != null && record[0] == 0x103FC0FFu && record[1] == 0x02200239u)
+            {
+                long at = (long)(record[2] & 0x1FFFFFu) * 4096L;
+                LogoSlot first = SlotAt(fs, archive, at, SparePieces[0]), last = SlotAt(fs, archive, at + SparePieces[0], SparePieces[1]);
+                if (first != null && last != null && last.Index == first.Index + 1) return new[] { first, last };
+            }
+            throw new InvalidDataException("This game file has no picture to spare for the station.");
+        }
+        private static LogoSlot[] SpareIn(string file)
+        {
+            using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read)) return FindSpare(fs);
         }
 
-        public static string InstallRadioIcon(string gameFolder, byte[] replacementBc1)
+        // Packed without making it smaller, so the pieces always take the same room: ViceWave looks for them there (station_icon.cpp).
+        private static LogoSlot Store(byte[] bytes)
+        {
+            uint a = 1, b = 0;
+            foreach (byte value in bytes) { a = (a + value) % 65521u; b = (b + a) % 65521u; }
+            int stored = bytes.Length + 11, size = bytes.Length;
+            byte[] raw = new byte[(stored + 255) / 256 * 256];
+            new byte[] { 0x78, 0x01, 0x01, (byte)size, (byte)(size >> 8), (byte)~size, (byte)(~size >> 8) }.CopyTo(raw, 0);
+            bytes.CopyTo(raw, 7);
+            new[] { (byte)(b >> 8), (byte)b, (byte)(a >> 8), (byte)a }.CopyTo(raw, 7 + size);
+            return new LogoSlot { Raw = raw, Stored = stored, Texture = bytes };
+        }
+
+        // The picture (as EncodeRgbaToBc1 makes it) and the same at half the size, in the order the test picture has.
+        private static byte[][] StationPieces(byte[] icon)
+        {
+            byte[] blocks = new byte[TextureBytes], rgba = new byte[256 * 256 * 4], half = new byte[128 * 128 * 4];
+            double[] pr = new double[4], pg = new double[4], pb = new double[4];
+            for (int by = 0; by < 64; by++)
+                for (int bx = 0; bx < 64; bx++)
+                {
+                    int from = BlockIndex(bx, by) * 8;
+                    Buffer.BlockCopy(icon, from, blocks, (by * 64 + bx) * 8, 8);
+                    ushort c0 = BitConverter.ToUInt16(icon, from), c1 = BitConverter.ToUInt16(icon, from + 2);
+                    uint picks = BitConverter.ToUInt32(icon, from + 4);
+                    Unpack565(c0, out pr[0], out pg[0], out pb[0]);
+                    Unpack565(c1, out pr[1], out pg[1], out pb[1]);
+                    double near = c0 > c1 ? 2 : 1, all = c0 > c1 ? 3 : 2;
+                    pr[2] = (near * pr[0] + pr[1]) / all; pg[2] = (near * pg[0] + pg[1]) / all; pb[2] = (near * pb[0] + pb[1]) / all;
+                    pr[3] = (pr[0] + 2 * pr[1]) / 3; pg[3] = (pg[0] + 2 * pg[1]) / 3; pb[3] = (pb[0] + 2 * pb[1]) / 3;
+                    for (int i = 0; i < 16; i++)
+                    {
+                        int pick = (int)(picks >> (2 * i) & 3);
+                        if (pick == 3 && c0 <= c1) continue;
+                        int to = ((by * 4 + i / 4) * 256 + bx * 4 + i % 4) * 4;
+                        rgba[to] = (byte)Math.Floor(pr[pick] + 0.5); rgba[to + 1] = (byte)Math.Floor(pg[pick] + 0.5);
+                        rgba[to + 2] = (byte)Math.Floor(pb[pick] + 0.5); rgba[to + 3] = 255;
+                    }
+                }
+            for (int y = 0; y < 128; y++)
+                for (int x = 0; x < 128; x++)
+                {
+                    // Clear pixels have no color of their own: only the solid ones count.
+                    int[] at = new[] { 0, 4, 1024, 1028 }.Select(d => (y * 512 + x * 2) * 4 + d).Where(i => rgba[i + 3] != 0).ToArray();
+                    if (at.Length < 2) continue;
+                    for (int k = 0; k < 3; k++) half[(y * 128 + x) * 4 + k] = (byte)((at.Sum(i => rgba[i + k]) + at.Length / 2) / at.Length);
+                    half[(y * 128 + x) * 4 + 3] = 255;
+                }
+            byte[] whole = blocks.Concat(EncodeBlocks(half, 128)).ToArray(), layout = Convert.FromBase64String(SpareLayout.Base64), woven = new byte[whole.Length];
+            for (int i = 0; i < layout.Length / 2; i++) Buffer.BlockCopy(whole, BitConverter.ToUInt16(layout, i * 2) * 8, woven, i * 8, 8);
+            return new[] { woven.Take(SparePieces[0]).ToArray(), woven.Skip(SparePieces[0]).ToArray() };
+        }
+
+        private static void WriteSpare(string archive, LogoSlot[] next)
+        {
+            string staging = archive + ".spotify-radio.installing", old = archive + ".vicewave-old";
+            if (File.Exists(staging)) File.Delete(staging);
+            try
+            {
+                using (var source = new FileStream(archive, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    var now = FindSpare(source);
+                    byte[] table = now[0].Table, packed = next[0].Raw.Concat(next[1].Raw).ToArray();
+                    void Set(int i, ulong value) => Buffer.BlockCopy(BitConverter.GetBytes(value), 0, table, i * 8, 8);
+                    ulong Moved(ulong value, long to)
+                    {
+                        if (to < 0 || to % 256 != 0 || (ulong)(to / 256) > OffsetMask) throw new InvalidDataException("Radio texture archive offset out of 26-bit bounds.");
+                        return (value & ~OffsetMask) | (ulong)(to / 256);
+                    }
+                    for (int n = 0; n < 2; n++)
+                        Set(now[n].Index, ((ulong)(next[n].Raw.Length - next[n].Stored) << 52) | (BitConverter.ToUInt64(table, now[n].Index * 8) & ((1UL << 52) - 1)));
+                    long start = now[0].Start, end = now[1].End, delta = packed.Length - (end - start);
+                    for (int j = now[1].Index + 1; j < table.Length / 8; j++)
+                    {
+                        ulong value = BitConverter.ToUInt64(table, j * 8);
+                        Set(j, Moved(value, Physical(value) + delta));
+                    }
+                    Set(now[1].Index, Moved(BitConverter.ToUInt64(table, now[1].Index * 8), start + next[0].Raw.Length));
+                    using (var dest = new FileStream(staging, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        CopyRange(source, dest, 0, start);
+                        dest.Seek(24, SeekOrigin.Begin);
+                        dest.Write(table, 0, table.Length);
+                        dest.Seek(start, SeekOrigin.Begin);
+                        dest.Write(packed, 0, packed.Length);
+                        CopyRange(source, dest, end, now[0].Size);
+                        dest.Flush(true);
+                    }
+                }
+                SlotIn(staging);
+                if (!SpareIn(staging).Zip(next, (slot, piece) => slot.Texture.SequenceEqual(piece.Texture)).All(same => same))
+                    throw new InvalidDataException("The staged station picture failed readback verification.");
+                if (File.Exists(old)) File.Delete(old);
+                File.Move(archive, old);
+                try { File.Move(staging, archive); }
+                catch
+                {
+                    if (!File.Exists(archive)) File.Move(old, archive);
+                    throw;
+                }
+                try { File.Delete(old); } catch { }
+            }
+            finally
+            {
+                if (File.Exists(staging)) { try { File.Delete(staging); } catch { } }
+            }
+        }
+
+        // The logo into the test picture. What was there is kept first. False: it is there already.
+        public static bool PlaceStationPicture(string gameFolder, byte[] bc1)
+        {
+            if (bc1 == null || bc1.Length != TextureBytes) throw new ArgumentException("The icon must be a 256x256 BC1 texture.");
+            var next = StationPieces(bc1).Select(Store).ToArray();
+            var now = SpareIn(ArchivePath(gameFolder));
+            if (now[0].Texture.SequenceEqual(next[0].Texture) && now[1].Texture.SequenceEqual(next[1].Texture)) return false;
+            if (now.All(slot => slot.Raw.Length == 256)) File.WriteAllBytes(SpareFile(gameFolder), now[0].Raw.Concat(now[1].Raw).ToArray());
+            else if (!File.Exists(SpareFile(gameFolder))) throw new InvalidDataException("Another mod uses the station's picture.");
+            WriteSpare(ArchivePath(gameFolder), next);
+            return true;
+        }
+
+        // How much of the piece is the packed texture: the last byte that isn't room. Its checksum may end in zeros, so up to three more.
+        private static LogoSlot KeptPiece(byte[] raw, int bytes)
+        {
+            byte[] texture = ZlibInflate(raw);
+            if (texture.Length != bytes) throw new InvalidDataException("The kept station picture is damaged.");
+            uint a = 1, b = 0;
+            foreach (byte value in texture) { a = (a + value) % 65521u; b = (b + a) % 65521u; }
+            byte[] sum = { (byte)(b >> 8), (byte)b, (byte)(a >> 8), (byte)a };
+            for (int at = raw.Length - 4; at > 2; at--)
+                if (sum.SequenceEqual(raw.Skip(at).Take(4))) return new LogoSlot { Raw = raw, Stored = at + 4, Texture = texture };
+            throw new InvalidDataException("The kept station picture is damaged.");
+        }
+
+        public static bool RestoreStationPicture(string gameFolder)
+        {
+            string archive = ArchivePath(gameFolder), kept = SpareFile(gameFolder);
+            if (!File.Exists(archive) || !File.Exists(kept)) return false;
+            byte[] raw = File.ReadAllBytes(kept);
+            if (raw.Length != 512) throw new InvalidDataException("The kept station picture is damaged.");
+            var pieces = new[] { KeptPiece(raw.Take(256).ToArray(), SparePieces[0]), KeptPiece(raw.Skip(256).ToArray(), SparePieces[1]) };
+            var now = SpareIn(archive);
+            if (!now[0].Texture.SequenceEqual(pieces[0].Texture) || !now[1].Texture.SequenceEqual(pieces[1].Texture)) WriteSpare(archive, pieces);
+            File.Delete(kept);
+            return true;
+        }
+
+        // WKTT's own logo back where an older setup wrote over it, and ViceWave's where its own station shows it.
+        // False: no copy of WKTT's own is left, so it stays as it is.
+        public static bool PlaceIcons(string gameFolder, byte[] bc1)
         {
             string archive = ArchivePath(gameFolder);
-            string origBackup = OriginalBackupPath(gameFolder);
-            bool hasOrig = File.Exists(origBackup);
-            string backup = hasOrig
-                ? archive + ".vicewave-icon-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".previous"
-                : origBackup;
-            string result = ReplaceRadioIcon(archive, backup, replacementBc1);
-            if (hasOrig && !string.IsNullOrEmpty(result) && File.Exists(backup))
+            if (!IsStock(SlotIn(archive))) RestoreRadioIcon(gameFolder);
+            bool own = IsStock(SlotIn(archive));
+            if (own)
             {
-                try { File.Delete(backup); } catch { }
+                DropIconCopies(gameFolder);
+                try { File.Delete(OriginalFile(gameFolder)); } catch { }
             }
-            return result;
+            PlaceStationPicture(gameFolder, bc1);
+            return own;
         }
 
         public static bool RestoreRadioIcon(string gameFolder)
@@ -393,18 +554,25 @@ namespace ViceWaveStudio.Core
 
         public static byte[] EncodeRgbaToBc1(byte[] rgba)
         {
-            const int side = 256;
-            if (rgba == null || rgba.Length != side * side * 4)
+            if (rgba == null || rgba.Length != 256 * 256 * 4)
                 throw new ArgumentException("Expected 256x256 RGBA pixel data.");
+            byte[] blocks = EncodeBlocks(rgba, 256), bc1 = new byte[TextureBytes];
+            for (int y = 0; y < 64; y++)
+                for (int x = 0; x < 64; x++) Buffer.BlockCopy(blocks, (y * 64 + x) * 8, bc1, BlockIndex(x, y) * 8, 8);
+            return bc1;
+        }
 
-            byte[] bc1 = new byte[TextureBytes];
+        // The 4 x 4 blocks of a square picture, row by row.
+        private static byte[] EncodeBlocks(byte[] rgba, int side)
+        {
+            byte[] bc1 = new byte[side * side / 2];
             double[] pr = new double[4], pg = new double[4], pb = new double[4];
 
             for (int y = 0; y < side; y += 4)
             {
                 for (int x = 0; x < side; x += 4)
                 {
-                    int offset = BlockIndex(x / 4, y / 4) * 8;
+                    int offset = (y / 4 * (side / 4) + x / 4) * 8;
                     int darkest = int.MaxValue, brightest = int.MinValue;
                     ushort low = 0, high = 0;
                     bool alpha = false;
@@ -487,15 +655,16 @@ namespace ViceWaveStudio.Core
             }
 
             var fi = new FileInfo(imagePath);
-            if (!fi.Exists || fi.Length <= 0 || fi.Length > 16 * 1024 * 1024)
-                throw new InvalidDataException("Custom icon image must be between 1 byte and 16 MB.");
+            if (!fi.Exists || fi.Length <= 0 || fi.Length > 5 * 1024 * 1024)
+                throw new InvalidDataException("The logo must be a PNG of 5 MB or smaller.");
 
             // Thread-safe System.Drawing decode + center-crop resize (works on MTA Task.Run threads without STA crash).
             byte[] rgba = new byte[256 * 256 * 4];
             using (var rawImg = System.Drawing.Image.FromFile(imagePath))
             {
-                if (rawImg.Width <= 0 || rawImg.Height <= 0 || rawImg.Width > 8192 || rawImg.Height > 8192)
-                    throw new InvalidDataException("Custom icon dimensions must be within 8192x8192.");
+                if (!rawImg.RawFormat.Equals(System.Drawing.Imaging.ImageFormat.Png)) throw new InvalidDataException("The logo must be a PNG.");
+                if (rawImg.Width != rawImg.Height || rawImg.Width < 256 || rawImg.Width > 2048)
+                    throw new InvalidDataException("The logo must be square, 256 x 256 to 2048 x 2048 pixels.");
 
                 int side = Math.Min(rawImg.Width, rawImg.Height);
                 int srcX = (rawImg.Width - side) / 2;

@@ -8,7 +8,7 @@
 // Stream ownership is deterministic: wktt::Station::activeStreamIds() walks WKTT's active tracks
 // (+0x14/+0x18 -> syncId at +0x50) through the global audPcmSource pool to audWavePlayer ->
 // audDecoderXApuOpus (+0x5b58) to learn WKTT's exact XApu stream IDs. Packet fingerprinting against
-// custom-index.lsix (CRC32 of two consecutive packets -> recording) acts as an instant cross-check
+// the built-in packet index (CRC32 of two consecutive packets -> recording) acts as an instant cross-check
 // and first-packet cover before the script thread's next tick. Other cars tuned to real Vault or
 // unrelated game SFX are never touched.
 #include <algorithm>
@@ -63,16 +63,13 @@ inline std::vector<std::pair<uint64_t, uint32_t>> index;       // sorted by key
 inline std::unordered_map<uint32_t, uint32_t> packetsOf;       // recording -> packets it has in the index
 inline std::vector<uint32_t> showRecordings;                   // Vault recording ID(s)
 
-inline bool loadIndex(const std::wstring& file) {
-    FILE* fp = nullptr;
-    if (_wfopen_s(&fp, file.c_str(), L"rb") || !fp) return false;
-    std::unique_ptr<FILE, decltype(&fclose)> source(fp, fclose);
-    char magic[8]{};
+// The packets of the show WKTT plays, built into the add-on (tools\make_show_index.py).
+inline bool loadIndex(const unsigned char* bytes, size_t size) {
     uint32_t count = 0;
-    if (fread(magic, 1, sizeof magic, fp) != sizeof magic || std::memcmp(magic, "LSIX\x01\0\0\0", 8) ||
-        fread(&count, sizeof count, 1, fp) != 1 || !count || count > 8000000) return false;
-    std::vector<unsigned char> raw(size_t(count) * 12);
-    if (fread(raw.data(), 1, raw.size(), fp) != raw.size()) return false;
+    if (!bytes || size < 12 || std::memcmp(bytes, "LSIX\x01\0\0\0", 8)) return false;
+    std::memcpy(&count, bytes + 8, sizeof count);
+    if (!count || count > 8000000 || size < 12 + size_t(count) * 12) return false;
+    const unsigned char* raw = bytes + 12;
     std::vector<std::pair<uint64_t, uint32_t>> entries(count);
     std::unordered_map<uint32_t, uint32_t> counts;
     for (uint32_t i = 0; i < count; ++i) {
@@ -193,7 +190,8 @@ inline void muteOwned() {
 inline std::atomic<float> trackLength{0.f};
 inline std::atomic<bool> published{false}, playing{false}, fromApp{false};
 inline std::atomic<uint32_t> carrierRecording{0};
-inline std::atomic<unsigned long long> shortFrames{0};
+inline std::atomic<unsigned long long> shortFrames{0};   // gaps in the music
+inline std::atomic<unsigned long long> waitFrames{0};    // nothing to play yet: the app paused, or it was just switched to
 inline std::atomic<int> gain{100};
 inline std::atomic<ULONGLONG> lastCarrier{0};
 inline std::atomic<unsigned long long> replacedFrames{0}, musicFrames{0};
@@ -444,7 +442,12 @@ inline HRESULT WINAPI decoded(void* connection, Result* address) {
                 available = player::tryRead(sourceS, count);
             }
         }
-        if (available < count) shortFrames += count - available;
+        static size_t missing = 0;   // under musicLock; a third of a second or more without music isn't a gap in it
+        if (available < count) missing += count - available;
+        if (missing && available == count) {
+            (missing < 16000 ? shortFrames : waitFrames) += missing;
+            missing = 0;
+        }
         music = available;
         // Match stock radio loudness without clipping: modest makeup (+1.9 dB app capture, +3.8 dB for -14 LUFS
         // leveled Local Files) through a stereo-linked peak-riding limiter at 0.96 ceiling, then Radio Volume.
@@ -558,14 +561,14 @@ inline void restoreSlot(uintptr_t address, void* mine, void* original) {
 
 inline const char* attachError = nullptr;
 
-// Loads the packet index and takes both decoder slots. Missing/invalid index fails cleanly before WKTT gets
+// Loads the built-in packet index and takes both decoder slots. An invalid index fails cleanly before WKTT gets
 // the carrier track list, so ViceWave falls back to Windows output without the Vault show ever playing.
-inline bool attach(const std::wstring& indexFile) {
+inline bool attach(const unsigned char* indexBytes, size_t indexSize) {
     if (hooked) return true;
     attachError = nullptr;
     const auto base = reinterpret_cast<uintptr_t>(getGameBase());
     if (!wktt::supported(base)) { attachError = "unsupported build"; return false; }
-    if (!loadIndex(indexFile)) { attachError = "custom-index.lsix missing or unreadable"; return false; }
+    if (!loadIndex(indexBytes, indexSize)) { attachError = "the built-in packet index is damaged"; return false; }
     HMODULE self = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
         reinterpret_cast<LPCWSTR>(&decoded), &self)) { attachError = "module pin failed"; return false; }

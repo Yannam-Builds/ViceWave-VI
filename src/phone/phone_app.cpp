@@ -14,6 +14,7 @@
 #include "natives.h"   // ViceHook SDK
 #include "keys.h"
 #include "phone_app.h"
+#include "station_icon.h"
 #include "vise.h"
 
 namespace phone_app {
@@ -27,7 +28,6 @@ constexpr uint32_t joaat(const char* t) {
 }
 constexpr uint32_t kApp = joaat("vicewave_phone_app");
 constexpr uint32_t kChosen = 0xE15DE0A1;                  // phone_select's item when a home tile is chosen
-constexpr uint64_t kIcon = 0x1F5A153C36033D58ull;         // the station's wheel icon in the UI store: ViceWave's logo
 
 // Looked up at run time, so ViceWave still loads on an older ViceHook.
 struct Hook {
@@ -84,7 +84,7 @@ void join(unsigned long long now) {
     }
     if (state != vise::State::Ready) return;
     uint32_t mine = 0, opened = 0;
-    const int added = vise::call(vise::AppAdd, "vicewave", "ViceWave", static_cast<uint64_t>(kIcon), &mine);
+    const int added = vise::call(vise::AppAdd, "vicewave", "ViceWave", station_icon::picture(), &mine);
     if (added == vise::kUnavailable && !mine) return;       // not yet
     // With an id and "unavailable" the phone is just closed: the tile comes when it opens.
     if (!mine || (added != vise::kOk && added != vise::kUnavailable) || vise::call(vise::AppPoll, mine, &opened) != vise::kOk) {
@@ -292,7 +292,7 @@ bool start(LogFn log, KeepFn keep) {
     if (!draws || (!all && !g_panel)) { log("vicewave: phone app: needs ViceHook 0.26.0 or newer, or VISE 0.9.7 or newer"); return false; }
     if (!g_panel) {
         // VISE may still take the tile when this game build's phone is one ViceHook can't add to.
-        if (!hook.appAdd(kApp, kIcon) && !vise::here()) { log("vicewave: phone app: this game build's phone isn't supported"); return false; }
+        if (!hook.appAdd(kApp, station_icon::picture()) && !vise::here()) { log("vicewave: phone app: this game build's phone isn't supported"); return false; }
         hook.focused();   // starts ViceHook's watch on the phone
         g_event = hook.subscribe(self(), "phone_select", &onSelect, nullptr);
         if (!g_event) { hook.appRemove(kApp); log("vicewave: phone app: no phone events from ViceHook"); return false; }

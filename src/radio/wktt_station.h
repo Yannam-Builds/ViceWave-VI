@@ -4,7 +4,9 @@
 // empty station type were verified against ViceWave's VODKA run.
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace wktt {
 
@@ -82,8 +84,26 @@ inline std::uint32_t supportedMask(std::uintptr_t base) {
     return mask;
 }
 
+// The game's own lock and unlock (0x40, 0x80) may be somebody else's by now: a launcher or a mod can put its own version
+// in their place, in ways isDetour doesn't know. With the build and all the rest as expected they are still the functions
+// the game itself calls here, so they are fine to call.
+constexpr std::uint32_t replaceable = 0x040u | 0x080u;
 inline bool supported(std::uintptr_t base) {
-    return supportedMask(base) == 0;
+    return (supportedMask(base) & ~replaceable) == 0;
+}
+// What was found in their place, for the log: "" when both are the game's.
+inline std::string replacedLocks(std::uintptr_t base) {
+    const std::uint32_t mask = supportedMask(base) & replaceable;
+    std::string out;
+    struct Part { std::uint32_t bit; std::uintptr_t rva; const char* name; };
+    for (const Part& part : {Part{0x040u, lockEnter, "lock"}, Part{0x080u, lockLeave, "unlock"}}) {
+        std::uint8_t bytes[24]{};
+        if (!(mask & part.bit) || !read(base + part.rva, bytes)) continue;
+        out += out.empty() ? "" : "; ";
+        out += part.name;
+        for (const auto b : bytes) { char hex[8]; snprintf(hex, sizeof hex, " %02X", b); out += hex; }
+    }
+    return out;
 }
 
 inline bool ownershipSupported(std::uintptr_t base) {
@@ -107,6 +127,29 @@ class Station {
 public:
     enum class Result { Waiting, Ready, Unsupported };
 
+    // The station whose place is taken: WKTT, or an empty one of ViceWave's own that ViceHook added to the wheel.
+    void use(std::uint32_t station) { ours = station; }
+    std::uint32_t id() const { return ours; }
+    bool isExtra() const { return ours != key; }
+
+    // Another mod adding a station makes the game sort them again, so ours can move. False: it isn't there any more.
+    bool follow() {
+        if (!published) return true;
+        std::uintptr_t current = 0, there = 0;
+        std::uint32_t total = 0;
+        published = false;
+        if (!read(base + managerGlobal, current) || current != manager) return false;
+        if (read(manager + tableOffset + static_cast<std::size_t>(wkttSlot) * sizeof(std::uintptr_t), there) && there == replacement)
+            return published = true;
+        if (!read(manager + totalOffset, total) || total > maxStations) return false;
+        for (std::uint32_t i = 0; i < total; ++i)
+            if (read(manager + tableOffset + i * sizeof(std::uintptr_t), there) && there == replacement) {
+                wkttSlot = static_cast<int>(i);
+                return published = true;
+            }
+        return false;
+    }
+
     // whileTuned: also take over while the player's radio is on WKTT; the caller then moves that radio across.
     Result prepare(int selected, bool useCarrier = false, bool whileTuned = false) {
         if (failed) return Result::Unsupported;
@@ -114,7 +157,7 @@ public:
         if (!base) {
             base = reinterpret_cast<std::uintptr_t>(getGameBase());
             seenMask = supportedMask(base);
-            if (seenMask != 0) return reject("unsupported-build");
+            if (seenMask & ~replaceable) return reject("unsupported-build");
         }
         // Saves and VISE radio mods can shift WKTT's wheel index. Find it dynamically across unlocked stations.
         const int unlockedNow = AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS();
@@ -122,7 +165,7 @@ public:
         if (unlockedNow <= 0 || unlockedNow > static_cast<int>(maxStations)) return Result::Waiting;
         int foundSlot = -1;
         for (int i = 0; i < unlockedNow; ++i) {
-            if (static_cast<std::uint32_t>(AUDIO::GET_RADIO_STATION_NAME(i)) == key) {
+            if (static_cast<std::uint32_t>(AUDIO::GET_RADIO_STATION_NAME(i)) == ours) {
                 foundSlot = i;
                 break;
             }
@@ -153,6 +196,10 @@ public:
         if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(current + tableOffset),
                 stations.data(), tableBytes, &got) || got != tableBytes)
             return reject("table-read");
+        if (replacement && isExtra()) {
+            if (current == manager && stations[foundSlot] == original) wkttSlot = foundSlot;   // it moved
+            else replacement = 0;                                                              // ViceHook made it anew
+        }
         if (replacement && (current != manager || wkttSlot != foundSlot || stations[foundSlot] != original))
             return reject("replacement-mismatch");
         if (!replacement && !build(current, stations, total, static_cast<std::uint32_t>(foundSlot), useCarrier, unlocked))
@@ -300,7 +347,7 @@ public:
     }
 
     void restore() {
-        if (!published || wkttSlot < 0) return;
+        if (!published || wkttSlot < 0 || !follow()) return;
         Lock guard(base);
         std::uintptr_t current = 0, actual = 0;
         const auto slotIndex = static_cast<std::uint32_t>(wkttSlot);
@@ -332,7 +379,7 @@ private:
         std::uintptr_t wkttAddr = 0;
         Descriptor wkttData{};
         if (!stations[foundSlot] || !read(stations[foundSlot] + metadataOffset, wkttAddr) || !read(wkttAddr, wkttData) ||
-            wkttData[0] != 0x10 || field(wkttData, 8) != key) {
+            wkttData[0] != 0x10 || field(wkttData, 8) != ours) {
             rejectReason = "wktt-entry-invalid";
             return false;
         }
@@ -356,7 +403,7 @@ private:
             if (!stations[i] || !read(stations[i] + metadataOffset, address) || !read(address, data) || data[0] != 0x10)
                 continue;
             const std::uint32_t stationKey = field(data, 8);
-            if (stationKey == key && i != foundSlot) {
+            if (stationKey == ours && i != foundSlot) {
                 rejectReason = "duplicate-wktt";
                 return false;
             }
@@ -408,7 +455,7 @@ private:
         }
         Descriptor header = empty;
         setField(header, 1, field(empty, 1) & ~0x3cu);
-        setField(header, 8, key);
+        setField(header, 8, ours);
         setField(header, 12, order);
         setField(header, 0x3c, listCount);
         std::memcpy(rawDesc, header.data(), sizeof(Descriptor));
@@ -445,6 +492,7 @@ private:
     }
 
     std::uintptr_t base = 0, manager = 0, original = 0, replacement = 0, stock = 0;
+    std::uint32_t ours = key;
     int wkttSlot = -1;
     bool published = false, failed = false, carrier = false, ownedTrackList = false, streamLookupReady = false;
 };

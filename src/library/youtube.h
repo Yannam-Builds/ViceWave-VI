@@ -495,6 +495,7 @@ inline void stop() {
     wake.notify_all();
     for (auto* desk : {&finder, &fetcher, &painter}) if (desk->thread.joinable()) desk->thread.join();
     started = false;
+    song_info::begin();   // the player's lyrics and covers ask through it too
 }
 // Offline Mode: nothing goes on.
 inline void cancel() {

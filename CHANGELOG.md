@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.1.0
+
+- **WKTT keeps its own logo.** Setup puts it back where an older ViceWave had written over it, and writes ViceWave's logo over a test picture the game never uses.
+- **One file.** What Game Mixer needs is built into the `.asi`. Setup removes the old 24 MB `custom-index.lsix`.
+- **Change name and logo.bat** in the `ViceWaveStation` folder opens a small window for your own station name and logo. A logo has to be a square PNG, 256 to 2048 pixels a side and at most 5 MB.
+- **Fewer skips.** When a busy PC makes the game's sound run slow, the music keeps up with it instead of jumping ahead.
+- **A station of its own**: Vice Spotify is an extra station on the radio wheel now, and WKTT is back with its own shows and logo. It needs ViceHook 0.24.0 or newer; without it, or with **Replace WKTT** on, ViceWave takes WKTT's place as before.
+- **Fixed**: "WKTT takeover unavailable on this build" on the right game version, when another mod or the launcher had replaced the game's unlock function. ViceWave uses the replaced one now, and its log shows what it found there.
+- **No second sound output needed any more**: with **Quiet Capture** (on by default) your music app stays where it is, turned down so far you can't hear it, and ViceWave turns it back up inside the game. Its own volume comes back when you pause, quit, or start the game again after a crash. If an app can't be heard that way, ViceWave moves it to a spare output as before. Switch it off on the first page to always do that. Thanks to c4k3ss for the idea.
+- **Fixed**: with VISE in the game before ViceHook, as on LARP More Better, Vice Spotify had no name, song or artist on the radio wheel.
+- **Fixed**: removing a song could freeze the game for a moment when your music is on another drive.
+- **Fixed**: a long list of waiting downloads was cut short after a restart.
+- **Fixed**: YouTube search on the phone could stop working when the local player was switched off or restarted.
+- **ViceWave's log** tells gaps in the music from time spent waiting for the app, and no longer says the icon was taken "-1 times".
+
 ## 2.0.5
 
 - **YouTube sign-in in the Windows app**: under Manage, with Firefox or a cookies file, and a test. Only the `.bat` setup had it.

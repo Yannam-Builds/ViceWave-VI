@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { execFileSync, spawn } from 'node:child_process';
 import { printBanner, terminal } from './installer-banner.mjs';
-import { dropOriginalIcon, hasOriginalIcon, radioIconMatches, restoreRadioIcon } from './installer-radio-icon.mjs';
+import { dropOriginalIcon, hasOriginalIcon, radioIconMatches, restoreRadioIcon, restoreStationPicture } from './installer-radio-icon.mjs';
 import { chooseFolders, files as editions, findOldAddons, loadPaths } from './installer-menu.mjs';
 import { toolsFolder } from './installer-extras.mjs';
 import { startedAs, viceHookDetails } from './official.mjs';
@@ -41,6 +41,7 @@ export function uninstall(plan) {
     }
     if (!plan.restoreIcon) return false;
     // Only the icon goes back, into the file as it is now: the game may have been updated since the backup was made.
+    restoreStationPicture(plan.game);
     const replaced = restoreRadioIcon(plan.game);
     if (replaced) fs.unlinkSync(replaced.backup);
     dropOriginalIcon(plan.game);
@@ -173,7 +174,7 @@ async function main(mode) {
         if (!plan.files.length) ui.row('Add-on', 'not installed in ' + chosen.mods);
         plan.files.forEach(file => ui.row('Removes', file));
         if (plan.tools) ui.row('Moves', plan.tools + ' (yt-dlp, FFmpeg, sign-in) to a backup folder');
-        if (plan.restoreIcon) ui.row('Restores', 'the original WKTT icon from ' + plan.backup);
+        if (plan.restoreIcon) ui.row('Restores', "the game's own radio pictures");
         else ui.row('Icon', 'no backup found, left as it is');
         ui.note('The icon is shared by every build that uses this game folder.');
         ui.write('');
@@ -182,7 +183,7 @@ async function main(mode) {
         ui.section('Uninstalling');
         const restored = uninstall(plan);
         ui.section('Done');
-        ui.note('ViceWave is removed' + (restored ? ' and the WKTT icon is back.' : '.'));
+        ui.note('ViceWave is removed' + (restored ? " and the game's own radio pictures are back." : '.'));
         if (plan.toolsBackup) ui.row('Tools backup', plan.toolsBackup);
         ui.note('Its settings stay in Kerosene and are ignored without the add-on. The station folder (ViceWaveStation) stays for a reinstall.');
     } finally {

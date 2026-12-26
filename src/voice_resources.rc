@@ -1,5 +1,6 @@
 101 RCDATA "assets/ViceWaveLogo.png"
 102 RCDATA "../installer/assets/SpotifyRadioLogo.bc1"
+103 RCDATA "assets/wktt-show.lsix"
 201 RCDATA "assets/controller-icons/xbox-b.png"
 202 RCDATA "assets/controller-icons/xbox-x.png"
 203 RCDATA "assets/controller-icons/xbox-y.png"

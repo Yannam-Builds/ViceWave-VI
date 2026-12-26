@@ -21,6 +21,7 @@
 
 #include "spatial.h"
 #include "audio_route.h"
+#include "quiet_capture.h"
 #include "player.h"
 
 namespace spatial {
@@ -48,8 +49,10 @@ std::atomic<std::size_t> gameWrite{0}, gameRead{0};
 std::atomic<bool> gamePush{false}, gameMute{false};
 std::atomic<unsigned> gameFlush{0};
 std::atomic<float> gameRateVal{1.f};
+std::atomic<unsigned> gameJumpCount{0};   // times the music had to skip ahead to catch up
 std::atomic<bool> autoRouteFlag{true};
 std::atomic<bool> autoRouteRestoreReq{false};
+std::atomic<bool> quietFlag{true};
 std::mutex routeInfoLock;
 std::string routeInfoText;
 std::mutex appsLock;
@@ -69,6 +72,7 @@ void runExitPauseAndRestore() {
     if (!g_exitPauseRan.exchange(true, std::memory_order_acq_rel)) {
         if (auto fn = g_exitPauseFn.load(std::memory_order_acquire)) fn();
     }
+    quiet::restoreNow();
     audio_route::restoreAllGlobal();
 }
 
@@ -217,9 +221,10 @@ struct Route {
     DWORD pid = 0;
     std::wstring sink;
     std::wstring output;
+    std::wstring quietExe;   // set: turned down by Quiet Capture, on whichever output it plays
     bool valid() const { return pid && !sink.empty() && !output.empty(); }
     bool operator==(const Route& other) const {
-        return pid == other.pid && sink == other.sink && output == other.output;
+        return pid == other.pid && sink == other.sink && output == other.output && quietExe == other.quietExe;
     }
 };
 
@@ -529,7 +534,7 @@ private:
 
 class Stream {
 public:
-    explicit Stream(const Route& route) {
+    explicit Stream(const Route& route) : quietExe(route.quietExe) {
         auto activation = Microsoft::WRL::Make<Activation>();
         if (!activation || !activation->ready) return;
         activation->settings.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
@@ -555,6 +560,7 @@ public:
         if (SUCCEEDED(initHr)) captureFloat = true;
         else initHr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
             2000000, 0, &pcmFmt, nullptr);
+        if (!quietExe.empty() && !captureFloat) return;   // 16 bits have nothing left at -80 dB
         if (FAILED(initHr) ||
             FAILED(client->GetService(IID_PPV_ARGS(&capture))) ||
             FAILED(XAudio2Create(&engine)) ||
@@ -581,7 +587,13 @@ public:
             BYTE* bytes = nullptr;
             DWORD flags = 0;
             if (FAILED(capture->GetBuffer(&bytes, &frames, &flags, nullptr, nullptr))) return false;
-            const bool silent = !bytes || (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+            bool silent = !bytes || (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+            if (!quietExe.empty() && !silent) {
+                boosted.resize(std::size_t(frames) * 2);
+                silent = !booster.boost(reinterpret_cast<const float*>(bytes), boosted.data(), boosted.size(),
+                                        quiet::volume(quietExe), GetTickCount64());
+                bytes = reinterpret_cast<BYTE*>(boosted.data());
+            }
             // The game route gets every captured block, whatever the speaker queue below is doing.
             if (gamePush.load(std::memory_order_relaxed)) {
                 if (captureFloat) pushGameFloat(silent ? nullptr : reinterpret_cast<const float*>(bytes), frames);
@@ -627,6 +639,9 @@ private:
     std::array<short, maxFrames * 2> scratch{};
     std::size_t next = 0;
     float filtered = 0;
+    std::wstring quietExe;
+    quiet::Booster booster;
+    std::vector<float> boosted;
     bool captureFloat = false;
     bool good = false;
     bool sawSamples = false;
@@ -673,7 +688,15 @@ void run() {
             ULONGLONG silentSince = 0;
             ULONGLONG nextAppScan = 0, nextWindowLook = 0;
             std::wstring previousApp = L"spotify.exe";
+            std::wstring noQuiet;                        // the app Quiet Capture couldn't capture: moved to a spare output instead
+            const auto moved = [&] { return autoRouter.hasRouted() || quiet::holding(); };
+            const auto giveBack = [&] {
+                quiet::restore(*devices.Get());
+                autoRouter.restoreAll();
+            };
             autoRouter.recover(*devices.Get());          // what a crashed game left behind
+            quiet::readNotes();
+            quiet::recover(*devices.Get());
             while (!stopping) {
                 const HWND watched = g_watchedGameHwnd.load(std::memory_order_relaxed);
                 if (watched && !IsWindow(watched)) {
@@ -690,6 +713,7 @@ void run() {
                 if (GetTickCount64() >= nextAppScan) {
                     scanAudioApps(*devices.Get());
                     autoRouter.recoverApps();
+                    quiet::recover(*devices.Get());
                     autoRouter.unmuteShared(*devices.Get());
                     nextAppScan = GetTickCount64() + 1500;
                 }
@@ -703,15 +727,15 @@ void run() {
                     useLocal = localRequested;
                 }
                 if (autoRouteRestoreReq.exchange(false) || !autoRouteFlag.load(std::memory_order_relaxed)) {
-                    if (autoRouter.hasRouted()) {
-                        autoRouter.restoreAll();
+                    if (moved()) {
+                        giveBack();
                         setRouteInfo("restored app to its original Windows output");
                     }
                 }
                 if (useLocal && mix.mode != Mode::Silent) {
                     silentSince = 0;
-                    if (autoRouter.hasRouted()) {
-                        autoRouter.restoreAll();
+                    if (moved()) {
+                        giveBack();
                         setRouteInfo("restored app to its original Windows output");
                     }
                     stream.reset();
@@ -732,16 +756,16 @@ void run() {
                 if (g_closingAt.load(std::memory_order_acquire)) {
                     stream.reset();
                     recheck = 0;
-                    if (autoRouter.hasRouted()) {
-                        autoRouter.restoreAll();
+                    if (moved()) {
+                        giveBack();
                         setRouteInfo("restored app to its original Windows output (the game is closing)");
                     }
                     playback = Status::Idle;
                     Sleep(25);
                     continue;
                 }
-                if (app != previousApp && autoRouter.hasRouted()) {
-                    autoRouter.restoreAll();
+                if (app != previousApp && moved()) {
+                    giveBack();
                     setRouteInfo("restored app to its original Windows output");
                 }
                 if (mix.mode == Mode::Silent || app != previousApp) {
@@ -751,11 +775,11 @@ void run() {
                 }
                 previousApp = app;
                 if (mix.mode == Mode::Silent) {
-                    if (autoRouter.hasRouted()) {
+                    if (moved()) {
                         const ULONGLONG nowMs = GetTickCount64();
                         if (!silentSince) silentSince = nowMs;
                         else if (nowMs - silentSince >= 3000) {
-                            autoRouter.restoreAll();
+                            giveBack();
                             setRouteInfo("restored app to its original Windows output");
                             silentSince = 0;
                         }
@@ -767,8 +791,24 @@ void run() {
                 }
                 silentSince = 0;
                 if (GetTickCount64() >= recheck) {
-                    const auto found = findRoute(*devices.Get(), app, sink, route);
+                    auto found = findRoute(*devices.Get(), app, sink, route);
                     ensureExitHooks();
+                    // Not on an output of its own: turned down where it is. An output picked by hand keeps the old way.
+                    const bool useQuiet = quietFlag.load(std::memory_order_relaxed) && autoRouteFlag.load(std::memory_order_relaxed) && sink.empty();
+                    if (found.valid() && quiet::holding()) quiet::restore(*devices.Get());   // it moved to an output of its own
+                    if (!found.valid() && useQuiet) {
+                        std::wstring output, exe;
+                        DWORD pid = 0;
+                        if (findDefaultAppToRoute(*devices.Get(), app, output, pid, exe) && _wcsicmp(exe.c_str(), noQuiet.c_str()) != 0) {
+                            const bool first = !quiet::holding();
+                            if (quiet::lower(*devices.Get(), exe)) {
+                                found.pid = pid;
+                                found.sink = found.output = output;
+                                found.quietExe = exe;
+                                if (first) setRouteInfo("capturing " + utf8FromWide(exe) + " quietly on its own output");
+                            }
+                        }
+                    }
                     if (!found.valid()) {
                         bool autoMoved = false;
                         if (autoRouteFlag.load(std::memory_order_relaxed)) {
@@ -785,7 +825,7 @@ void run() {
                             }
                         }
                         stream.reset();
-                        playback = autoMoved ? Status::WaitingForAudio : Status::NeedsRoute;
+                        playback = autoMoved || useQuiet ? Status::WaitingForAudio : Status::NeedsRoute;
                         recheck = GetTickCount64() + (autoMoved ? 250 : 750);
                     } else {
                         if (autoRouteFlag.load(std::memory_order_relaxed) && !found.sink.empty() && found.sink != found.output) {
@@ -799,7 +839,14 @@ void run() {
                             if (candidate->okay()) {
                                 route = found;
                                 stream = std::move(candidate);
-                            } else playback = Status::Unavailable;
+                            } else {
+                                playback = Status::Unavailable;
+                                if (!found.quietExe.empty()) {
+                                    noQuiet = found.quietExe;
+                                    quiet::restore(*devices.Get());
+                                    setRouteInfo("quiet capture didn't work for " + utf8FromWide(noQuiet) + ", trying a spare output");
+                                }
+                            }
                         }
                         recheck = GetTickCount64() + (stream ? (app.empty() ? 1000 : 2500) : 750);
                     }
@@ -814,6 +861,7 @@ void run() {
                 Sleep(stream ? 8 : 50);
             }
         }
+        if (devices) quiet::restore(*devices.Get());
         autoRouter.shutdown();
     }
     if (roInit) RoUninitialize();
@@ -841,6 +889,7 @@ void stop() {
     if (g_exitHooksInstalled.exchange(false))
         SetConsoleCtrlHandler(onConsoleCtrl, FALSE);
     removeWindowHook();
+    quiet::restoreNow();
     audio_route::restoreAllGlobal();
     set({}, nullptr);
     playback = Status::Idle;
@@ -902,16 +951,18 @@ std::size_t readGame(float* out, std::size_t frames) {
         rate = 1.0;
         smoothAvail = static_cast<double>(targetFrames);
         gameRateVal.store(1.f, std::memory_order_relaxed);
+        gameJumpCount.fetch_add(1, std::memory_order_relaxed);
     }
 
-    // Gentle clock-drift servo: steers playback rate within +/-0.15% (+/-2.6 cents, inaudible) outside a
-    // +/-50 ms deadband around 0.35 s, keeping long app-capture sessions locked without underruns or jumps.
+    // Gentle clock-drift servo outside a +/-50 ms deadband around 0.35 s. A busy PC lets the game's sound run up to
+    // 0.7% slow (measured on VODKA and Coroq), so the music may play up to 0.9% faster (15 cents) to keep up instead
+    // of piling up and skipping. It settles where the two match, at about 0.6 s behind for 0.5%. Slower: 0.15%.
     smoothAvail += 0.04 * (static_cast<double>(available) - smoothAvail);
     const double err = smoothAvail - static_cast<double>(targetFrames);
     constexpr double deadband = sampleRate * 0.05;   // +/-50 ms
     double targetRate = 1.0;
     if (err > deadband)
-        targetRate = 1.0 + (std::min)(0.0015, (err - deadband) / (sampleRate * 80.0));
+        targetRate = 1.0 + (std::min)(0.009, (err - deadband) / (sampleRate * 40.0));
     else if (err < -deadband)
         targetRate = 1.0 - (std::min)(0.0015, (-err - deadband) / (sampleRate * 80.0));
     rate += std::clamp(targetRate - rate, -0.00004, 0.00004);
@@ -980,6 +1031,10 @@ float gameDepth() {
     return w > r ? float(w - r) / sampleRate : 0.f;
 }
 
+unsigned gameJumps() {
+    return gameJumpCount.load(std::memory_order_relaxed);
+}
+
 float gameRate() {
     return gameRateVal.load(std::memory_order_relaxed);
 }
@@ -987,6 +1042,10 @@ float gameRate() {
 void setAutoRoute(bool enabled) {
     autoRouteFlag.store(enabled, std::memory_order_relaxed);
     if (!enabled) autoRouteRestoreReq.store(true, std::memory_order_relaxed);
+}
+
+void setQuietCapture(bool enabled) {
+    if (quietFlag.exchange(enabled) != enabled) autoRouteRestoreReq.store(true, std::memory_order_relaxed);
 }
 
 void restoreAutoRoute() {

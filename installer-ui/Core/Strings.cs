@@ -197,6 +197,7 @@ namespace ViceWaveStudio.Core
             ["MsgSignWorks"] = ("The YouTube sign-in works.", "El inicio de sesión en YouTube funciona."),
             ["MsgSignFailed"] = ("The sign-in didn't work: {0}", "El inicio de sesión no funcionó: {0}"),
             ["MsgSignTimeout"] = ("no answer from YouTube", "YouTube no respondió"),
+            ["MsgWkttNoCopy"] = ("WKTT still shows a ViceWave logo, as no copy of its own is left. Get the original data\\ttdb\\ui\\ttdb_ui.ttpf again, then run setup.", "WKTT sigue mostrando un logotipo de ViceWave porque no queda copia del suyo. Recupera el archivo original data\\ttdb\\ui\\ttdb_ui.ttpf y ejecuta el instalador de nuevo."),
             ["MsgIconFailed"] = ("The radio-wheel icon stays as it is: {0}", "El icono de la radio se queda como está: {0}"),
             ["MsgToolsChecking"] = ("Checking the YouTube tools...", "Comprobando las herramientas de YouTube..."),
             ["MsgToolDownloading"] = ("Downloading {0}: {1} of about {2} MB", "Descargando {0}: {1} de unos {2} MB"),
@@ -207,7 +208,7 @@ namespace ViceWaveStudio.Core
             ["MsgToolsReady"] = ("The YouTube tools are ready.", "Las herramientas de YouTube están listas."),
             ["MsgToolsCurrent"] = ("The YouTube tools are up to date.", "Las herramientas de YouTube están al día."),
             ["MsgCloseGame"] = ("Close the game first ({0} is running).", "Cierra el juego primero ({0} está en ejecución)."),
-            ["FileFilterImages"] = ("Images (*.png;*.jpg;*.jpeg;*.bc1)|*.png;*.jpg;*.jpeg;*.bc1", "Imágenes (*.png;*.jpg;*.jpeg;*.bc1)|*.png;*.jpg;*.jpeg;*.bc1")
+            ["FileFilterImages"] = ("PNG images (*.png)|*.png", "Imágenes PNG (*.png)|*.png")
         };
 
         public static string T(string key)
