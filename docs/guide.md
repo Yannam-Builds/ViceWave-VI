@@ -21,7 +21,7 @@ Open the phone and pick the **ViceWave** tile. The d-pad moves, **A** picks, **B
 | Tab | What it does |
 |---|---|
 | **Playing** | Cover, seek bar, shuffle, repeat, volume, and whether it plays from the phone or the boombox. Press up from the play buttons to seek |
-| **Library** | Songs, artists and albums from your music folder, **Search YouTube** and **Add a link** |
+| **Library** | **All Songs** and playlists from your music folder, **Search YouTube** and **Add a link** |
 | **Queue** | What comes next. Pick a song to jump to it |
 | **Lyrics** | The whole song, following along |
 | **Apps** | Local Files or any app with sound on your PC, and **Settings** |
@@ -31,6 +31,8 @@ Open the phone and pick the **ViceWave** tile. The d-pad moves, **A** picks, **B
 After a searched song, similar ones play. Songs from music videos skip the parts that aren't music. Both have a switch under **Settings > Music** and on the menu's **Music Library** page. Search needs the same tools as [downloads](#import-music).
 
 **Add a link:** copy a YouTube link on your PC, then pick **Paste link** for that song or **Paste playlist** for the whole list. A Spotify link plays in Spotifast if it's open.
+
+The Library shows **All Songs** first, followed by playlists made from each immediate subfolder. Songs in nested folders stay in their top-level folder's playlist. Files directly in the selected folder are included in **All Songs**.
 
 **Headphones:** your character puts on Clef headphones or earbuds when you play from the phone. They come off when you unequip them or pause on the phone. If you're wearing your own, those are used instead. Change the style and color, or turn it off, under **Settings > Headphones and boombox**.
 

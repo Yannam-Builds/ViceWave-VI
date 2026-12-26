@@ -416,6 +416,17 @@ Mood moodFromPath(const std::wstring& root, const std::wstring& full) {
     return Mood::Normal;
 }
 
+std::wstring playlistFolder(const std::wstring& root, const std::wstring& full) {
+    std::wstring base = root;
+    while (base.size() > 3 && (base.back() == L'\\' || base.back() == L'/')) base.pop_back();
+    const std::wstring lowRoot = lower(base), lowFull = lower(full);
+    if (lowFull.size() <= lowRoot.size() + 1 || lowFull.compare(0, lowRoot.size(), lowRoot) != 0 ||
+        (lowFull[lowRoot.size()] != L'\\' && lowFull[lowRoot.size()] != L'/')) return {};
+    const size_t start = lowRoot.size() + 1;
+    const size_t slash = full.find_first_of(L"\\/", start);
+    return slash == std::wstring::npos ? std::wstring{} : full.substr(start, slash - start);
+}
+
 const char* moodLabel(Mood m) {
     switch (m) {
         case Mood::Chase: return "Chase";
@@ -1437,7 +1448,7 @@ std::shared_ptr<const std::vector<SongInfo>> library() {
         list->reserve(g->songs.size());
         for (int i = 0; i < int(g->songs.size()); ++i) {
             const auto& s = g->songs[i];
-            if (!s.path.empty() && !s.guest) list->push_back({i, s.title, s.artist, s.album, s.path, s.cover, s.seconds});
+            if (!s.path.empty() && !s.guest) list->push_back({i, s.title, s.artist, s.album, s.path, s.cover, playlistFolder(g->music, s.path), s.seconds});
         }
         g->listed = std::move(list);
     }

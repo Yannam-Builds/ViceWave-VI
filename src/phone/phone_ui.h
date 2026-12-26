@@ -22,7 +22,7 @@ constexpr int kTabs = 5;
 
 struct Song {
     int id = -1;
-    std::wstring title, artist, album, cover;
+    std::wstring title, artist, album, cover, folder;
     double seconds = 0;
 };
 using Songs = std::shared_ptr<const std::vector<Song>>;
@@ -129,7 +129,7 @@ struct Action {
     int dir = 0;                  // Set: -1 or 1 a step down or up, 0 the next one round
 };
 
-enum class Kind { Header, Note, ShuffleAll, Artists, Albums, Artist, Album, PlayAll, Song, Local, Any, App, Downloads, Paste, Download, Settings, Page, Setting, Folder, FolderUp, UseFolder, PastePath, PickFolder, PasteList, Search, SearchBox, PhoneKeys, Hit, PlayPage, SavePage, Past, ForgetPast };
+enum class Kind { Header, Note, ShuffleAll, Artists, Albums, Playlists, Artist, Album, Playlist, PlayAll, Song, Local, Any, App, Downloads, Paste, Download, Settings, Page, Setting, Folder, FolderUp, UseFolder, PastePath, PickFolder, PasteList, Search, SearchBox, PhoneKeys, Hit, PlayPage, SavePage, Past, ForgetPast };
 struct Row {
     Kind kind = Kind::Song;
     int id = -1;
