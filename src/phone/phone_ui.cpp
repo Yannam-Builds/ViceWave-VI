@@ -129,6 +129,13 @@ Rows rootRows(const Model& m) {
     Row every = plain(Kind::Playlist, L"All Songs", counted(all.size(), L"song", L"songs"));
     every.songs = std::make_shared<const std::vector<int>>(std::move(all));
     rows.push_back(std::move(every));
+    std::set<std::wstring> artists, albums;
+    for (const auto& s : *m.songs) {
+        if (!s.artist.empty()) artists.insert(folded(s.artist));
+        if (!s.album.empty()) albums.insert(folded(s.album));
+    }
+    if (!artists.empty()) rows.push_back(plain(Kind::Artists, L"Artists", std::to_wstring(artists.size())));
+    if (!albums.empty()) rows.push_back(plain(Kind::Albums, L"Albums", std::to_wstring(albums.size())));
     const Rows playlists = playlistRows(m);
     rows.insert(rows.end(), playlists->begin(), playlists->end());
     return share(std::move(rows));

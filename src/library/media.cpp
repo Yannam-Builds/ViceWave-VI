@@ -42,6 +42,7 @@ std::atomic<int>  g_cmd{0};      // bit mask: 1 play, 2 pause, 4 next, 8 prev
 std::atomic<uint32_t> g_pauseDoneSeq{0};
 std::atomic<int>  g_source{ANY};
 std::mutex        g_lock;
+std::mutex        g_shellCoverLock;
 State             g_state;
 std::wstring      g_localTrack;
 std::string       g_localSidecar, g_localArt, g_localBg;
@@ -569,18 +570,23 @@ void forgetCover(const std::string& file) {
     DeleteFileW(utf8ToWide(file).c_str());
 }
 
-std::string shellCover(const std::wstring& path) {
+std::string shellCover(const std::wstring& path, bool keepForLibrary = false) {
+    const std::lock_guard<std::mutex> guard(g_shellCoverLock);
     if (path.empty() || g_artDir.empty()) return {};
     static std::map<std::wstring, std::string> cache;
-    auto cached = cache.find(path);
-    if (cached != cache.end()) return cached->second;
+    static std::map<std::wstring, std::string> libraryCache;
+    auto& selectedCache = keepForLibrary ? libraryCache : cache;
+    auto cached = selectedCache.find(path);
+    if (cached != selectedCache.end()) return cached->second;
     static std::deque<std::wstring> order;
-    while (order.size() >= kMaxArt) {
-        const auto old = cache.find(order.front());
-        if (old != cache.end()) { forgetCover(old->second); cache.erase(old); }
-        order.pop_front();
+    if (!keepForLibrary) {
+        while (order.size() >= kMaxArt) {
+            const auto old = cache.find(order.front());
+            if (old != cache.end()) { forgetCover(old->second); cache.erase(old); }
+            order.pop_front();
+        }
+        order.push_back(path);
     }
-    order.push_back(path);
     std::string answer;
     winrt::com_ptr<IShellItemImageFactory> item;
     HBITMAP image = nullptr;
@@ -608,7 +614,7 @@ std::string shellCover(const std::wstring& path) {
         }
         DeleteObject(image);
     }
-    cache.emplace(path, answer);
+    selectedCache.emplace(path, answer);
     return answer;
 }
 
@@ -807,6 +813,8 @@ void localCover(const std::wstring& track, const char* sidecar, State& out) {
     if (!g_localArt.empty()) snprintf(out.art, sizeof out.art, "%s", g_localArt.c_str());
     snprintf(out.bg, sizeof out.bg, "%s", g_localBg.c_str());
 }
+
+std::string embeddedCover(const std::wstring& track) { return shellCover(track, true); }
 
 State get() {
     std::lock_guard<std::mutex> g(g_lock);

@@ -38,6 +38,7 @@ void seekBy(int seconds);
 void setVolume(int pct);  // the app's volume in Windows' mixer, 0..100 (never the game's)
 State get();
 void localCover(const std::wstring& track, const char* sidecar, State& out);
+std::string embeddedCover(const std::wstring& track); // thumbnail extracted for this local audio file
 enum Icon { ICON_PLAY = 0, ICON_PAUSE = 1, ICON_PREV = 2, ICON_NEXT = 3, ICON_BRAND = 4 };
 const char* icon(int i);  // a smooth PNG for the card ("" until the worker has made them)                // the last state the worker saw
 

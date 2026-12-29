@@ -21,7 +21,7 @@ Open the phone and pick the **ViceWave** tile. The d-pad moves, **A** picks, **B
 | Tab | What it does |
 |---|---|
 | **Playing** | Cover, seek bar, shuffle, repeat, volume, and whether it plays from the phone or the boombox. Press up from the play buttons to seek |
-| **Library** | **All Songs** and playlists from your music folder, **Search YouTube** and **Add a link** |
+| **Library** | **All Songs**, artists, albums and playlists from your music folder, **Search YouTube** and **Add a link** |
 | **Queue** | What comes next. Pick a song to jump to it |
 | **Lyrics** | The whole song, following along |
 | **Apps** | Local Files or any app with sound on your PC, and **Settings** |

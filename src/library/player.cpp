@@ -29,6 +29,7 @@
 #include <thread>
 #include <vector>
 #include "player.h"
+#include "media.h"
 #include "loudness.h"
 #include "song_info.h"
 #include "synced_lyrics.h"
@@ -723,7 +724,9 @@ public:
             s.modified = f.modified;
             s.lyricsAt = lyricsAt;
             readTags(s);   // outside the lock: tags can be slow on big folders
-            s.cover = coverBeside(s.path);
+            // Resolve artwork per file on the library worker, outside the game update/render path.
+            s.cover = song_info::toWide(media::embeddedCover(s.path));
+            if (s.cover.empty()) s.cover = coverBeside(s.path);
             if (const auto id = song_info::videoId(s.path); !id.empty()) {
                 if (const auto k = youtube.find(id); k != youtube.end()) nameFromYouTube(s, k->second);
                 if (const auto file = song_info::coverFile(data, id); s.cover.empty() && song_info::exists(file)) s.cover = file;
