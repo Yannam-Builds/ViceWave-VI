@@ -158,35 +158,6 @@ inline void launch(const std::wstring& binary, std::wstring& command, const std:
     message = notice;
 }
 
-// The video id in "title [id].mp3", or nothing.
-inline std::wstring idOf(const std::wstring& name) {
-    constexpr size_t tail = 17;   // [id].mp3
-    if (name.size() < tail || _wcsicmp(name.c_str() + name.size() - 5, L"].mp3") != 0 || name[name.size() - tail] != L'[') return {};
-    const auto id = name.substr(name.size() - tail + 1, 11);
-    for (wchar_t c : id) if (!(c < 128 && iswalnum(c)) && c != L'-' && c != L'_') return {};
-    return id;
-}
-// Writes the songs in the folder in the tool's own "already downloaded" form. Made new each time: a song you deleted
-// comes back.
-inline std::wstring listHave(const std::wstring& folder) {
-    wchar_t temp[MAX_PATH + 1]{};
-    const DWORD length = GetTempPathW(MAX_PATH + 1, temp);
-    if (!length || length > MAX_PATH) return {};
-    const auto path = std::wstring(temp) + L"ViceWave-have.txt";
-    FILE* out = nullptr;
-    if (_wfopen_s(&out, path.c_str(), L"wb") || !out) return {};
-    WIN32_FIND_DATAW data{};
-    if (const HANDLE find = FindFirstFileW((folder + L"\\*.mp3").c_str(), &data); find != INVALID_HANDLE_VALUE) {
-        do {
-            if (const auto id = idOf(data.cFileName); !id.empty() && (data.nFileSizeLow || data.nFileSizeHigh))
-                fprintf(out, "youtube %ls\n", id.c_str());
-        } while (FindNextFileW(find, &data));
-        FindClose(find);
-    }
-    fclose(out);
-    return path;
-}
-
 // YouTube sign-in chosen in setup: allowlist only --cookies / --cookies-from-browser from yt-dlp.conf
 // so untrusted config lines cannot inject --exec or override safety flags.
 inline void signIn(std::wstring& command) {
@@ -248,7 +219,10 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
         return;
     }
 
-    const std::wstring output = folder + L"\\Online";
+    // A playlist's title is available before yt-dlp starts downloading its entries. Use it as a
+    // directory under the selected music folder; single links stay together under Downloaded.
+    const bool playlist = playlistLimit > 0;
+    const std::wstring output = playlist ? folder : folder + L"\\Downloaded";
     const auto attributes = GetFileAttributesW(folder.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
         message = "Open or create the Music Folder first.";
@@ -264,19 +238,19 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
              std::wstring(L"--extract-audio"), std::wstring(L"--audio-format"), std::wstring(L"mp3"),
              std::wstring(L"--embed-metadata"), std::wstring(L"--max-filesize"), std::wstring(L"100M"),
              std::wstring(L"--ffmpeg-location"), ffmpeg, std::wstring(L"--paths"), output,
-             std::wstring(L"--output"), std::wstring(L"%(title).100B [%(id)s].%(ext)s")})
+             std::wstring(L"--output"), playlist
+                 ? std::wstring(L"%(playlist_title).100B/%(title).100B [%(id)s].%(ext)s")
+                 : std::wstring(L"%(title).100B [%(id)s].%(ext)s")})
         argument(command, value);
-    if (playlistLimit > 0) {
+    if (playlist) {
         argument(command, L"--yes-playlist");
         argument(command, L"--playlist-end");
         argument(command, std::to_wstring(playlistLimit));
         argument(command, L"--ignore-errors");     // one song that is gone doesn't end the rest
-        // Songs in the folder already are skipped without asking YouTube, so a long list goes on where it stopped.
-        if (const auto have = listHave(output); !have.empty()) {
-            argument(command, L"--download-archive");
-            argument(command, have);
-        }
-    } else argument(command, L"--no-playlist");
+    } else {
+        argument(command, L"--no-playlist");
+        CreateDirectoryW(output.c_str(), nullptr);
+    }
     // Made in a folder of its own and moved over when it's done: the library opens a new song as soon as it sees one, and
     // the tool couldn't finish it then (a second copy, "song.temp.mp3", was left behind).
     wchar_t temp[MAX_PATH + 1]{};
