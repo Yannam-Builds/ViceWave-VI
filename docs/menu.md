@@ -28,4 +28,4 @@ Items tagged **EXP** in the menu are untested or only partly tested. Switch them
 
 - **Visualizer**: bars behind the animated player card.
 - **Import Playlist**: playlist downloads, up to a track limit.
-- **Sync Plex** and **Sync Subsonic** cache server tracks into the Music Folder, using Node.js and `server-library.mjs` next to the add-on. Put `plex.json` (`server`, `token`, and `playlistId` or `sectionId`) or `subsonic.json` (`server`, `username`, `password`, optional `playlistId`, `shuffle`, `bitrate`) in ViceWave's private Kerosene data folder. Both accept `cacheMiB` (default 2048). Keep these files private.
+- Workshop players need the full setup for Plex and Subsonic. **Sync Plex** and **Sync Subsonic** cache server tracks into the Music Folder, using Node.js and `server-library.mjs` next to the add-on. Put `plex.json` (`server`, `token`, and `playlistId` or `sectionId`) or `subsonic.json` (`server`, `username`, `password`, optional `playlistId`, `shuffle`, `bitrate`) in ViceWave's private Kerosene data folder. Both accept `cacheMiB` (default 2048). Keep these files private.

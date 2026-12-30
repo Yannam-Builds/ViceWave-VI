@@ -15,8 +15,19 @@ namespace ViceWaveStudio.Core
         private const ulong OffsetMask = 0x3FFFFFFUL;
         private const int TextureBytes = 32768; // 256x256 BC1
 
-        public static string ArchivePath(string gameFolder) =>
-            Path.Combine(gameFolder, "data", "ttdb", "ui", "ttdb_ui.ttpf");
+        public static string ArchivePath(string gameFolder)
+        {
+            string At(string dir) => Path.Combine(dir, "data", "ttdb", "ui", "ttdb_ui.ttpf");
+            string direct = At(gameFolder);
+            // ValidateGameFolder can return game/bin even when data is beside bin.
+            var dir = new DirectoryInfo(gameFolder);
+            if (!File.Exists(direct) && string.Equals(dir.Name, "bin", StringComparison.OrdinalIgnoreCase) && dir.Parent != null)
+            {
+                string sibling = At(dir.Parent.FullName);
+                if (File.Exists(sibling)) return sibling;
+            }
+            return direct;
+        }
 
         public static string OriginalBackupPath(string gameFolder) =>
             ArchivePath(gameFolder) + ".spotify-radio-v08-vicewave.previous";
@@ -296,28 +307,10 @@ namespace ViceWaveStudio.Core
         private static byte[][] StationPieces(byte[] icon)
         {
             byte[] blocks = new byte[TextureBytes], rgba = new byte[256 * 256 * 4], half = new byte[128 * 128 * 4];
-            double[] pr = new double[4], pg = new double[4], pb = new double[4];
             for (int by = 0; by < 64; by++)
                 for (int bx = 0; bx < 64; bx++)
-                {
-                    int from = BlockIndex(bx, by) * 8;
-                    Buffer.BlockCopy(icon, from, blocks, (by * 64 + bx) * 8, 8);
-                    ushort c0 = BitConverter.ToUInt16(icon, from), c1 = BitConverter.ToUInt16(icon, from + 2);
-                    uint picks = BitConverter.ToUInt32(icon, from + 4);
-                    Unpack565(c0, out pr[0], out pg[0], out pb[0]);
-                    Unpack565(c1, out pr[1], out pg[1], out pb[1]);
-                    double near = c0 > c1 ? 2 : 1, all = c0 > c1 ? 3 : 2;
-                    pr[2] = (near * pr[0] + pr[1]) / all; pg[2] = (near * pg[0] + pg[1]) / all; pb[2] = (near * pb[0] + pb[1]) / all;
-                    pr[3] = (pr[0] + 2 * pr[1]) / 3; pg[3] = (pg[0] + 2 * pg[1]) / 3; pb[3] = (pb[0] + 2 * pb[1]) / 3;
-                    for (int i = 0; i < 16; i++)
-                    {
-                        int pick = (int)(picks >> (2 * i) & 3);
-                        if (pick == 3 && c0 <= c1) continue;
-                        int to = ((by * 4 + i / 4) * 256 + bx * 4 + i % 4) * 4;
-                        rgba[to] = (byte)Math.Floor(pr[pick] + 0.5); rgba[to + 1] = (byte)Math.Floor(pg[pick] + 0.5);
-                        rgba[to + 2] = (byte)Math.Floor(pb[pick] + 0.5); rgba[to + 3] = 255;
-                    }
-                }
+                    Buffer.BlockCopy(icon, BlockIndex(bx, by) * 8, blocks, (by * 64 + bx) * 8, 8);
+            DecodeBlocks(blocks, 0, 256, rgba);
             for (int y = 0; y < 128; y++)
                 for (int x = 0; x < 128; x++)
                 {
@@ -332,10 +325,73 @@ namespace ViceWaveStudio.Core
             return new[] { woven.Take(SparePieces[0]).ToArray(), woven.Skip(SparePieces[0]).ToArray() };
         }
 
+        private static void DecodeBlocks(byte[] icon, int start, int side, byte[] rgba)
+        {
+            double[] pr = new double[4], pg = new double[4], pb = new double[4];
+            for (int by = 0; by < side / 4; by++)
+                for (int bx = 0; bx < side / 4; bx++)
+                {
+                    int from = start + (by * (side / 4) + bx) * 8;
+                    ushort c0 = BitConverter.ToUInt16(icon, from), c1 = BitConverter.ToUInt16(icon, from + 2);
+                    uint picks = BitConverter.ToUInt32(icon, from + 4);
+                    Unpack565(c0, out pr[0], out pg[0], out pb[0]);
+                    Unpack565(c1, out pr[1], out pg[1], out pb[1]);
+                    double near = c0 > c1 ? 2 : 1, all = c0 > c1 ? 3 : 2;
+                    pr[2] = (near * pr[0] + pr[1]) / all; pg[2] = (near * pg[0] + pg[1]) / all; pb[2] = (near * pb[0] + pb[1]) / all;
+                    pr[3] = (pr[0] + 2 * pr[1]) / 3; pg[3] = (pg[0] + 2 * pg[1]) / 3; pb[3] = (pb[0] + 2 * pb[1]) / 3;
+                    for (int i = 0; i < 16; i++)
+                    {
+                        int pick = (int)(picks >> (2 * i) & 3);
+                        if (pick == 3 && c0 <= c1) continue;
+                        int to = ((by * 4 + i / 4) * side + bx * 4 + i % 4) * 4;
+                        rgba[to] = (byte)Math.Floor(pr[pick] + 0.5); rgba[to + 1] = (byte)Math.Floor(pg[pick] + 0.5);
+                        rgba[to + 2] = (byte)Math.Floor(pb[pick] + 0.5); rgba[to + 3] = 255;
+                    }
+                }
+        }
+
+        public static (BitmapSource Large, BitmapSource Small, bool Matches) InspectArtwork(string gameFolder, byte[] intended)
+        {
+            var slots = SpareIn(ArchivePath(gameFolder));
+            var expected = StationPieces(intended);
+            var packed = slots.SelectMany(s => s.Texture).ToArray();
+            var layout = Convert.FromBase64String(SpareLayout.Base64);
+            var blocks = new byte[40960];
+            if (packed.Length != blocks.Length) throw new InvalidDataException("Unexpected station texture size.");
+            for (int i = 0; i < layout.Length / 2; ++i)
+                Buffer.BlockCopy(packed, i * 8, blocks, BitConverter.ToUInt16(layout, i * 2) * 8, 8);
+            BitmapSource Preview(int side, int start)
+            {
+                var pixels = new byte[side * side * 4];
+                DecodeBlocks(blocks, start, side, pixels);
+                for (int i = 0; i < pixels.Length; i += 4) {
+                    byte r = pixels[i]; pixels[i] = pixels[i + 2]; pixels[i + 2] = r;
+                }
+                var image = BitmapSource.Create(side, side, 96, 96, PixelFormats.Bgra32, null, pixels, side * 4);
+                image.Freeze();
+                return image;
+            }
+            return (Preview(256, 0), Preview(128, TextureBytes),
+                slots.Zip(expected, (slot, bytes) => slot.Texture.SequenceEqual(bytes)).All(ok => ok));
+        }
+
+        public static string StationPictureStatus(string gameFolder)
+        {
+            if (string.IsNullOrWhiteSpace(gameFolder)) return "no game folder selected";
+            string archive = ArchivePath(gameFolder);
+            if (!File.Exists(archive)) return "texture archive missing";
+            var slots = SpareIn(archive);
+            if (slots.All(slot => slot.Raw.Length == 256))
+                return "compact slot (normally test stripes). If visible, apply station artwork and restart.";
+            return slots.Select((slot, n) => slot.Stored == SparePieces[n] + 11).All(ok => ok)
+                ? "both setup-sized pieces present" : "unrecognized station artwork layout";
+        }
+
         private static void WriteSpare(string archive, LogoSlot[] next)
         {
             string staging = archive + ".spotify-radio.installing", old = archive + ".vicewave-old";
-            if (File.Exists(staging)) File.Delete(staging);
+            bool staged = false;
+            if (File.Exists(old)) throw new IOException("An earlier station backup still exists: " + old);
             try
             {
                 using (var source = new FileStream(archive, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -359,6 +415,7 @@ namespace ViceWaveStudio.Core
                     Set(now[1].Index, Moved(BitConverter.ToUInt64(table, now[1].Index * 8), start + next[0].Raw.Length));
                     using (var dest = new FileStream(staging, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
                     {
+                        staged = true;
                         CopyRange(source, dest, 0, start);
                         dest.Seek(24, SeekOrigin.Begin);
                         dest.Write(table, 0, table.Length);
@@ -368,12 +425,20 @@ namespace ViceWaveStudio.Core
                         dest.Flush(true);
                     }
                 }
-                SlotIn(staging);
-                if (!SpareIn(staging).Zip(next, (slot, piece) => slot.Texture.SequenceEqual(piece.Texture)).All(same => same))
-                    throw new InvalidDataException("The staged station picture failed readback verification.");
-                if (File.Exists(old)) File.Delete(old);
+                void Verify(string file)
+                {
+                    SlotIn(file);
+                    if (!SpareIn(file).Zip(next, (slot, piece) => slot.Texture.SequenceEqual(piece.Texture)).All(same => same))
+                        throw new InvalidDataException("Station artwork failed readback verification.");
+                }
+                Verify(staging);
                 File.Move(archive, old);
-                try { File.Move(staging, archive); }
+                try
+                {
+                    File.Move(staging, archive);
+                    try { Verify(archive); }
+                    catch { File.Move(archive, staging); throw; }
+                }
                 catch
                 {
                     if (!File.Exists(archive)) File.Move(old, archive);
@@ -383,7 +448,7 @@ namespace ViceWaveStudio.Core
             }
             finally
             {
-                if (File.Exists(staging)) { try { File.Delete(staging); } catch { } }
+                if (staged && File.Exists(staging)) { try { File.Delete(staging); } catch { } }
             }
         }
 
@@ -467,8 +532,6 @@ namespace ViceWaveStudio.Core
                 throw new ArgumentException("The icon must be a 256x256 BC1 texture.");
 
             string staging = archive + ".spotify-radio.installing";
-            if (File.Exists(staging)) File.Delete(staging);
-
             bool staged = false;
             try
             {

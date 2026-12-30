@@ -40,7 +40,8 @@ static_assert(std::size(kLayout) == 1024 + 4096);
 
 BOOL (*g_remove)(int) = nullptr;
 HANDLE g_thread = nullptr;
-std::array<std::atomic<int>, 12> g_swaps{};
+// Two pieces, each requested either with or without padding, for stock, setup and their shifted variants.
+std::array<std::atomic<int>, 16> g_swaps{};
 std::vector<uint8_t> g_wktt;                  // the logo as WKTT's picture is kept
 std::atomic<bool> g_own{false};               // the spare picture is the logo
 int (*g_add)(const char*, uint64_t, uint32_t, uint32_t, const void*) = nullptr;
@@ -133,29 +134,37 @@ bool swapIn(uint64_t offset, uint32_t stored, const void* bytes, size_t size) {
     const int id = g_add ? g_add("ttdb_ui.ttpf", offset, stored, uint32_t(size), bytes) : 0;
     if (id <= 0) return false;
     for (auto& swap : g_swaps) if (int none = 0; swap.compare_exchange_strong(none, id)) return true;
+    if (g_remove) g_remove(id);
     return false;
+}
+void dropSwaps() {
+    for (auto& swap : g_swaps) if (const int id = swap.exchange(0); id && g_remove) g_remove(id);
 }
 bool swapWktt() {
     bool ok = !g_wktt.empty();
     for (const uint32_t stored : kStored) ok = ok && swapIn(kOffset, stored, g_wktt.data(), g_wktt.size());
+    if (!ok) dropSwaps();
     return ok;
 }
 bool swapSpare() {
     if (g_rgba.empty()) return false;
     const auto blocks = encodeSpare(g_rgba);
-    size_t at = 0;
-    bool ok = true;
-    for (const Piece& p : kSpareAt) {
-        for (const uint64_t moved : {uint64_t(0), kPatched}) for (const uint32_t stored : {p.stored, p.stored - p.padding})
-            ok = ok && swapIn(p.offset + moved, stored, &blocks[at], size_t(p.blocks) * 8);
-        at += p.blocks;
+    // A legacy WKTT patch can still be present if the original was lost. Setup then puts the spare logo
+    // at the shifted address too. Register matching mip/full pairs, including the shifted setup layout.
+    for (const auto* layout : {kSpareAt, kSpareSet}) {
+        for (const uint64_t moved : {uint64_t(0), kPatched}) for (const bool padded : {true, false}) {
+            size_t at = 0;
+            for (size_t n = 0; n < std::size(kSpareAt); ++n) {
+                const Piece& p = layout[n];
+                if (!swapIn(p.offset + moved, padded ? p.stored : p.stored - p.padding, &blocks[at], size_t(p.blocks) * 8)) {
+                    dropSwaps();
+                    return false;
+                }
+                at += p.blocks;
+            }
+        }
     }
-    at = 0;
-    for (const Piece& p : kSpareSet) {
-        for (const uint32_t stored : {p.stored, p.stored - p.padding}) ok = ok && swapIn(p.offset, stored, &blocks[at], size_t(p.blocks) * 8);
-        at += p.blocks;
-    }
-    return ok;
+    return true;
 }
 
 std::vector<uint8_t> decode(const std::vector<uint8_t>& bytes) {   // the built-in logo is only there as the game keeps it
@@ -237,7 +246,9 @@ void start() {
     if (g_thread) return;
     {
         const HMODULE vh = GetModuleHandleW(L"ViceHook.dll");
-        g_own = vh && GetProcAddress(vh, "radioStationAdd") && GetProcAddress(vh, "radioStationIcon") && GetProcAddress(vh, "textureSwapAdd");
+        // chooseStation can create a station even on a bridge without textureSwapAdd. In that case
+        // VISE or the setup-patched texture still needs the spare key, and WKTT must keep its own.
+        g_own = vh && GetProcAddress(vh, "radioStationAdd") && GetProcAddress(vh, "radioStationIcon");
     }
     g_thread = CreateThread(nullptr, 0, [](void*) -> DWORD {
         const HMODULE vh = GetModuleHandleW(L"ViceHook.dll");
@@ -277,10 +288,15 @@ void takeWktts() {
     if (!g_own.exchange(false)) return;
     if (g_picture) {
         vise::call(vise::PictureBind, uint64_t(kSpare), uint64_t(0));
-        vise::call(vise::PictureBind, uint64_t(kAsset), g_picture);
+        if (vise::call(vise::PictureBind, uint64_t(kAsset), g_picture) != vise::kOk) {
+            vise::call(vise::PictureRelease, g_picture);
+            g_picture = g_nextTry = 0;
+            g_tries = 0;
+            say("vicewave: station icon: VISE couldn't bind WKTT's icon, retrying");
+        }
     }
-    for (auto& swap : g_swaps) if (const int id = swap.exchange(0); id && g_remove) g_remove(id);
-    if (g_add && !swapWktt()) say("vicewave: station icon: the swap was refused (ViceHook.log says why)");
+    dropSwaps();
+    if (g_add && g_remove && !swapWktt()) say("vicewave: station icon: the swap was refused (ViceHook.log says why)");
 }
 void tick(unsigned long long now) {
     if (g_picture || g_tries >= 60 || !g_drawn || g_rgba.empty() || now < g_nextTry) return;
@@ -290,7 +306,10 @@ void tick(unsigned long long now) {
     uint64_t picture = 0;
     int how = vise::call(vise::PictureRgba, "vicewave_station", uint32_t(kSide), uint32_t(kSide), static_cast<const uint8_t*>(g_rgba.data()),
         g_rgba.size(), &picture);
-    if (how == vise::kOk && picture) how = vise::call(vise::PictureBind, station_icon::picture(), picture);
+    if (how == vise::kOk && picture) {
+        how = vise::call(vise::PictureBind, station_icon::picture(), picture);
+        if (how != vise::kOk) vise::call(vise::PictureRelease, picture);
+    }
     if (how == vise::kOk && picture) {
         g_picture = picture;
         say("vicewave: station icon: shown through VISE");
@@ -311,7 +330,7 @@ void stop() {
     g_picture = g_nextTry = 0;
     g_tries = 0;
     g_drawn = false;
-    for (auto& swap : g_swaps) if (const int id = swap.exchange(0); id && g_remove) g_remove(id);
+    dropSwaps();
 }
 
 }  // namespace station_icon

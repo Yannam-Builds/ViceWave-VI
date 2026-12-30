@@ -1,3 +1,4 @@
+import { hasVise, isViseFolder, loaderIssue, protectedHook, validPe64 } from './runner-layout.mjs';
 // ViceHook, Kerosene and the YouTube tools from their own GitHub releases, and nowhere else: the newest one, checked against the SHA-256
 // GitHub lists for it. When GitHub can't be asked, the version ViceWave was tested with, whose SHA-256 is below.
 import fs from 'node:fs';
@@ -213,8 +214,28 @@ export function backupFolder(mods) {
     return path.resolve(mods, '..', '_backup', 'vicewave-setup-' + stamp);
 }
 
-// The newest ViceHook.dll into `mods`. program: the folder of a larp.exe that needs ViceHook's small loader beside it.
+export async function ensureLoader(program, get = fetch, unpackPackage = withPackage) {
+    if (!program) return;
+    const loader = path.join(program, 'xinput1_4.dll');
+    const issue = loaderIssue(program);
+    if (!issue) return;
+    if (fs.existsSync(loader) || fs.existsSync(loader + '.off') || hasVise(program)) throw new Error(issue);
+    try {
+        await unpackPackage('loader', folder => {
+            const source = path.join(folder, 'xinput1_4.dll');
+            if (!validPe64(source)) throw new Error(issue);
+            fs.copyFileSync(source, loader, fs.constants.COPYFILE_EXCL);
+        }, get);
+    } catch (error) {
+        throw new Error(issue, { cause: error });
+    }
+    const after = loaderIssue(program);
+    if (after) throw new Error(after);
+}
+
 export async function installViceHook(mods, program = null, get = fetch) {
+    if (isViseFolder(mods) || hasVise(mods)) throw new Error(protectedHook);
+    await ensureLoader(program, get);
     const backup = backupFolder(mods);
     const version = await withPackage('vicehook', (folder, version) => {
         const dll = path.join(folder, 'bin', 'ViceHook.dll');
@@ -222,8 +243,5 @@ export async function installViceHook(mods, program = null, get = fetch) {
         replaceFile(dll, path.join(mods, 'ViceHook.dll'), backup);
         return version;
     }, get);
-    const loader = program && path.join(program, 'xinput1_4.dll');
-    if (loader && !fs.existsSync(loader))
-        await withPackage('loader', folder => replaceFile(path.join(folder, 'xinput1_4.dll'), loader, backup), get);
     return { version, backup: fs.existsSync(backup) ? backup : null };
 }

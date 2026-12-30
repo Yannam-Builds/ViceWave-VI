@@ -47,6 +47,7 @@ struct Hook {
     int (*keyToText)(DWORD, char*, int) = nullptr;
     void (*releaseTexture)(int) = nullptr;
     int (*shown)(uint32_t) = nullptr;
+    BOOL (*holdPad)(HMODULE, const char*, uint32_t) = nullptr;
 } hook;
 
 LogFn g_log = nullptr;
@@ -263,7 +264,7 @@ void onSelect(const char*, const char* json, void*) {
 
 }  // namespace
 
-bool start(LogFn log, KeepFn keep) {
+bool start(LogFn log, KeepFn keep, bool reportFailure) {
     if (g_started) return true;
     g_log = log;
     g_keep = keep;
@@ -288,14 +289,15 @@ bool start(LogFn log, KeepFn keep) {
     find(hook.releaseTexture, "releaseTexture");
     find(hook.keyToText, "keyToText");
     find(hook.shown, "phoneAppShown");
+    find(hook.holdPad, "holdGamePad");
     g_panel = draws && !all && vise::here();
-    if (!draws || (!all && !g_panel)) { log("vicewave: phone app: needs ViceHook 0.26.0 or newer, or VISE 0.9.7 or newer"); return false; }
+    if (!draws || (!all && !g_panel)) { if (reportFailure) log("vicewave: phone app: needs ViceHook 0.26.0 or newer, or VISE 0.9.7 or newer"); return false; }
     if (!g_panel) {
         // VISE may still take the tile when this game build's phone is one ViceHook can't add to.
-        if (!hook.appAdd(kApp, station_icon::picture()) && !vise::here()) { log("vicewave: phone app: this game build's phone isn't supported"); return false; }
+        if (!hook.appAdd(kApp, station_icon::picture()) && !vise::here()) { if (reportFailure) log("vicewave: phone app: this game build's phone isn't supported"); return false; }
         hook.focused();   // starts ViceHook's watch on the phone
         g_event = hook.subscribe(self(), "phone_select", &onSelect, nullptr);
-        if (!g_event) { hook.appRemove(kApp); log("vicewave: phone app: no phone events from ViceHook"); return false; }
+        if (!g_event) { hook.appRemove(kApp); if (reportFailure) log("vicewave: phone app: no phone events from ViceHook"); return false; }
     }
     g_screen = std::make_unique<phone_ui::Screen>();
     g_quit = g_dirty = false;
@@ -305,7 +307,7 @@ bool start(LogFn log, KeepFn keep) {
     catch (...) {
         if (!g_panel) { hook.unsubscribe(g_event); hook.appRemove(kApp); }
         g_screen.reset();
-        log("vicewave: phone app: no thread to draw on");
+        if (reportFailure) log("vicewave: phone app: no thread to draw on");
         return false;
     }
     g_started = true;
@@ -373,6 +375,27 @@ bool take(phone_ui::Action& action) {
     return true;
 }
 
+// The phone's own controls, off in the game itself. The filters on the way in miss some pads: a DualSense over Bluetooth
+// still moved the home screen under the app, opened what was on it, and B went home instead of back.
+constexpr uint32_t control(const char* s) {   // joaat; the names are in capitals
+    uint32_t h = 0;
+    for (; *s; ++s) { h += static_cast<uint8_t>(*s >= 'A' && *s <= 'Z' ? *s + 32 : *s); h += h << 10; h ^= h >> 6; }
+    h += h << 3; h ^= h >> 11; return h + (h << 15);
+}
+static_assert(control("INPUT_FRONTEND_CANCEL") == 0x156F7119);
+void phoneControlsOff() {
+    constexpr uint32_t kOff[] = {
+        control("INPUT_GAME_MENU_UP"), control("INPUT_GAME_MENU_DOWN"), control("INPUT_GAME_MENU_LEFT"), control("INPUT_GAME_MENU_RIGHT"),
+        control("INPUT_GAME_MENU_ACCEPT"), control("INPUT_GAME_MENU_CANCEL"), control("INPUT_GAME_MENU_OPTION"), control("INPUT_GAME_MENU_EXTRA_OPTION"),
+        control("INPUT_FRONTEND_UP"), control("INPUT_FRONTEND_DOWN"), control("INPUT_FRONTEND_LEFT"), control("INPUT_FRONTEND_RIGHT"),
+        control("INPUT_FRONTEND_ACCEPT"), control("INPUT_FRONTEND_CANCEL"), control("INPUT_FRONTEND_X"), control("INPUT_FRONTEND_Y"),
+        control("INPUT_FRONTEND_LB"), control("INPUT_FRONTEND_RB"),
+        control("INPUT_SCRIPT_PAD_UP"), control("INPUT_SCRIPT_PAD_DOWN"), control("INPUT_SCRIPT_PAD_LEFT"), control("INPUT_SCRIPT_PAD_RIGHT"),
+        control("INPUT_SCRIPT_RDOWN"), control("INPUT_SCRIPT_RRIGHT"), control("INPUT_SCRIPT_RLEFT"), control("INPUT_SCRIPT_RUP"),
+        control("INPUT_PHONE"), control("INPUT_OPEN_WHEEL_MENU"), control("INPUT_COVER")};
+    for (const uint32_t c : kOff) PAD::DISABLE_CONTROL_ACTION(0, c, FALSE);
+}
+
 void tick(unsigned long long now, const Input& input) {
     using phone_ui::Key;
     if (!g_started) return;
@@ -430,7 +453,14 @@ void tick(unsigned long long now, const Input& input) {
     pasting = paste;
     const bool typing = g_open && input.keyboard && hook.keyToText && g_screen->typing();
     typeKeys(typing);
+    constexpr unsigned short kLB = 0x0100, kRB = 0x0200;
     if (g_open) {
+        // LB and RB turn the tabs from anywhere, also where left and right do something else (Daniel, pull request #2).
+        const unsigned short pressed = input.buttons & ~g_before & (kLB | kRB);
+        if (pressed == kLB || pressed == kRB) {
+            g_screen->turnTab(pressed == kRB ? 1 : -1);
+            want(Showing::App, true);
+        }
         for (int i = 0; i < 6 && g_open; ++i) {
             const auto& b = kButtons[i];
             const bool down = (input.buttons & b.button) || (keys & (1u << i));
@@ -454,12 +484,16 @@ void tick(unsigned long long now, const Input& input) {
     g_before = input.buttons;
     g_keysBefore = keys;
     // The phone underneath must not get these: not while the app is open, nor the press that closed it until it is let go.
-    if (!g_open && g_linger && !(input.buttons & 0x3000) && !(keys & 0x30)) g_linger = false;
+    if (!g_open && g_linger && !(input.buttons & (0x3000 | kLB | kRB)) && !(keys & 0x30)) g_linger = false;
     if (g_open || g_linger) {
         blockGameInput(VH_BLOCK_PAD_NAV | (typing ? VH_BLOCK_KEYBOARD : 0));
         for (const auto& b : kButtons) hook.blockKey(b.key);
+        if (hook.holdPad) hook.holdPad(self(), nullptr, kLB | kRB);
         if (g_keep) g_keep(typing);
     }
+    static unsigned long long offUntil = 0;      // a moment past the press that closed it, which the game may see late
+    if (g_open || g_linger) offUntil = now + 300;
+    if (now < offUntil && up) phoneControlsOff();
     holdFront(g_open);
     tile::claim(up && (g_open || g_linger));
     want(g_open ? Showing::App : up && !g_panel && hook.focused() == kApp && !otherInFront() ? Showing::Name : Showing::None, false);

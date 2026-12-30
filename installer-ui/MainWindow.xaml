@@ -333,6 +333,12 @@
                                             <Button x:Name="BtnResetLogo" Grid.Column="4" Style="{StaticResource SecondaryButton}" Content="Reset" Click="ResetLogo_Click"/>
                                             <Button x:Name="BtnApplyLogo" Grid.Column="6" Style="{StaticResource PrimaryButton}" Content="Apply" MinHeight="36" Padding="16,0" Click="ApplyArtwork_Click"/>
                                         </Grid>
+                                        <DockPanel Margin="0,12,0,0" LastChildFill="True">
+                                            <Button x:Name="BtnRepairIcon" DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Visibility="Collapsed" Click="RepairIcon_Click"/>
+                                            <Image x:Name="DiskLarge" Width="36" Height="36" Margin="0,0,8,0" ToolTip="256 × 256"/>
+                                            <Image x:Name="DiskSmall" Width="24" Height="24" Margin="0,0,12,0" ToolTip="128 × 128"/>
+                                            <TextBlock x:Name="DiskStatus" VerticalAlignment="Center" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" FontSize="12" Margin="0,0,8,0"/>
+                                        </DockPanel>
                                     </StackPanel>
                                 </Grid>
                             </Border>

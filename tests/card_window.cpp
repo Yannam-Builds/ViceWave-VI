@@ -118,6 +118,11 @@ int main(int argc, char** argv) {
     wait(1200);
     const int all = drawnOn(folder, "editor");
     check(all > card * 3, "the seek strip and the editor too");
+    s.editor.items.clear();
+    for (int i = 1; i <= 10; ++i) s.editor.items.push_back({L"Row " + std::to_wstring(i), L"On", vicefx::EditorKind::Toggle, true, 0});
+    s.editor.selected = 0; vicefx::update(s); wait(700); drawnOn(folder, "editor-top");
+    for (int i = 1; i < 10; ++i) { s.editor.selected = i; vicefx::update(s); wait(60); }
+    wait(900); drawnOn(folder, "editor-last");
     s.show = s.showSeek = s.editor.open = false;
     vicefx::update(s);
     wait(2500);

@@ -10,14 +10,14 @@
 | No ViceWave tile on the phone | Check ViceHook is 0.29.2 or newer, then restart the game |
 | Nothing plays from Spotify or a browser | Check **Auto-Route App Audio** is on. If **Quiet Capture** is off, Windows also has to list a second sound output. See [Audio routing](guide.md#audio-routing) |
 | Downloads fail | Run setup and let it download or update the YouTube tools, or read the reason under the download |
-| Anything else | Run **Make ViceWave Log.bat** from the ZIP and attach the file to an [issue](https://github.com/Yannam-Builds/spotify-radio-kerosene/issues) |
+| Anything else | Run **Make ViceWave Log.bat** from the ZIP and review the file before attaching it to an [issue](https://github.com/Yannam-Builds/spotify-radio-kerosene/issues) |
 
 ## Uninstall and logs
 
 The zip has more tools next to setup. They remember the folders you gave setup, so you can press Enter through them.
 
 - **Uninstall ViceWave.bat** removes ViceWave (any edition) and puts the game's own radio pictures back. Your settings and the station folder stay for a reinstall.
-- **Make ViceWave Log.bat** saves a `ViceWave-log-<date>.txt` on your Desktop: the ViceWave lines from `ViceHook.log`, what's in your mods and plugins folders, the icon state, and whether Spotify or Spotifast is running. Attach it when you open an issue or ask for help.
+- **Make ViceWave Log.bat** saves a report on your Desktop with setup details, artwork status and ViceWave messages from `ViceHook.log` and `vise.log`. Review it for personal details before sharing.
 - **YouTube Sign-in.bat** sets up a YouTube sign-in for imports that YouTube blocks (Firefox or a cookies file).
 - **Update Station Artwork.bat** applies a changed station name or logo.
 

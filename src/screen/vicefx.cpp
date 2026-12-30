@@ -43,6 +43,7 @@ namespace {
 
 constexpr float margin = 24, width = 408, height = 160;  // the window, in card units; the card is 360 x 112 inside it
 constexpr float editorPad = 20, editorPanelW = 376, editorPanelH = 508;
+constexpr float editorRowH = 40, editorRowsH = editorPanelH - 92 - 40;   // a row, and the room for them between tabs and footer
 constexpr float editorWinW = editorPanelW + 2 * editorPad, editorWinH = editorPanelH + 2 * editorPad;
 constexpr float pi = 3.14159265359f;
 constexpr double never = std::numeric_limits<double>::infinity();
@@ -228,7 +229,7 @@ class Renderer {
     bool hasTrack = false;
     State st;
     Spring morph, entry, trackFx{1, 0, 1}, artPop{1, 0, 1}, buttonPop{1, 0, 1}, pauseFx, viz, volumeFx, volumeFill{1, 0, 1};
-    Spring editorEntry, editorRowY, editorTabX, editorTabW{76, 0, 76}, editorTabSlide, editorPulse;
+    Spring editorEntry, editorScroll, editorRowY, editorTabX, editorTabW{76, 0, 76}, editorTabSlide, editorPulse;
     std::array<Spring, 12> editorItemAnim{};
     std::array<Spring, 16> bars{};
     double lastStep = 0, lastFrame = -never, lastProgress = -never, trackTime = 0, start = 0;
@@ -757,6 +758,16 @@ class Renderer {
                 if (snap) editorRowY.reset(float(st.editor.selected));
                 else editorRowY.target = float(st.editor.selected);
             }
+            // A page longer than the panel follows the selected row.
+            const float most = (std::max)(0.f, float(st.editor.items.size()) * editorRowH - editorRowsH);
+            const float top = float((std::max)(0, st.editor.selected)) * editorRowH;
+            float to = snap ? 0.f : editorScroll.target;
+            if (top < to) to = top;
+            if (top + editorRowH > to + editorRowsH) to = top + editorRowH - editorRowsH;
+            if (st.editor.selected == static_cast<int>(st.editor.items.size()) - 1) to = most;
+            to = std::clamp(to, 0.f, most);
+            if (snap) editorScroll.reset(to);
+            else editorScroll.target = to;
             const size_t n = (std::min)(st.editor.items.size(), editorItemAnim.size());
             for (size_t i = 0; i < n; ++i) {
                 const auto& it = st.editor.items[i];
@@ -1132,14 +1143,14 @@ class Renderer {
 
             // Rows region (clipped, smoothly slid on tab switch)
             const float listTop = tabTop + tabH + 10.f;
-            const float rowH = 40.f;
+            const float rowH = editorRowH, rowsTop = listTop - editorScroll.x;
             const float footerY = py + ph - 36.f;
             dc->PushAxisAlignedClip(RectF(px + 8.f, listTop - 2.f, px + pw - 8.f, footerY - 4.f),
                 D2D1_ANTIALIAS_MODE_ALIASED);
 
             // Gliding selection highlight capsule (hidden while tab bar is focused)
             if (!st.editor.items.empty() && !tabFocused) {
-                const float selY = listTop + editorRowY.x * rowH;
+                const float selY = rowsTop + editorRowY.x * rowH;
                 const auto selRect = RectF(px + 12.f, selY + 2.f, px + pw - 12.f, selY + rowH - 2.f);
                 fill(selRect, 10.f, ColorF(accentBase.r, accentBase.g, accentBase.b, .14f));
                 ink->SetColor(ColorF(accentBase.r, accentBase.g, accentBase.b, .34f));
@@ -1155,7 +1166,7 @@ class Renderer {
             for (size_t i = 0; i < count; ++i) {
                 const auto& it = st.editor.items[i];
                 const bool sel = static_cast<int>(i) == st.editor.selected;
-                const float ry = listTop + float(i) * rowH;
+                const float ry = rowsTop + float(i) * rowH;
                 const float lx = px + 24.f + contentShift;
                 const float rx = px + pw - 22.f + contentShift;
                 const float anim = unit(editorItemAnim[i].x);
@@ -1221,6 +1232,10 @@ class Renderer {
                 }
             }
             dc->PopAxisAlignedClip();
+            if (const float all = float(st.editor.items.size()) * rowH; all > editorRowsH) {   // there is more: how much, and where you are
+                const float barH = editorRowsH * editorRowsH / all, barY = listTop + (editorRowsH - barH) * unit(editorScroll.x / (all - editorRowsH));
+                fill(RectF(px + pw - 7.f, barY, px + pw - 4.f, barY + barH), 1.5f, color(0xffffff, .26f));
+            }
 
             // Clean footer divider + single shortcut hint line
             fill(RectF(px + 16.f, footerY, px + pw - 16.f, footerY + 1.f), .5f, color(0xffffff, .08f));
@@ -1370,7 +1385,7 @@ class Renderer {
         morph.step(dt, 265, 30); entry.step(dt, 255, 27); trackFx.step(dt, 205, 30);
         artPop.step(dt, 310, 16); buttonPop.step(dt, 350, 18); pauseFx.step(dt, 280, 29); viz.step(dt, 225, 30);
         volumeFx.step(dt, 400, 40); volumeFill.step(dt, 300, 30);
-        editorEntry.step(dt, 275, 28); editorRowY.step(dt, 430, 33);
+        editorEntry.step(dt, 275, 28); editorScroll.step(dt, 430, 33); editorRowY.step(dt, 430, 33);
         editorTabX.step(dt, 390, 31); editorTabW.step(dt, 390, 31);
         editorTabSlide.step(dt, 340, 30); editorPulse.step(dt, 420, 26);
         for (auto& s : editorItemAnim) s.step(dt, 360, 30);
@@ -1386,7 +1401,7 @@ class Renderer {
         }
     }
     bool editorAnimating() const {
-        if (editorEntry.active() || editorRowY.active() || editorTabX.active() || editorTabW.active() ||
+        if (editorEntry.active() || editorScroll.active() || editorRowY.active() || editorTabX.active() || editorTabW.active() ||
             editorTabSlide.active() || editorPulse.active()) return true;
         for (const auto& s : editorItemAnim) if (s.active()) return true;
         return false;

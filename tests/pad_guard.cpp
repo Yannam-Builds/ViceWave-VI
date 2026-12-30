@@ -87,6 +87,8 @@ int main(int argc, char** argv) {
     check("the game gets every button while ViceWave is closed", game(&b) && b == 0x3FFF);
     pad_guard::keep();
     check("open: no d-pad, A or B", game(&b) && b == (0x3FFFu & ~0x3CCu));
+    pad_guard::keep(true); check("the phone app open: no LB or RB either", game(&b) && b == (0x3FFFu & ~0xFCCu));
+    pad_guard::keep(); check("the menu open: they are the game's again", game(&b) && b == (0x3FFFu & ~0x3CCu));
     check("the sticks and triggers still get through", s.rest[0] == 0.5f && s.rest[5] == 0.5f);
     Sleep(150); pad_guard::keep(); Sleep(150);
     check("still kept while it goes on asking", game(&b) && !(b & 0x3CC));

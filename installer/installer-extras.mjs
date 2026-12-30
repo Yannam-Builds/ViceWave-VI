@@ -4,9 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { needed, olderThan, withPackage, replaceFile, backupFolder, viceHookDetails } from './official.mjs';
+import { hasVise, isSuspectEngine, isViseFolder, loaderIssue, validPe64, viceHookFor, viseIssue } from './runner-layout.mjs';
+import { ensureLoader, needed, olderThan, withPackage, replaceFile, backupFolder, viceHookDetails } from './official.mjs';
 
-export { olderThan };
+export { isSuspectEngine, olderThan };
 export const recommendedKerosene = needed.kerosene;
 
 // <build>\ViceWaveTools, beside the mods folder: kept out of mods\ so no loader or asset overlay looks at it.
@@ -15,6 +16,45 @@ export function toolsFolder(mods) {
 }
 
 // ---- the game must be closed --------------------------------------------------------------------------------------
+
+export function suspectRoot(dir) {
+    for (let i = 0, p = dir; i < 4; i++, p = path.dirname(p)) {
+        if (path.basename(p).toLowerCase() === 'suspect') return p;
+    }
+}
+
+export function selectedSuspectRoot(input, dir) {
+    const launcher = 'suspect-launcher.exe';
+    const explicit = fs.statSync(input, { throwIfNoEntry: false })?.isFile();
+    if (explicit && path.basename(input).toLowerCase() === launcher)
+        return process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Suspect');
+    const root = suspectRoot(dir);
+    if (explicit) return /^suspect-(?:native.*|classic)\.exe$/i.test(path.basename(input)) ? root : null;
+    if (isSuspectEngine(dir)) return root;
+    const entries = fs.readdirSync(dir).map(name => name.toLowerCase());
+    if (!entries.includes(launcher)) return root === dir ? root : null;
+    const localRunner = entries.some(name => name !== launcher && name.endsWith('.exe')) ||
+        ['mods', 'plugins', 'bin', 'engine', 'vise-kelvaroq'].some(name => fs.statSync(path.join(dir, name), { throwIfNoEntry: false })?.isDirectory());
+    return !localRunner && process.env.LOCALAPPDATA
+        ? path.join(process.env.LOCALAPPDATA, 'Suspect') : null;
+}
+
+export function isSuspectPlugin(dir) {
+    return isViseFolder(dir) && isSuspectEngine(path.dirname(dir));
+}
+
+export function suspectPlugins(root) {
+    const versions = path.join(root, 'versions');
+    let classic = [];
+    try { classic = fs.readdirSync(versions).filter(n => /^v/i.test(n)).map(n => path.join(versions, n, 'plugins')); } catch {}
+    return [path.join(root, 'native', 'native', 'plugins'), ...classic].filter(isSuspectPlugin);
+}
+
+export function loaderFolder(target, forViceHook = false) {
+    const dir = path.dirname(target.modsDir);
+    if (target.mode === 'larp-bat') return forViceHook ? dir : null;
+    return target.mode === 'direct-mods' && ['vodka.exe', 'vodka-continued.exe'].some(n => fs.existsSync(path.join(dir, n))) ? dir : null;
+}
 
 function runnerExes(folder) {
     const dirs = [
@@ -41,13 +81,13 @@ function runnerExes(folder) {
     return [...exes];
 }
 
-export function runningFrom(folder) {
+export function runningFrom(folder, list) {
     const exes = runnerExes(folder);
-    if (!exes.length) return [];
-    let list = '';
-    try { list = execFileSync('tasklist.exe', ['/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true }); } catch { return []; }
+    const suspect = suspectRoot(folder);
+    if (!exes.length && !suspect) return [];
+    if (list == null) try { list = execFileSync('tasklist.exe', ['/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true }); } catch { return []; }
     const running = new Set(list.split(/\r?\n/).map(line => (line.split('","')[0] || '').replace(/^"/, '').toLowerCase()));
-    return exes.filter(name => running.has(name));
+    return [...running].filter(name => exes.includes(name) || (suspect && /^suspect-(native.*|classic)\.exe$/.test(name)));
 }
 
 // ---- Kerosene -----------------------------------------------------------------------------------------------------
@@ -64,30 +104,35 @@ export function keroseneVersion(mods) {
     return null;
 }
 
-function hasViseBridge(dir) {
-    return fs.existsSync(path.join(dir, 'ViceHook.dll')) &&
-        (fs.existsSync(path.join(dir, 'vise.ini')) || fs.existsSync(path.join(dir, 'vise_core.dll')) ||
-         fs.existsSync(path.join(dir, 'plugins')));
-}
-
 export function keroseneTarget(input) {
     const candidate = path.resolve(input);
     let build = fs.statSync(candidate).isFile() ? path.dirname(candidate) : candidate;
-    let leaf = path.basename(build).toLowerCase();
-    if (leaf === 'mods' || leaf === 'plugins') build = path.dirname(build);
-    leaf = path.basename(build).toLowerCase();
+    const leaf = path.basename(build).toLowerCase();
+    const direct = (dir, root = path.dirname(dir)) => ({ build: root, variant: 'victory-darner', mode: 'direct-mods', modsDir: dir });
+    const plugins = dir => ({ build: path.dirname(dir), variant: 'victory-darner', mode: 'vise-plugins', modsDir: dir });
+    const larp = dir => ({ build: path.resolve(dir, '..', '..'), variant: 'larp', mode: 'larp-bat', modsDir: dir });
+    if (leaf === 'plugins') return plugins(build);
+    if (leaf === 'mods') {
+        const engine = path.dirname(build);
+        if (path.basename(engine).toLowerCase() === 'bin' &&
+            fs.readdirSync(engine).some(name => /^larp.*\.exe$/i.test(name))) return larp(build);
+        return direct(build);
+    }
+
+    const root = selectedSuspectRoot(candidate, build);
+    if (root && (path.basename(candidate).toLowerCase() === 'suspect-launcher.exe' || !isSuspectEngine(build)))
+        return direct(path.join(root, 'mods'), root);
+    if (hasVise(build)) return plugins(path.join(build, 'plugins'));
+    if (root) return direct(path.join(root, 'mods'), root);
+
     if (leaf === 'native' && path.basename(path.dirname(build)).toLowerCase() === 'bin') {
         build = path.resolve(build, '..', '..');
     } else if (leaf === 'bin' && fs.existsSync(path.join(path.dirname(build), 'vise-kelvaroq'))) {
         build = path.dirname(build);
     }
 
-    // VISE runners (LarpMoreBetter, Kelvaroq, VODKA with VISE) keep ViceHook.dll beside plugins\ and load Kerosene.asi from plugins\.
-    for (const dir of [build, path.join(build, 'bin'), path.join(build, 'engine'), path.join(build, 'vise-kelvaroq')]) {
-        if (hasViseBridge(dir)) {
-            return { build, variant: 'victory-darner', mode: 'vise-plugins', modsDir: path.join(dir, 'plugins') };
-        }
-    }
+    for (const dir of [build, path.join(build, 'bin'), path.join(build, 'engine'), path.join(build, 'vise-kelvaroq')])
+        if (hasVise(dir)) return plugins(path.join(dir, 'plugins'));
 
     // SHADDER keeps its engine and mods folder under engine\.
     const engineDir = path.join(build, 'engine');
@@ -148,12 +193,63 @@ export async function keepNewerViceHook(mods, work) {
     return result;
 }
 
-export async function installKerosene(target) {
-    return keepNewerViceHook(target.modsDir || path.join(target.build, 'mods'), () => putKerosene(target));
+export function keroseneIssue(mods) {
+    if (!validPe64(path.join(mods, 'Kerosene.asi')))
+        return 'ViceWave needs Kerosene.asi, so install Kerosene in the selected folder.';
+    const version = keroseneVersion(mods);
+    return version && olderThan(version, recommendedKerosene)
+        ? 'ViceWave needs Kerosene ' + recommendedKerosene + ' or newer, so update Kerosene in the selected folder.'
+        : null;
 }
-async function putKerosene(target) {
+
+export function updaterFor(target) {
+    const file = path.join(target.modsDir, 'Kerosene', 'update.bat');
+    return target.mode !== 'vise-plugins' && !hasVise(path.dirname(target.modsDir)) && fs.existsSync(file) ? file : null;
+}
+
+export async function updateKerosene(target) {
+    const updater = updaterFor(target);
+    if (!updater) return installKerosene(target);
+    await ensureLoader(loaderFolder(target));
+    if (target.mode === 'larp-bat' && fs.existsSync(path.join(path.dirname(target.modsDir), 'xinput1_4.dll.off')))
+        throw new Error(loaderIssue(path.dirname(target.modsDir)));
+    await keepNewerViceHook(target.modsDir, () => {
+        const result = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'update.bat'],
+            { cwd: path.dirname(updater), stdio: 'inherit' });
+        if (result.error || result.status !== 0) throw new Error('Kerosene did not update, so check its updater and run setup again.');
+    });
+    requireKerosene(target);
+    return keroseneVersion(target.modsDir);
+}
+
+function requireKerosene(target) {
+    const loader = target.mode === 'larp-bat' ? path.dirname(target.modsDir) : loaderFolder(target);
+    const issue = (target.mode === 'vise-plugins' ? viseIssue(target.modsDir) : loader && loaderIssue(loader)) ||
+        (target.mode !== 'vise-plugins' && !viceHookFor(target.modsDir) && 'ViceWave needs ViceHook.dll, so repair Kerosene in the selected folder.') ||
+        keroseneIssue(target.modsDir);
+    if (issue) throw new Error(issue);
+}
+
+export async function installKerosene(target, unpackPackage = withPackage) {
+    const engine = path.dirname(target.modsDir);
+    if (target.mode === 'vise-plugins') {
+        const issue = viseIssue(target.modsDir);
+        if (issue) throw new Error(issue);
+    }
+    if ((target.mode === 'larp-bat' || target.mode === 'vd-bat') && hasVise(engine))
+        throw new Error('VISE owns the loader in this runner, so select its plugins folder for Kerosene.');
+    if (target.mode === 'larp-bat') {
+        if (fs.existsSync(path.join(engine, 'xinput1_4.dll.off'))) throw new Error(loaderIssue(engine));
+    }
+    const version = target.mode === 'vise-plugins' ? await putKerosene(target, unpackPackage)
+        : await keepNewerViceHook(target.modsDir, () => putKerosene(target, unpackPackage));
+    requireKerosene(target);
+    return version;
+}
+async function putKerosene(target, unpackPackage) {
     const { build, variant, mode = 'larp-bat', modsDir, vdTarget } = target;
-    return withPackage(variant, (payload, version) => {
+    await ensureLoader(loaderFolder(target));
+    return unpackPackage(variant, (payload, version) => {
         const payloadMods = path.join(payload, 'mods');
         if (!fs.statSync(path.join(payloadMods, 'Kerosene.asi'), { throwIfNoEntry: false })?.isFile())
             throw new Error('The Kerosene release did not contain Kerosene.asi.');
@@ -201,9 +297,9 @@ export function firefoxProfiles() {
 }
 
 // The cookies file, under the names it tends to get: Windows hides ".txt", so typing it saves "youtube-cookies.txt.txt".
+const cookieNames = ['youtube-cookies.txt', 'youtube-cookies.txt.txt', 'youtube-cookies', 'www.youtube.com_cookies.txt', 'youtube.com_cookies.txt', 'cookies.txt', 'cookies.txt.txt'];
 export function cookiesFile(folder) {
-    const names = ['youtube-cookies.txt', 'youtube-cookies.txt.txt', 'youtube-cookies', 'www.youtube.com_cookies.txt', 'youtube.com_cookies.txt', 'cookies.txt', 'cookies.txt.txt'];
-    return path.join(folder, names.find(name => fs.existsSync(path.join(folder, name))) ?? names[0]);
+    return path.join(folder, cookieNames.find(name => fs.existsSync(path.join(folder, name))) ?? cookieNames[0]);
 }
 
 // mode: 'off', 'firefox' or 'file'. Writes (or removes) the yt-dlp.conf ViceWave hands to yt-dlp.
@@ -212,9 +308,18 @@ export function setSignIn(mods, mode) {
     fs.mkdirSync(folder, { recursive: true });
     const config = path.join(folder, 'yt-dlp.conf');
     const cookies = cookiesFile(folder);
+    const generated = line => '# Written by ViceWave setup: the YouTube sign-in for imports.\r\n' + line + '\r\n';
+    const firefox = generated('--cookies-from-browser firefox');
+    const withCookies = file => generated('--cookies "' + file + '"');
+    const existing = fs.existsSync(config) ? fs.readFileSync(config) : null;
+    const known = [firefox, ...cookieNames.map(name => withCookies(path.join(folder, name)))];
+    if (existing && !known.some(text => existing.equals(Buffer.from(text)))) {
+        let backup = config + '.previous';
+        for (let i = 1; fs.existsSync(backup); i++) backup = config + '.previous.' + i;
+        fs.copyFileSync(config, backup, fs.constants.COPYFILE_EXCL);
+    }
     if (mode === 'off') { if (fs.existsSync(config)) fs.unlinkSync(config); return { config: null, cookies }; }
-    const line = mode === 'firefox' ? '--cookies-from-browser firefox' : '--cookies "' + cookies + '"';
-    fs.writeFileSync(config, '# Written by ViceWave setup: the YouTube sign-in for imports.\r\n' + line + '\r\n');
+    fs.writeFileSync(config, mode === 'firefox' ? firefox : withCookies(cookies));
     return { config, cookies };
 }
 

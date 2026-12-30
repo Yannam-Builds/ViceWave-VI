@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace ViceWaveStudio.Core
@@ -16,13 +17,13 @@ namespace ViceWaveStudio.Core
 
     public sealed class RunnerCandidate
     {
-        public string BuildRoot { get; set; }
         public string TargetDir { get; set; }
         public string ViceHookPath { get; set; }
         public string BuildName { get; set; }
         public string ViceHookVersion { get; set; }
         public bool ViceHookOfficial { get; set; }   // ViceHook's own, in the mods folder: setup may update it
         public bool IsVise { get; set; }
+        internal string ViseWarning => IsVise && ViceHookPath == null ? RunnerDiscovery.ViseBridgeWarning : null;
         public bool HasKerosene { get; set; }
         public string KeroseneVersion { get; set; }
         public bool HasViceWaveKerosene { get; set; }
@@ -122,21 +123,95 @@ namespace ViceWaveStudio.Core
             return dir;
         }
 
+        internal static bool HasVise(string root) =>
+            new[] { "vise_core.dll", "vise.ini", "vise-bundle.json" }.Any(name => File.Exists(Path.Combine(root, name)));
+
+        // The names imported by ViceWaveVISE.asi in the 2.2 payload.
+        private static readonly string[] ViceWaveImports = ("nativePush64 nativeCall nativeExists keyboardHandlerRegister keyboardHandlerUnregister blockGameInput "
+            + "scriptWait drawRect drawText createTexture drawImage showNotification spawnObject getGameVersion "
+            + "scriptUnregister logLine getGameBase scriptRegister nativeInit").Split(' ');
+
+        private static bool HasBridgeExports(string file)
+        {
+            if (!IsValidPe64(file, true)) return false;
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(file);
+                using (var stream = new MemoryStream(bytes, false))
+                using (var reader = new BinaryReader(stream))
+                {
+                    uint Read32(long at) { stream.Position = at; return reader.ReadUInt32(); }
+                    ushort Read16(long at) { stream.Position = at; return reader.ReadUInt16(); }
+                    long pe = Read32(60), optional = pe + 24, sections = optional + Read16(pe + 20);
+                    if (Read16(optional) != 0x20b || sections < optional + 120) return false;
+                    int sectionCount = Read16(pe + 6);
+                    int Offset(uint rva, long size)
+                    {
+                        for (long at = sections, i = 0; i < sectionCount; i++, at += 40)
+                        {
+                            long relative = (long)rva - Read32(at + 12);
+                            long start = Read32(at + 20) + relative;
+                            if (relative >= 0 && relative + size <= Read32(at + 16) && start + size <= bytes.Length)
+                                return (int)start;
+                        }
+                        throw new InvalidDataException("Invalid PE export address");
+                    }
+                    int table = Offset(Read32(optional + 112), 40);
+                    uint count = Read32(table + 24);
+                    if (count < ViceWaveImports.Length) return false;
+                    int list = Offset(Read32(table + 32), count * 4L);
+                    var missing = new HashSet<string>(ViceWaveImports, StringComparer.Ordinal);
+                    for (int i = 0; i < count; i++)
+                    {
+                        int start = Offset(Read32(list + 4L * i), 1);
+                        int end = Array.IndexOf(bytes, (byte)0, start);
+                        if (end >= 0) missing.Remove(Encoding.ASCII.GetString(bytes, start, end - start));
+                        if (missing.Count == 0) return true;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException || ex is ArgumentException || ex is UnauthorizedAccessException) { }
+            return false;
+        }
+
         public static string ViceHookFor(string targetDir)
         {
-            string direct = Path.Combine(targetDir, "ViceHook.dll");
-            if (File.Exists(direct)) return direct;
-            string leaf = Path.GetFileName(targetDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))?.ToLowerInvariant();
-            if (leaf == "plugins")
+            if (string.Equals(Path.GetFileName(targetDir), "plugins", StringComparison.OrdinalIgnoreCase))
             {
-                string parent = Path.Combine(Path.GetDirectoryName(targetDir) ?? "", "ViceHook.dll");
-                if (File.Exists(parent)) return parent;
-                // VISE uses the one the runner loads from mods\ when that is there first.
-                string beside = Path.Combine(Path.GetDirectoryName(targetDir) ?? "", "mods", "ViceHook.dll");
-                if (IsViseFolder(targetDir) && File.Exists(beside)) return beside;
+                string root = Path.GetDirectoryName(targetDir);
+                var folders = new List<string> { root, Path.Combine(root, "compat"), targetDir };
+                string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+                if (IsSuspectEngine(root) && !string.IsNullOrEmpty(local))
+                    folders.Add(Path.Combine(local, "Suspect", "mods"));
+                else if (File.Exists(Path.Combine(root, "vodka.exe")) || File.Exists(Path.Combine(root, "vodka-continued.exe")))
+                    folders.Add(Path.Combine(root, "mods"));
+                return folders.Select(dir => Path.Combine(dir, "ViceHook.dll")).FirstOrDefault(HasBridgeExports);
             }
-            return null;
+            string hook = Path.Combine(targetDir, "ViceHook.dll");
+            return IsValidPe64(hook, true) ? hook : null;
         }
+
+        internal static string LoaderIssue(string root)
+        {
+            string loader = Path.Combine(root, "xinput1_4.dll");
+            if (File.Exists(loader + ".off"))
+                return "xinput1_4.dll is disabled, so turn the loader back on in the selected runner before continuing.";
+            if (IsValidPe64(loader, true)) return null;
+            return HasVise(root)
+                ? "The VISE loader xinput1_4.dll is missing or invalid, so repair VISE in the selected runner."
+                : "The loader xinput1_4.dll is missing or invalid, so install or repair the loader in the selected runner.";
+        }
+
+        internal static string ViseIssue(string plugins)
+        {
+            string root = Path.GetDirectoryName(plugins);
+            if (!IsValidPe64(Path.Combine(root, "vise_core.dll"), true))
+                return "VISE needs vise_core.dll, so repair VISE in the selected runner.";
+            return LoaderIssue(root);
+        }
+
+        internal const string ViseBridgeWarning = "Setup could not verify ViceHook.dll for VISE. You can continue, but ViceWave may not load.";
+        internal const string ProtectedHook = "VISE owns this ViceHook.dll, so use VISE setup to update its bridge.";
 
         private static bool HasExe(string dir, string pattern)
         {
@@ -149,11 +224,59 @@ namespace ViceWaveStudio.Core
             catch { return false; }
         }
 
+        internal static string SuspectRoot(string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return null;
+            var p = new DirectoryInfo(dir);
+            for (int i = 0; i < 4 && p != null; i++, p = p.Parent)
+                if (p.Name.Equals("Suspect", StringComparison.OrdinalIgnoreCase)) return p.FullName;
+            return null;
+        }
+
+        internal static string SelectedSuspectRoot(string input, string dir)
+        {
+            const string launcher = "Suspect-Launcher.exe";
+            string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            string shared = string.IsNullOrEmpty(local) ? null : Path.Combine(local, "Suspect");
+            bool explicitExe = File.Exists(input);
+            if (explicitExe && Path.GetFileName(input).Equals(launcher, StringComparison.OrdinalIgnoreCase)) return shared;
+            string root = SuspectRoot(dir);
+            if (explicitExe)
+                return Regex.IsMatch(Path.GetFileName(input), @"^suspect-(?:native.*|classic)\.exe$", RegexOptions.IgnoreCase) ? root : null;
+            if (IsSuspectEngine(dir)) return root;
+            if (!File.Exists(Path.Combine(dir, launcher)))
+                return string.Equals(root, dir, StringComparison.OrdinalIgnoreCase) ? root : null;
+            bool localRunner = Directory.GetFiles(dir, "*.exe").Any(file =>
+                !Path.GetFileName(file).Equals(launcher, StringComparison.OrdinalIgnoreCase)) ||
+                new[] { "mods", "plugins", "bin", "engine", "vise-kelvaroq" }.Any(name => Directory.Exists(Path.Combine(dir, name)));
+            return localRunner ? null : shared;
+        }
+
+        internal static bool IsSuspectEngine(string dir) =>
+            new[] { "suspect-native.exe", "suspect-classic.exe" }.Any(name => File.Exists(Path.Combine(dir, name)));
+
+        private static IEnumerable<string> SuspectPlugins(string root)
+        {
+            var engines = new List<string> { Path.Combine(root, "native", "native") };
+            string versions = Path.Combine(root, "versions");
+            if (Directory.Exists(versions))
+                try { engines.AddRange(Directory.GetDirectories(versions, "v*")); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            foreach (string dir in engines)
+                if (IsSuspectEngine(dir) && Directory.Exists(Path.Combine(dir, "plugins")))
+                    yield return Path.Combine(dir, "plugins");
+        }
+
         public static string DetectBuildName(string targetDir)
         {
             string target = Path.GetFullPath(targetDir);
-            bool isVise = string.Equals(Path.GetFileName(target), "plugins", StringComparison.OrdinalIgnoreCase) &&
-                          File.Exists(Path.Combine(Path.GetDirectoryName(target) ?? "", "ViceHook.dll"));
+            if (SuspectRoot(target) != null)
+            {
+                if (Path.GetFileName(target).Equals("mods", StringComparison.OrdinalIgnoreCase)) return "Suspect (both engines)";
+                if (Path.GetFileName(target).Equals("plugins", StringComparison.OrdinalIgnoreCase))
+                    return File.Exists(Path.Combine(Path.GetDirectoryName(target), "suspect-classic.exe"))
+                        ? "Suspect Classic with VISE" : "Suspect Native with VISE";
+            }
+            bool isVise = IsViseFolder(target);
 
             var roots = new List<string> { target };
             string p1 = Path.GetDirectoryName(target);
@@ -172,6 +295,8 @@ namespace ViceWaveStudio.Core
                 if (HasExe(root, @"^shadder.*\.exe$") || HasExe(Path.Combine(root, "engine"), @"^shadder.*\.exe$"))
                 { label = "SHADDER"; break; }
 
+                if (File.Exists(Path.Combine(root, "vodka-continued.exe")))
+                { label = "Vodka Continued"; break; }
                 if (HasExe(root, @"^vodka.*\.exe$"))
                 { label = "VODKA"; break; }
 
@@ -237,75 +362,74 @@ namespace ViceWaveStudio.Core
             return found;
         }
 
-        // VISE's plugins folder: beside vise_core.dll, or with VISE's ViceHook.dll next to it and none inside.
-        public static bool IsViseFolder(string dir)
+        public static bool IsViseFolder(string dir) =>
+            string.Equals(Path.GetFileName(TrimDir(dir)), "plugins", StringComparison.OrdinalIgnoreCase) &&
+            HasVise(Path.GetDirectoryName(TrimDir(dir)));
+
+        private static IEnumerable<string> TargetLocations(string buildInput)
         {
-            if (!string.Equals(Path.GetFileName(TrimDir(dir)), "plugins", StringComparison.OrdinalIgnoreCase)) return false;
-            string parent = Path.GetDirectoryName(TrimDir(dir)) ?? "";
-            return File.Exists(Path.Combine(parent, "vise_core.dll")) || File.Exists(Path.Combine(parent, "vise.ini")) ||
-                (File.Exists(Path.Combine(parent, "ViceHook.dll")) && !File.Exists(Path.Combine(dir, "ViceHook.dll")));
+            string build = NormalizeBuildRoot(buildInput);
+            if (string.IsNullOrEmpty(build) || !Directory.Exists(build)) return Array.Empty<string>();
+            string input = buildInput.Trim().Trim('"');
+            string picked = TrimDir(File.Exists(input) ? Path.GetDirectoryName(input) : input);
+            string leaf = Path.GetFileName(picked).ToLowerInvariant();
+            if (leaf == "mods" || leaf == "plugins") return new[] { picked };
+
+            string suspect = SelectedSuspectRoot(input, picked);
+            bool engine = IsSuspectEngine(picked);
+            if (suspect != null && !engine)
+                return new[] { Path.Combine(suspect, "mods") }.Concat(SuspectPlugins(suspect));
+
+            var locations = new List<string>
+            {
+                Path.Combine(picked, "mods"),
+                Path.Combine(picked, "plugins"),
+                Path.Combine(build, "mods"),
+                Path.Combine(build, "plugins"),
+                Path.Combine(build, "bin", "mods"),
+                Path.Combine(build, "bin", "plugins"),
+                Path.Combine(build, "engine", "mods"),
+                Path.Combine(build, "engine", "plugins"),
+                Path.Combine(build, "vise-kelvaroq", "plugins"),
+                Path.Combine(build, "vise-kelvaroq", "mods")
+            };
+            if (engine && suspect != null) locations.Add(Path.Combine(suspect, "mods"));
+            string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (!string.IsNullOrEmpty(local) && suspect == null)
+            {
+                if (HasExe(build, @"^darner.*\.exe$"))
+                    locations.Add(Path.Combine(local, "darner", "mods"));
+                if (HasExe(build, @"^(victory|foxhound|ocean[ _-]?drive).*\.exe$"))
+                    locations.Add(Path.Combine(local, "victory", "mods"));
+            }
+            return locations;
         }
+
+        public static string ViseProblem(string input) =>
+            TargetLocations(input).Where(dir => Directory.Exists(dir) && Path.GetFileName(dir).Equals("plugins", StringComparison.OrdinalIgnoreCase))
+                .Select(ViseIssue).FirstOrDefault(issue => issue != null);
 
         public static List<RunnerCandidate> DiscoverTargets(string buildInput, ViceWaveEdition edition)
         {
             var results = new List<RunnerCandidate>();
-            string build = NormalizeBuildRoot(buildInput);
-            if (string.IsNullOrEmpty(build) || !Directory.Exists(build)) return results;
-
-            string leaf = Path.GetFileName(build.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))?.ToLowerInvariant() ?? "";
-            bool direct = leaf == "mods" || leaf == "plugins";
-
-            var rawLocations = new List<string>();
-            if (direct)
-            {
-                rawLocations.Add(build);
-            }
-            else
-            {
-                rawLocations.AddRange(new[]
-                {
-                    Path.Combine(build, "mods"),
-                    Path.Combine(build, "plugins"),
-                    Path.Combine(build, "bin", "mods"),
-                    Path.Combine(build, "bin", "plugins"),
-                    Path.Combine(build, "engine", "mods"),
-                    Path.Combine(build, "engine", "plugins"),
-                    Path.Combine(build, "vise-kelvaroq", "plugins"),
-                    Path.Combine(build, "vise-kelvaroq", "mods")
-                });
-                // Darner and VIctory often live inside the game folder while loading mods from %LOCALAPPDATA%\darner\mods or victory\mods.
-                string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                if (!string.IsNullOrEmpty(localApp))
-                {
-                    if (HasExe(build, @"^darner.*\.exe$"))
-                        rawLocations.Add(Path.Combine(localApp, "darner", "mods"));
-                    if (HasExe(build, @"^(victory|foxhound|ocean[ _-]?drive).*\.exe$"))
-                        rawLocations.Add(Path.Combine(localApp, "victory", "mods"));
-                }
-            }
-
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string raw in rawLocations)
+            foreach (string raw in TargetLocations(buildInput))
             {
                 string dir = Path.GetFullPath(raw);
                 if (!seen.Add(dir) || !Directory.Exists(dir)) continue;
 
+                bool isVise = Path.GetFileName(dir).Equals("plugins", StringComparison.OrdinalIgnoreCase);
+                if (edition != ViceWaveEdition.Kerosene && isVise != (edition == ViceWaveEdition.Vise)) continue;
                 string vh = ViceHookFor(dir);
-                if (string.IsNullOrEmpty(vh) || !IsValidPe64(vh, true)) continue;
-
-                string keroPath = Path.Combine(dir, "Kerosene.asi");
-                bool hasKero = IsValidPe64(keroPath, true);
+                if (isVise ? ViseIssue(dir) != null : vh == null) continue;
+                bool hasKero = IsValidPe64(Path.Combine(dir, "Kerosene.asi"), true);
                 if (edition == ViceWaveEdition.Kerosene && !hasKero) continue;
 
-                // A VODKA build can have both mods\ (ViceHook, for Standalone) and plugins\ (VISE, for its own edition).
-                bool isVise = IsViseFolder(dir);
-                if (edition != ViceWaveEdition.Kerosene && isVise != (edition == ViceWaveEdition.Vise)) continue;
                 string hookVersion = OfficialReleases.ViceHookVersion(vh, out bool hookOfficial);
                 results.Add(new RunnerCandidate
                 {
                     ViceHookVersion = hookVersion,
-                    ViceHookOfficial = hookOfficial && string.Equals(Path.GetDirectoryName(vh), dir, StringComparison.OrdinalIgnoreCase),
-                    BuildRoot = build,
+                    ViceHookOfficial = !isVise && hookOfficial,
                     TargetDir = dir,
                     ViceHookPath = vh,
                     BuildName = DetectBuildName(dir),
@@ -319,11 +443,7 @@ namespace ViceWaveStudio.Core
                 });
             }
 
-            // Sort so targets with Kerosene or VISE plugins appear first cleanly.
-            return results
-                .OrderByDescending(r => r.HasViceWave)
-                .ThenByDescending(r => r.HasKerosene)
-                .ToList();
+            return results;
         }
 
         public static List<string> RunningGameProcesses(string targetOrBuildDir, string extraBuildOrGameDir = null)
@@ -369,6 +489,7 @@ namespace ViceWaveStudio.Core
             AddCandidateRoot(extraBuildOrGameDir);
 
             var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool suspect = SuspectRoot(targetOrBuildDir) != null;
             bool anyShadderEngine = false;
             bool anyKelvEngine = false;
             foreach (string r in roots)
@@ -408,7 +529,7 @@ namespace ViceWaveStudio.Core
                     try
                     {
                         string pname = proc.ProcessName;
-                        if (watchedExes.Contains(pname) && seenRunning.Add(pname + ".exe"))
+                        if ((watchedExes.Contains(pname) || suspect && Regex.IsMatch(pname, "^suspect-(native.*|classic)$", RegexOptions.IgnoreCase)) && seenRunning.Add(pname + ".exe"))
                             running.Add(pname + ".exe");
                     }
                     catch { }
@@ -466,6 +587,7 @@ namespace ViceWaveStudio.Core
                 }
             }
             string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            scanDirs.Add(Path.Combine(localApp, "Suspect"));
             scanDirs.Add(Path.Combine(localApp, "victory"));
             scanDirs.Add(Path.Combine(localApp, "darner"));
 

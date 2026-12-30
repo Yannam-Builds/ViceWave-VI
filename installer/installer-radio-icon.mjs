@@ -18,6 +18,11 @@ function read(fd, length, position) {
 
 const physical = descriptor => Number(descriptor & offsetMask) * 256;
 const virtual = descriptor => Number((descriptor >> 30n) & 0x3fffffn) * 4096;
+function movePhysical(descriptor, to) {
+    if (!Number.isSafeInteger(to) || to < 0 || to % 256 || BigInt(to / 256) > offsetMask)
+        throw new Error('Radio texture archive offset out of bounds.');
+    return (descriptor & ~offsetMask) | BigInt(to / 256);
+}
 
 function openArchive(fd) {
     const header = read(fd, 24, 0);
@@ -92,7 +97,16 @@ export function radioIconMatches(file, expected = fs.readFileSync(logo)) {
     return radioIcon(file).equals(expected);
 }
 
-const archivePath = game => path.join(game, 'data', 'ttdb', 'ui', 'ttdb_ui.ttpf');
+// Both setup front ends accept game/bin/game_scarlett_master.exe. The data tree may sit beside bin.
+export function archivePath(game) {
+    const at = root => path.join(root, 'data', 'ttdb', 'ui', 'ttdb_ui.ttpf');
+    const direct = at(game);
+    if (!fs.existsSync(direct) && path.basename(game).toLowerCase() === 'bin') {
+        const parent = at(path.dirname(game));
+        if (fs.existsSync(parent)) return parent;
+    }
+    return direct;
+}
 const originalIconBackup = archive => archive + '.spotify-radio-v08-vicewave.previous';
 const backupForEdit = archive => {
     const original = originalIconBackup(archive);
@@ -179,7 +193,7 @@ function replaceRadioIcon(archive, backup, replacement, stored = null) {
                 (descriptor & ((1n << 52n) - 1n)), i * 8);
             for (let j = i + 1; j < table.length / 8; j++) {
                 const value = table.readBigUInt64LE(j * 8);
-                table.writeBigUInt64LE((value & ~offsetMask) | BigInt((physical(value) + delta) / 256), j * 8);
+                table.writeBigUInt64LE(movePhysical(value, physical(value) + delta), j * 8);
             }
             const destination = fs.openSync(staging, 'wx');
             staged = true;
@@ -326,6 +340,21 @@ export function stationPieces(icon) {
     return [out.subarray(0, sparePieces[0]), out.subarray(sparePieces[0])];
 }
 
+// A successful swap registration does not establish that the game ever used it.
+export function stationPictureStatus(game) {
+    const file = archivePath(game);
+    if (!fs.existsSync(file)) return 'texture archive missing';
+    const fd = fs.openSync(file, 'r');
+    try {
+        const { slots, raw } = findSpare(fd);
+        if (raw.every(bytes => bytes.length === 256))
+            return 'compact slot (normally test stripes). If visible, run Update Station Artwork and restart.';
+        if (slots.every((slot, n) => slot.stored === sparePieces[n] + 11))
+            return 'both setup-sized pieces present';
+        return 'unrecognized station artwork layout';
+    } finally { fs.closeSync(fd); }
+}
+
 export function stationPicture(game) {
     const fd = fs.openSync(archivePath(game), 'r');
     try { return findSpare(fd).slots.map(slot => slot.texture); }
@@ -339,6 +368,7 @@ function writeSpare(file, next, textures) {
     const staging = file + '.spotify-radio.installing', old = file + '.vicewave-old';
     let staged = false;
     try {
+        if (fs.existsSync(old)) throw new Error('An earlier station backup still exists: ' + old);
         const source = fs.openSync(file, 'r');
         try {
             const { archive: { table, size }, slots } = findSpare(source);
@@ -348,7 +378,7 @@ function writeSpare(file, next, textures) {
                 const at = slots[n].i * 8;
                 table.writeBigUInt64LE(BigInt(packed.length - stored) << 52n | (table.readBigUInt64LE(at) & ((1n << 52n) - 1n)), at);
             });
-            const move = (j, to) => table.writeBigUInt64LE((table.readBigUInt64LE(j * 8) & ~offsetMask) | BigInt(to / 256), j * 8);
+            const move = (j, to) => table.writeBigUInt64LE(movePhysical(table.readBigUInt64LE(j * 8), to), j * 8);
             const delta = packed.length - (end - start);
             for (let j = last.i + 1; j < table.length / 8; j++) move(j, physical(table.readBigUInt64LE(j * 8)) + delta);
             move(last.i, start + next[0].packed.length);
@@ -362,14 +392,24 @@ function writeSpare(file, next, textures) {
                 fs.fsyncSync(destination);
             } finally { fs.closeSync(destination); }
         } finally { fs.closeSync(source); }
-        const check = fs.openSync(staging, 'r');
-        try {
-            findLogo(check);
-            if (findSpare(check).slots.some((slot, n) => !slot.texture.equals(textures[n]))) throw new Error('The staged station picture failed readback.');
-        } finally { fs.closeSync(check); }
+        const verify = path => {
+            const check = fs.openSync(path, 'r');
+            try {
+                findLogo(check);
+                if (findSpare(check).slots.some((slot, n) => !slot.texture.equals(textures[n])))
+                    throw new Error('Station icon readback failed. Close the game and retry Update Station Artwork.');
+            } finally { fs.closeSync(check); }
+        };
+        verify(staging);
         fs.renameSync(file, old);
-        try { fs.renameSync(staging, file); }
-        catch (error) { fs.renameSync(old, file); throw error; }
+        try {
+            fs.renameSync(staging, file);
+            try { verify(file); }
+            catch (error) { fs.renameSync(file, staging); throw error; }
+        } catch (error) {
+            if (!fs.existsSync(file)) fs.renameSync(old, file);
+            throw error;
+        }
         fs.rmSync(old, { force: true });
     } finally {
         if (staged && fs.existsSync(staging)) fs.unlinkSync(staging);

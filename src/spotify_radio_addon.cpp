@@ -28,6 +28,7 @@
 #include "wheel_panel.h"
 #include "listening.h"
 #include "wktt_station.h"
+#include "station_key.h"
 #include "game_radio.h"
 #include "native_listening.h"
 #include "spatial.h"
@@ -84,6 +85,10 @@ const KeroseneApiV1* g_api = nullptr;
 
 bool g_enabled   = false;
 int  g_mode      = 4;
+enum class Choice { Pending, Ready, Windows };
+Choice g_choice = Choice::Pending;
+// Keep the saved Play On setting intact. Button Only works without a wheel entry.
+int playMode() { return g_mode == 4 && g_choice == Choice::Windows ? 3 : g_mode; }
 wktt::Station g_station;
 bool g_stationReady = false, g_stationReported = false;
 bool g_nativeAudio = true, g_carrierReported = false, g_gameRouteLogged = false, g_debugLog = false;
@@ -210,6 +215,8 @@ bool g_boomboxHeard = false;       // the speaker playing is the boombox
 listening::BoomboxSwitch g_boomboxSwitch;
 // The phone app
 bool g_phoneApp = true, g_phoneTried = false;
+int g_phoneAttempts = 0;
+double g_phoneRetryAt = 0;
 bool g_phoneOut = true;            // on foot, the app plays from the phone (else the boombox): the switch on its Playing screen
 bool g_phonePlay = false;          // it is playing from the phone now
 // Headphones on your character while it does
@@ -785,7 +792,7 @@ void pushCard() {
 }
 
 // These bindings are only active on the ViceWave station. Other stations retain their own wheel controls.
-void rules();
+void rules(bool lookupOk, std::size_t resolvedIds);
 void startLibrary(bool browsing = false);
 void stepVolume(int delta);
 void selectSourceOffset(int direction);
@@ -1066,7 +1073,7 @@ void readKeyboard() {
     if (!gameFocused() || !safeNow()) return;
     if (press & 1) {
         togglePlay(sourceState());
-        if (g_inCar && g_mode == 3) g_ride = true;
+        if (g_inCar && playMode() == 3) g_ride = true;
     }
     if (press & 2) stepVolume(g_volumeStep);
     if (press & 4) stepVolume(-g_volumeStep);
@@ -1237,7 +1244,33 @@ void phoneTick(unsigned long long now);
 // A station of ViceWave's own: ViceHook (0.24.0) puts an empty one on the radio wheel, and ViceWave's takes its place the way
 // it takes WKTT's. Without that ViceHook, or with Replace WKTT on, it is WKTT's place as before.
 bool g_replaceWktt = false;
-std::uint32_t g_extra = 0;         // ViceHook's empty station, 0: none
+std::uint32_t g_extraHandle = 0; // ViceHook calls only. Station::id() is the registry key.
+station_key::Lookup g_lookup;
+double g_lookupUntil = 0;
+int g_recoveryPoll = 0;
+std::uint32_t g_recoveryKey = 0;
+
+// Survives unloading this DLL, but only for this process. A zero key means
+// the previous add succeeded and its wheel key was never identified.
+std::string stationMarker() {
+    return "ViceWaveStation_" + std::to_string(GetCurrentProcessId());
+}
+void rememberStation(std::uint32_t key) {
+    char value[32];
+    snprintf(value, sizeof value, "%u %u", g_extraHandle, key);
+    if (!SetEnvironmentVariableA(stationMarker().c_str(), value))
+        logInfo("vicewave: could not save the station key for reload");
+}
+
+
+station_key::Wheel unlockedStations() {
+    const int count = AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS();
+    if (count <= 0 || count > static_cast<int>(wktt::maxStations)) return {};
+    station_key::Wheel keys(count);
+    for (int i = 0; i < count; ++i)
+        keys[i] = static_cast<std::uint32_t>(AUDIO::GET_RADIO_STATION_NAME(i));
+    return keys;
+}
 int g_extraTries = 0;
 double g_extraAt = 0;
 template <class F> F viceHookCall(const char* name) {
@@ -1245,7 +1278,7 @@ template <class F> F viceHookCall(const char* name) {
     return vh ? reinterpret_cast<F>(reinterpret_cast<void*>(GetProcAddress(vh, name))) : nullptr;
 }
 void useWktt(const char* why) {
-    g_extraTries = 99;
+    g_choice = Choice::Ready;
     g_station.use(wktt::key);
     native_listening::extraStation = false;
     station_icon::takeWktts();
@@ -1256,13 +1289,27 @@ void useWktt(const char* why) {
 bool g_nameSettled = false, g_nameByVise = false;
 int g_nameTries = 0;
 double g_nameAt = 0;
+// The wheel list may not exist yet on the tick that created the station.
+int g_iconAttempts = 0;
+double g_iconAt = 0;
+void assignStationIcon() {
+    if (!g_extraHandle || g_iconAttempts >= 8 || g_clock < g_iconAt) return;
+    const auto icon = viceHookCall<BOOL (*)(uint32_t, uint64_t)>("radioStationIcon");
+    if (icon && icon(g_extraHandle, station_icon::picture())) {
+        if (g_iconAttempts) logInfo("vicewave: station icon assigned after retry");
+        g_iconAttempts = 8;
+        return;
+    }
+    g_iconAt = g_clock + 1;
+    if (++g_iconAttempts == 8) logInfo("vicewave: station icon assignment failed after 8 attempts; check ViceHook");
+}
 void nameStation() {
-    if (!g_extra || g_nameSettled || g_clock < g_nameAt) return;
+    if (!g_extraHandle || g_nameSettled || g_clock < g_nameAt) return;
     g_nameAt = g_clock + 1.0;
     char now[96]{};
     const auto get = viceHookCall<int (*)(uint32_t, char*, int)>("textLabelGet");
-    if (get && get(g_extra, now, sizeof now) > 0 && now[0]) { g_nameSettled = true; return; }
-    const int how = vise::state() == vise::State::Ready ? vise::call(vise::TextSet, g_extra, native_listening::brand) : vise::kUnavailable;
+    if (get && get(g_extraHandle, now, sizeof now) > 0 && now[0]) { g_nameSettled = true; return; }
+    const int how = vise::state() == vise::State::Ready ? vise::call(vise::TextSet, g_extraHandle, native_listening::brand) : vise::kUnavailable;
     if (how == vise::kOk) {
         g_nameSettled = g_nameByVise = true;
         logInfo("vicewave: the station's name is given by VISE (ViceHook couldn't)");
@@ -1273,32 +1320,150 @@ void nameStation() {
         logInfo(line);
     }
 }
-void dropExtra() {
-    if (!g_extra) return;
-    if (g_nameByVise) vise::call(vise::TextClear, g_extra);
+using TuneFn = BOOL (*)(uint32_t);
+TuneFn stationTune();
+
+bool dropExtra(bool missing = false) {
+    if (!g_extraHandle || g_station.id() != g_extraHandle) return false;
+    if (const auto tune = stationTune()) tune(0);
+    if (!g_station.restore()) return false;
+    // Also when the station is gone from the wheel: ViceHook keeps its record of it until told, and two records
+    // of one station would leave the second behind at the next removal.
+    const auto remove = viceHookCall<BOOL (*)(uint32_t)>("radioStationRemove");
+    if (!remove || (!remove(g_extraHandle) && !missing)) {
+        logInfo("vicewave: could not remove the added station");
+        return false;
+    }
+    if (g_nameByVise) vise::call(vise::TextClear, g_extraHandle);
     g_nameSettled = g_nameByVise = false;
-    if (const auto remove = viceHookCall<BOOL (*)(uint32_t)>("radioStationRemove")) remove(g_extra);
-    g_extra = 0;
+    g_extraHandle = 0;
+    SetEnvironmentVariableA(stationMarker().c_str(), nullptr);
+    native_listening::extraStation = false;
+    return true;
 }
+
+bool stationFallback(const char* why) {
+    g_recoveryPoll = 0;
+    g_extraHandle = 0;
+    g_station = {};
+    native_listening::extraStation = false;
+    if (station_key::slot(unlockedStations(), wktt::key) >= 0) {
+        useWktt(why);
+        toast("ViceWave couldn't set up its station and will use WKTT instead.");
+        return true;
+    }
+    g_choice = Choice::Windows;
+    logInfo((std::string("vicewave: ") + why + ", WKTT missing, using Windows audio output").c_str());
+    toast(g_mode == 4 ? "ViceWave station unavailable. Press Play for Windows audio in the car." :
+        "ViceWave station unavailable. Using Windows audio with your Play On setting.");
+    return false;
+}
+
+bool resolveExtra(bool sameTick = false) {
+    const bool last = g_clock >= g_lookupUntil;
+    g_extraAt = g_clock + 0.1;
+    const auto wheel = unlockedStations();
+    if (wheel.empty()) { g_lookupUntil = g_clock + 3.0; return false; }   // the game is building its radio
+    const auto match = g_lookup.poll(g_extraHandle, wheel, last, sameTick);
+    if (match.key) {
+        g_station.use(match.key);
+        g_choice = Choice::Ready;
+        native_listening::extraStation = true;
+        rememberStation(match.key);
+        if (match.key != g_extraHandle) {
+            char line[128];
+            snprintf(line, sizeof line, "vicewave: station handle=0x%08X key=0x%08X slot=%d",
+                g_extraHandle, match.key, match.index);
+            logInfo(line);
+        } else logInfo("vicewave: a station of its own is on the radio wheel");
+        return true;
+    }
+    if (!last) return false;
+
+    return stationFallback("could not identify the added station");
+}
+
+// The station it had is not on the wheel any more: look again, a few times, before anything else is tried.
+void recoverStation() {
+    logInfo("vicewave: station missing, checking the wheel again");
+    g_recoveryKey = g_station.id();
+    g_recoveryPoll = 1;
+    g_choice = Choice::Pending;
+    g_extraAt = g_clock + 0.25;
+}
+
 // True once it is settled which station ViceWave takes.
 bool chooseStation() {
-    if (g_extra || g_extraTries >= 99) return true;
+    if (g_choice == Choice::Ready && g_extraHandle) {
+        // Also when ViceWave was switched off while a save loaded: nothing followed the station then.
+        const auto wheel = unlockedStations();
+        if (!wheel.empty() && station_key::slot(wheel, g_station.id()) < 0) {
+            g_station.forgetOldManager();
+            recoverStation();
+        }
+    }
+    if (g_choice != Choice::Pending) return g_choice == Choice::Ready;
+    if (g_clock < g_extraAt) return false;
+    if (!g_recoveryPoll && !g_extraHandle) {
+        char value[32]{};
+        const DWORD size = GetEnvironmentVariableA(stationMarker().c_str(), value, sizeof value);
+        if (size) {
+            if (size >= sizeof value || sscanf_s(value, "%u %u", &g_extraHandle, &g_recoveryKey) != 2)
+                return stationFallback("could not read the previous station key");
+            g_station.use(g_recoveryKey);
+            g_recoveryPoll = 1;
+        }
+    }
+    if (g_recoveryPoll) {
+        const auto action = station_key::recover(g_extraHandle, g_recoveryKey, wktt::key,
+            unlockedStations(), g_recoveryPoll >= 5);
+        if (action == station_key::Recovery::Wait) {
+            g_extraAt = g_clock + 0.25 * (1 << (g_recoveryPoll - 1));
+            if (g_recoveryPoll < 5 && !unlockedStations().empty()) ++g_recoveryPoll;
+            return false;
+        }
+        g_recoveryPoll = 0;
+        if (action == station_key::Recovery::Reuse) {
+            g_station.restore();
+            g_station = {};
+            g_station.use(g_recoveryKey);
+            g_choice = Choice::Ready;
+            native_listening::extraStation = g_extraHandle != 0;
+            g_iconAttempts = 0;
+            return true;
+        }
+        if (action != station_key::Recovery::Recreate || !dropExtra(true))
+            return stationFallback("could not recover the previous station");
+        g_station = {};
+        g_extraTries = 0;
+    }
+    if (g_extraHandle) return resolveExtra();
     if (g_replaceWktt) { useWktt("Replace WKTT is on"); return true; }
-    if (g_clock < g_extraAt || AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS() <= 0) return false;
     const auto add = viceHookCall<uint32_t (*)(const char*, const char*, const wchar_t*)>("radioStationAdd");
     const auto icon = viceHookCall<BOOL (*)(uint32_t, uint64_t)>("radioStationIcon");
     if (!add || !icon) { useWktt("this ViceHook can't add a station (0.24.0 and newer can)"); return true; }
+    g_lookup = {unlockedStations()};
+    if (g_lookup.before.empty()) return false;
     g_extraAt = g_clock + 2.0;
-    g_extra = add("radio_vicewave", native_listening::brand, L"");
-    if (!g_extra) {
-        if (++g_extraTries >= 5) { useWktt("the game took no station of its own (ViceHook.log says why)"); return true; }
+    // Reserve the reload guard before an add can consume a stock slot.
+    if (!SetEnvironmentVariableA(stationMarker().c_str(), "0 0"))
+        return stationFallback("could not save the station for reload");
+    g_extraHandle = add("radio_vicewave", native_listening::brand, L"");
+    if (!g_extraHandle) {
+        SetEnvironmentVariableA(stationMarker().c_str(), nullptr);
+        if (++g_extraTries >= 5) return stationFallback("could not add the station after five attempts");
         return false;
     }
-    icon(g_extra, station_icon::picture());
-    g_station.use(g_extra);
-    native_listening::extraStation = true;
-    logInfo("vicewave: a station of its own is on the radio wheel, next to WKTT");
-    return true;
+    rememberStation(0);
+    g_lookupUntil = g_clock + 3.0;
+    g_nameTries = g_iconAttempts = 0;
+    g_nameAt = g_iconAt = g_clock;
+    assignStationIcon();
+    return resolveExtra(true);
+}
+
+std::uint32_t tuneHandle() {
+    return g_extraHandle ? g_extraHandle : wktt::key;
 }
 
 // A radio already on WKTT holds the station it was tuned to, so swapping the station leaves it on the old one. ViceHook
@@ -1306,7 +1471,6 @@ bool chooseStation() {
 std::uint32_t g_carrierTracks = 0;
 int g_moveTries = 0;
 double g_moveAt = 0;
-using TuneFn = BOOL (*)(uint32_t);
 TuneFn stationTune() {
     const HMODULE vh = GetModuleHandleW(L"ViceHook.dll");
     const auto version = vh ? reinterpret_cast<uint32_t (*)()>(reinterpret_cast<void*>(GetProcAddress(vh, "getHookVersion"))) : nullptr;
@@ -1319,7 +1483,8 @@ void keepStockQuiet() {
     if (!g_enabled) return;
     std::uint32_t ids[8]{}, tracks = 0;
     std::size_t count = 0;
-    if (g_station.stockStreamIds(ids, count, tracks)) game_radio::setMuted(ids, count);
+    const bool readStock = g_station.stockStreamIds(ids, count, tracks);
+    game_radio::setMuted(ids, readStock ? count : 0);
     if (!g_moveTries || g_clock < g_moveAt || !safeNow()) return;
     if (!g_stationReady || !playerInCar() || g_carrierTracks || AUDIO::GET_PLAYER_RADIO_STATION_INDEX() != g_station.activeSlot()) {
         if (g_carrierTracks) logInfo("vicewave: your car's radio is on Vice Spotify now");
@@ -1327,7 +1492,7 @@ void keepStockQuiet() {
         return;
     }
     const auto tune = stationTune();
-    const bool asked = tune && tune(g_station.id());
+    const bool asked = tune && tune(tuneHandle());
     g_moveAt = g_clock + 1.0;
     if (--g_moveTries == 0) logInfo(asked ? "vicewave: your car's radio stayed on the old station; retune it once" :
         "vicewave: your car's radio couldn't be moved to Vice Spotify; retune it once");
@@ -1341,13 +1506,13 @@ void handStationBack() {
     g_moveTries = 0;
     g_retuneCar = {};
     if (had && safeNow() && playerInCar() && AUDIO::GET_PLAYER_RADIO_STATION_INDEX() == g_station.activeSlot())
-        if (const auto tune = stationTune()) tune(g_station.id());
+        if (const auto tune = stationTune()) tune(tuneHandle());
 }
 void applyReplaceWktt(bool replace) {
     if (g_replaceWktt == replace) return;
     g_replaceWktt = replace;
-    if (!g_extra && g_extraTries < 99) return;   // nothing is in place yet
-    toast(replace ? "ViceWave takes WKTT's place after a restart." : "ViceWave gets a station of its own after a restart.");
+    if (!g_extraHandle && g_choice == Choice::Pending) return;   // nothing is in place yet
+    toast(replace ? "ViceWave takes WKTT's place after a restart." : "After a restart, Vice Spotify gets its own place on the wheel unless you use VISE.");
 }
 
 void KEROSENE_CALL onTick(void*, double dt) {
@@ -1372,17 +1537,26 @@ void KEROSENE_CALL onTick(void*, double dt) {
     if (g_clock - g_winCheck > 2.0) { g_winCheck = g_clock; readWindow(); }
     step("station");
     if (g_stationReady && !g_station.follow()) {
-        logInfo("vicewave: its station is gone from the wheel; putting it back");
+        recoverStation();
+        g_moveTries = 0;
+        g_retuneCar = {};
+        if (g_nativeReady) native_listening::observe(false);
         g_stationReady = g_stationReported = false;
+        game_radio::set(false, false, 0);
+        game_radio::setOwnedStreams(nullptr, 0);
         g_carrierTracks = 0;
     }
+    if (!g_stationReady) g_station.forgetOldManager();
     keepStockQuiet();
+    std::size_t resolvedIds = 0;
+    bool lookupOk = false;
     if (g_station.hasCarrier() && safeNow()) {
         std::uint32_t ids[8]{};
         std::size_t idCount = 0;
         std::uint32_t activeTracks = 0;
-        if (g_station.activeStreamIds(ids, idCount, activeTracks))
-            game_radio::setOwnedStreams(ids, idCount, activeTracks);
+        lookupOk = g_station.activeStreamIds(ids, idCount, activeTracks);
+        resolvedIds = lookupOk ? idCount : 0;
+        game_radio::setOwnedStreams(ids, resolvedIds);
         g_carrierTracks = activeTracks;
         static std::uintptr_t lastTrack = 0;
         const auto cues = g_station.clearTrackText();
@@ -1426,13 +1600,13 @@ void KEROSENE_CALL onTick(void*, double dt) {
     if (g_timer < 0.25) return;
     g_timer = 0;
     step("rules");
-    rules();
+    rules(lookupOk, resolvedIds);
     step("card state");
     pushCard();
     for (const auto& line : vicefx::takeLog()) logInfo(line.c_str());
 }
 
-void rules() {
+void rules(bool lookupOk, std::size_t resolvedIds) {
     if (localSource()) {
         startLibrary();
         g_libraryStatus = player::status();
@@ -1476,6 +1650,7 @@ void rules() {
 
     if (!safeNow()) { game_radio::set(g_station.hasCarrier(), false, 0); player::heard(false); spatial::set({}, nullptr); return; }
     nameStation();
+    assignStationIcon();
     if (g_enabled && !g_stationReady && !g_stationReported && chooseStation()) {
         const int tuned = AUDIO::GET_PLAYER_RADIO_STATION_INDEX();
         bool useCarrier = false;
@@ -1496,6 +1671,7 @@ void rules() {
             }
         }
         const bool canMove = playerInCar() && stationTune();
+        wktt::nativeStreamIds = useCarrier && game_radio::nativeDecoder;
         const auto result = g_station.prepare(tuned, useCarrier, canMove);
         // Still waiting after 15 s in a game session: say why, once.
         static double waitingSince = -1;
@@ -1558,6 +1734,7 @@ void rules() {
             if (!g_stationReady) toast("ViceWave: the radio station is unavailable on this build.");
             else if (useCarrier) {
                 if (g_station.hasCarrier()) {
+                    logInfo(game_radio::nativeDecoder ? "vicewave: game mixer: host's own decoder" : "vicewave: game mixer: XApu");
                     logInfo(g_station.canTrackStreams() ?
                         "vicewave: game mixer: ready (independent track list, stream ownership + packet index)" :
                         "vicewave: game mixer: ready (independent track list, packet index)");
@@ -1611,7 +1788,10 @@ void rules() {
         spatial::set({}, nullptr);
         return;
     }
-    if (r.inCar && g_stationReady && AUDIO::IS_RADIO_RETUNING()) return;
+    if (r.inCar && g_stationReady && AUDIO::IS_RADIO_RETUNING()) {
+        if (!r.spotify || !r.powered) game_radio::receiverSelected = false;
+        return;
+    }
 
     if (r.spotify && r.powered != g_lastPowered) {
         g_lastPowered = r.powered;
@@ -1716,26 +1896,36 @@ void rules() {
     const bool nearCar = carOutside && listening::withinRange(here, g_carPos, radius);
     g_emitterCar = !nearBoombox && !nearProp && nearCar;
     g_speakerNearby = nearBoombox || nearProp || nearCar;
-    const bool carSelected = (g_mode != 3 && r.spotify && r.powered) || (g_mode == 0 && r.off) || (g_mode == 1 && r.onDemand) || g_mode == 2 ||
-        (g_mode == 3 && g_ride);
+    const int mode = playMode();
+    const bool carSelected = (mode != 3 && r.spotify && r.powered) || (mode == 0 && r.off) || (mode == 1 && r.onDemand) ||
+        mode == 2 || (mode == 3 && g_ride);
     g_listening = listening::choose(r.inCar, carSelected, headgear, g_speakerNearby, g_phonePlay);
     if (g_listening != listening::Source::Phone) g_phonePlay = false;
     g_boomboxHeard = g_listening == listening::Source::Speaker && nearBoombox;
     bool want = g_listening != listening::Source::None;
+    // Keep listening for carrier packets through a hold or manual pause. Selection, power and
+    // playback are separate: waiting for the stream must not turn off its detector.
+    const bool receiverSelected = want && g_listening != listening::Source::Phone &&
+        (g_boomboxHeard ? g_boomboxSwitch.tuned : (r.spotify && r.powered) || g_emitterCar || propOn);
     // Game Mixer in the car: the music is heard only through the car radio's own stream, so the game decides.
     // When that stream isn't playing (the radio is switched off, whatever the power reading says), ViceWave
     // holds the music paused instead of letting it run on silently; it plays again when the stream comes back.
     {
         static double quietSince = -1;
         static bool holding = false;
-        const bool mixerCar = want && r.inCar && r.spotify && g_station.hasCarrier();
+        const bool mixerCar = receiverSelected && r.inCar && r.spotify && g_station.hasCarrier();
         if (!mixerCar || game_radio::active()) quietSince = -1;
         else if (quietSince < 0) quietSince = g_clock;
         const bool hold = mixerCar && quietSince >= 0 && g_clock - quietSince > 1.5;
         if (hold != holding) {
             holding = hold;
-            logInfo(hold ? "vicewave: game mixer: car radio paused, holding music"
-                         : "vicewave: game mixer: car radio resumed");
+            if (hold) {
+                char line[240];
+                snprintf(line, sizeof line, "vicewave: game mixer: no carrier for 1.5 s, holding music (slot %d, tracks %u, lookup %s, IDs %zu, last stream %u, index hits %u)",
+                    r.index, g_carrierTracks, lookupOk ? "ok" : "unavailable", resolvedIds,
+                    game_radio::carrierStreamId.load(), game_radio::carrierStreams.load());
+                logInfo(line);
+            } else logInfo(mixerCar ? "vicewave: game mixer: carrier resumed" : "vicewave: game mixer: left car receiver");
         }
         if (hold) want = false;
     }
@@ -1802,11 +1992,10 @@ void rules() {
     player::heard(localSource() && want);
     const bool carrier = g_station.hasCarrier();
     // A boombox tuned at its own wheel is a radio like any other; before that the game plays nothing on it.
-    const bool radioReceiver = want && g_listening != listening::Source::Phone &&
-        (g_boomboxHeard ? g_boomboxSwitch.tuned : r.spotify || g_emitterCar || propOn);
+    const bool radioReceiver = want && receiverSelected;
     const float room = g_listening == listening::Source::Headphones || g_listening == listening::Source::Phone ? g_talk.level() : 1.f;
     game_radio::set(carrier, radioReceiver && (localSource() ? st.status == media::PLAYING : capture),
-        static_cast<int>(room * (localSource() ? g_libraryVolume * kLevels[g_level] / 100 : kLevels[g_level])), !localSource());
+        static_cast<int>(room * (localSource() ? g_libraryVolume * kLevels[g_level] / 100 : kLevels[g_level])), !localSource(), receiverSelected);
     const bool gameRoute = carrier && radioReceiver && game_radio::active();
     if (gameRoute != g_gameRouteLogged) {
         g_gameRouteLogged = gameRoute;
@@ -1888,7 +2077,8 @@ void rules() {
         g_levelLog = g_clock;
         const auto lv = spatial::level();
         const char* route = "idle";
-        switch (spatial::status()) {
+        if (gameRoute || gameOnly) route = gameRoute ? "game" : "waiting-for-carrier";
+        else switch (spatial::status()) {
             case spatial::Status::NeedsRoute: route = "needs-route"; break;
             case spatial::Status::WaitingForAudio: route = "waiting"; break;
             case spatial::Status::Playing: route = "playing"; break;
@@ -1956,7 +2146,7 @@ void rules() {
 
     if (want && !g_wanted) {  // just got in, or just tuned to the trigger
         g_showUntil = g_clock + 5.0; g_pillAt = g_clock + 2.0;
-        g_played = g_mode == 3 && r.inCar;
+        g_played = playMode() == 3 && r.inCar;
         g_warned = false;
         logInfo("vicewave: playing rules met");
     }
@@ -1998,7 +2188,7 @@ void preview() { g_previewUntil = g_clock + 8.0; }
 void KEROSENE_CALL onEnabled(void*, int32_t v) {
     if (!v && g_enabled && mediaHere() && sourceState().status == media::PLAYING) pauseSource();
     g_enabled = v != 0;
-    if (g_nativeReady) native_listening::observe(g_enabled);
+    if (g_nativeReady) native_listening::observe(g_enabled && g_stationReady);
     if (!g_enabled) {
         dropHeadset();
         game_radio::set(false, false, 0);
@@ -2532,7 +2722,7 @@ void headsetTick() {
         return;
     }
     // Switched back on at the wheel.
-    if (keep && ours && !g_phonePlay && g_station.activeSlot() >= 0 && AUDIO::GET_PLAYER_RADIO_STATION_INDEX() == g_station.activeSlot()) {
+    if (keep && ours && !g_phonePlay && g_stationReady && g_station.activeSlot() >= 0 && AUDIO::GET_PLAYER_RADIO_STATION_INDEX() == g_station.activeSlot()) {
         g_headsetTuned = true;
         g_headsetTries = 0;
         return;
@@ -2661,6 +2851,8 @@ void KEROSENE_CALL onHeadphonesColour(void*, int32_t v) { g_headphonesColour = s
 void KEROSENE_CALL onPhoneApp(void*, int32_t v) {
     g_phoneApp = v != 0;
     g_phoneTried = false;
+    g_phoneAttempts = 0;
+    g_phoneRetryAt = 0;
     if (!g_phoneApp) phone_app::stop();
 }
 
@@ -2702,7 +2894,7 @@ const std::vector<Option>& options() {
         flag(MusicPage, L"Go on with similar songs", [] { return int(g_similar); }, onSimilar),
         flag(MusicPage, L"Skip talking in videos", [] { return int(g_skipTalk); }, onSkipTalk),
         flag(MusicPage, L"Names and covers", [] { return int(g_librarySettings.lookUp); }, onLookUp),
-        flag(MusicPage, L"Resume last song", [] { return int(g_librarySettings.rememberPosition); }, onRemember),
+        flag(MusicPage, L"Smart resume", [] { return int(g_librarySettings.rememberPosition); }, onRemember),
         flag(MusicPage, L"Keeps going like a radio", [] { return int(g_librarySettings.radioClock); }, onClock),
         flag(MusicPage, L"Mood folders", [] { return int(g_librarySettings.dynamicMood); }, onDynamicMood),
         flag(MusicPage, L"Pause on exit", [] { return int(g_pauseExit); }, onPauseExit),
@@ -2964,7 +3156,7 @@ phone_ui::Model phoneModel() {
             g_hit.library.clear();
             auto out = std::make_shared<std::vector<phone_ui::Song>>();
             out->reserve(now->size());
-            for (const auto& s : *now) out->push_back({s.id, wide(s.title.c_str()), wide(s.artist.c_str()), wide(s.album.c_str()), s.cover, s.seconds});
+            for (const auto& s : *now) out->push_back({s.id, wide(s.title.c_str()), wide(s.artist.c_str()), wide(s.album.c_str()), s.cover, s.seconds, s.folder, s.file});
             listed = now;
             songs = std::move(out);
         }
@@ -2972,6 +3164,12 @@ phone_ui::Model phoneModel() {
             for (const auto& s : *now) if (const auto id = song_info::videoId(s.file); !id.empty()) g_hit.library[id] = {s.id, s.file};
         }
         m.songs = songs;
+        if (g_librarySettings.rememberPosition) {
+            auto saved = player::resumePoint();
+            m.resumeId = saved.song;
+            m.resumeTime = saved.seconds;
+            m.resumeFolder = std::move(saved.folder);
+        }
         if (m.local) {
             static std::shared_ptr<const std::vector<int>> order;
             auto queue = player::queue();
@@ -2993,9 +3191,14 @@ phone_ui::Model phoneModel() {
 // Play was pressed in the app: in a car it is the radio's, on foot it comes from the phone or the boombox, as picked.
 void phoneListen() {
     if (!g_enabled) { toast("ViceWave: switch Enabled on in the menu to hear it."); return; }
-    if (g_inCar) {
+    if (playerInCar()) {
         g_ride = true;
-        if (g_listening == listening::Source::None && g_mode == 4) toast("ViceWave: tune the car radio to Vice Spotify to hear it.");
+        if (g_listening == listening::Source::None && g_mode == 4) {
+            if (g_stationReady) toast("ViceWave: tune the car radio to Vice Spotify to hear it.");
+            else if (g_choice == Choice::Windows) toast("Station unavailable. Using Windows audio in the car.");
+            else if (g_stationReported) toast("Station unavailable. Set Play On to Any Vehicle for Windows audio.");
+            else toast("Vice Spotify is still being set up.");
+        }
     } else if (g_phoneOut || !g_boombox.valid()) {
         g_phoneOut = g_phonePlay = true;
         g_headsetTries = 12;
@@ -3341,7 +3544,7 @@ void phoneAction(const phone_ui::Action& action) {
         }
         case Act::PlaySong:
             if (!localSource() || !g_routeApp.empty()) phoneUse(kLocalSource, L"");
-            player::playSong(action.id, action.scope);
+            player::playSong(action.id, action.scope, action.exe);
             phoneListen();
             break;
         case Act::PlayQueued: player::playQueued(action.id); phoneListen(); break;
@@ -3355,7 +3558,7 @@ void phoneAction(const phone_ui::Action& action) {
     g_timer = 1.0;   // the rules run this frame, so the screen follows at once
 }
 #ifdef VICEWAVE_STANDALONE
-void keepFromPhone(bool) { pad_guard::keep(); }
+void keepFromPhone(bool) { pad_guard::keep(true); }   // LB and RB turn its tabs
 #else
 void keepFromPhone(bool typing) {
     if (!g_api || !KEROSENE_API_HAS(g_api, block_key)) return;
@@ -3375,9 +3578,10 @@ void phoneTick(unsigned long long now) {
         logInfo(lines.substr(0, end).c_str());
         lines = end == std::string::npos ? std::string{} : lines.substr(end + 1);
     }
-    if (g_phoneApp && !g_phoneTried && safeNow()) {
-        g_phoneTried = true;
-        phone_app::start(logInfo, keepFromPhone);
+    if (g_phoneApp && !g_phoneTried && g_clock >= g_phoneRetryAt && safeNow()) {
+        const bool last = ++g_phoneAttempts >= 4;
+        g_phoneTried = phone_app::start(logInfo, keepFromPhone, last) || last;
+        if (!g_phoneTried) g_phoneRetryAt = g_clock + (1 << (g_phoneAttempts - 1));
     }
     step("phone: app");
     phone_app::Input input;
@@ -3414,6 +3618,8 @@ void shutDown() {
     station_icon::stop();
     dropHeadset();
     pickUpBoombox();
+    g_phoneAttempts = 0;
+    g_phoneRetryAt = 0;
     g_phoneTried = g_iconTried = g_boomboxBusy = g_headphonesBusy = g_headphonesTried = false;
     headphones_guard::owner = 0;
     if (g_headphonesItem && safeNow() && PLAYER::PLAYER_PED_ID() == g_headphonesPed)
@@ -3440,6 +3646,12 @@ void shutDown() {
     vicefx::stop();
     handStationBack();
     if (safeNow()) dropExtra();
+    g_choice = Choice::Pending;
+    g_recoveryPoll = 0;
+    g_station = {};
+    g_lookup = {};
+    g_extraHandle = 0;
+    g_extraAt = 0;
     g_extraTries = 0;
     spatial::stop();
     player::stop();
@@ -3560,7 +3772,7 @@ void writeDefaultStandaloneIni(const std::wstring& path) {
         "AutoRoute=1\r\n"
         "; QuietCapture: 1 turns the music app down where it plays (no second output needed), 0 moves it to a spare output\r\n"
         "QuietCapture=1\r\n"
-        "; ReplaceWKTT: 0=Vice Spotify is a station of its own (needs ViceHook 0.24.0), 1=it takes WKTT's place. After a restart\r\n"
+        "; ReplaceWKTT: 0=own place on the wheel (with VISE it takes WKTT's place either way), 1=always WKTT's place. After a restart\r\n"
         "ReplaceWKTT=0\r\n"
         "; RouteApp: empty=Auto, or a specific process name like chrome.exe / Spotify.exe / vlc.exe\r\n"
         "RouteApp=\r\n"
@@ -3823,7 +4035,7 @@ void saveStandaloneConfig() {
         "AutoRoute=%d\r\n"
         "; QuietCapture: 1 turns the music app down where it plays (no second output needed), 0 moves it to a spare output\r\n"
         "QuietCapture=%d\r\n"
-        "; ReplaceWKTT: 0=Vice Spotify is a station of its own (needs ViceHook 0.24.0), 1=it takes WKTT's place. After a restart\r\n"
+        "; ReplaceWKTT: 0=own place on the wheel (with VISE it takes WKTT's place either way), 1=always WKTT's place. After a restart\r\n"
         "ReplaceWKTT=%d\r\n"
         "; RouteApp: empty=Auto, or a specific process name like chrome.exe / Spotify.exe / vlc.exe\r\n"
         "RouteApp=%s\r\n"
@@ -4586,7 +4798,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     carryOver(mixerItem, "ViceWave", "Game Mixer", onNativeAudio, kToggle, "Game Mixer (Experimental)", "ViceWave");
     keep(api->add_toggle(c, page, "Auto-Route App Audio", "Keeps your music app out of your speakers while ViceWave plays it in the game, and puts it back afterwards. Nothing to set up in Windows.", 1, onAutoRoute, nullptr));
     keep(api->add_toggle(c, page, "Quiet Capture", "On: the music app stays where it is, turned down so far that you can't hear it, and ViceWave turns it up again in the game. Off: it is moved to a spare Windows output, which your PC has to have. Needs Auto-Route App Audio.", 1, onQuietCapture, nullptr));
-    keep(api->add_toggle(c, page, "Replace WKTT", "Off: Vice Spotify is a station of its own on the radio wheel, next to WKTT. On: it takes WKTT's place, as before 2.1. Takes effect after a restart.", 0, onReplaceWktt, nullptr));
+    keep(api->add_toggle(c, page, "Replace WKTT", "Off: Vice Spotify gets its own place on the radio wheel. If you use VISE, it takes WKTT's place either way. On: it always takes WKTT's place. Takes effect after a restart.", 0, onReplaceWktt, nullptr));
     api->add_info(c, page, "Route App", "Currently targeted Windows audio program (Auto follows Player above, or pick a specific open app below).", txtRouteApp, nullptr);
     api->add_action(c, page, "Choose Open Audio App", "Cycle through every currently open Windows audio program (Chrome, Spotify, VLC, Discord, etc.) to route specifically through the car radio.", onCycleRouteApp, nullptr);
     api->add_action(c, page, "Reset Route App (Auto)", "Return to automatic audio app detection.", onResetRouteApp, nullptr);
@@ -4660,7 +4872,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     bind(onLookUp, keep(api->add_toggle(c, libraryPage, "Song Names and Covers", "Looks up the artist, title and cover of songs you imported from YouTube, on YouTube, once a song. Songs with their own tags keep them.", 1, onLookUp, nullptr)));
     bind(onDynamicMood, keep(api->add_toggle(c, libraryPage, "Dynamic Mood", "Switches to Chase, Fast, Rain, or Night subfolders inside your Music Folder based on wanted level, speed, weather, and time of day.", 1, onDynamicMood, nullptr)));
     api->add_info(c, libraryPage, "Active Mood", "Current mood playlist for Local Files.", txtMood, nullptr);
-    carryOver(bind(onRemember, keep(api->add_toggle(c, libraryPage, "Remember Position", "Resume the last local track on the next launch.", 0, onRemember, nullptr))), "Music Library", "Remember Position", onRemember, kToggle);
+    carryOver(bind(onRemember, keep(api->add_toggle(c, libraryPage, "Remember Position", "Resume the last local track, folder playlists and mixes of 10 minutes or longer.", 0, onRemember, nullptr))), "Music Library", "Remember Position", onRemember, kToggle);
     carryOver(bind(onClock, keep(api->add_toggle(c, libraryPage, "Radio Clock", "Songs keep moving while you're tuned away, like a real station (when Pause On Exit is off).", 1, onClock, nullptr))), "Music Library", "Radio Clock", onClock, kToggle);
     carryOver(bind(onLevel, keep(api->add_toggle(c, libraryPage, "Level Tracks", "Even out loudness across local tracks.", 1, onLevel, nullptr))), "Music Library", "Level Tracks", onLevel, kToggle);
     carryOver(keep(api->add_int(c, libraryPage, "Loudness Target", "Target for local tracks when leveling is on.", -14, -24, -8, 1, "%d LUFS", onLevelTarget, nullptr)), "Music Library", "Loudness Target", onLevelTarget, kInt);

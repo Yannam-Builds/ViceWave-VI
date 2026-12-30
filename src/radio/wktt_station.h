@@ -10,6 +10,8 @@
 
 namespace wktt {
 
+inline bool nativeStreamIds = false;  // Native table indices include zero.
+
 constexpr std::uint32_t key = 0x8aa15692;
 constexpr std::uint32_t vault = 0x914c61b6;
 constexpr std::uint32_t maxStations = 256;
@@ -123,6 +125,20 @@ struct Lock {
     Lock& operator=(const Lock&) = delete;
 };
 
+// A removed slot can still contain its previous pointer past the new end of the wheel.
+// Never enter a cached station's lock after its manager or slot has disappeared.
+inline bool slotMatches(std::uintptr_t base, std::uintptr_t manager, int slot,
+                        std::uintptr_t expected, std::uint32_t& total) {
+    total = 0;
+    std::uintptr_t current = 0, there = 0;
+    std::uint32_t count = 0;
+    if (!manager || !expected || !read(base + managerGlobal, current) || current != manager ||
+        !read(manager + totalOffset, count) || count > maxStations) return false;
+    total = count;
+    return slot >= 0 && static_cast<std::uint32_t>(slot) < count &&
+        read(manager + tableOffset + static_cast<std::size_t>(slot) * sizeof(std::uintptr_t), there) && there == expected;
+}
+
 class Station {
 public:
     enum class Result { Waiting, Ready, Unsupported };
@@ -135,19 +151,25 @@ public:
     // Another mod adding a station makes the game sort them again, so ours can move. False: it isn't there any more.
     bool follow() {
         if (!published) return true;
-        std::uintptr_t current = 0, there = 0;
+        std::uintptr_t there = 0;
         std::uint32_t total = 0;
         published = false;
-        if (!read(base + managerGlobal, current) || current != manager) return false;
-        if (read(manager + tableOffset + static_cast<std::size_t>(wkttSlot) * sizeof(std::uintptr_t), there) && there == replacement)
-            return published = true;
-        if (!read(manager + totalOffset, total) || total > maxStations) return false;
+        if (slotMatches(base, manager, wkttSlot, replacement, total)) return published = true;
         for (std::uint32_t i = 0; i < total; ++i)
             if (read(manager + tableOffset + i * sizeof(std::uintptr_t), there) && there == replacement) {
                 wkttSlot = static_cast<int>(i);
                 return published = true;
             }
         return false;
+    }
+
+    void forgetOldManager() {
+        std::uintptr_t current = 0;
+        if (manager && (!read(base + managerGlobal, current) || current != manager)) {
+            const auto stationKey = ours;
+            *this = {};
+            ours = stationKey;
+        }
     }
 
     // whileTuned: also take over while the player's radio is on WKTT; the caller then moves that radio across.
@@ -173,9 +195,13 @@ public:
         seenSlot = foundSlot;
         if (foundSlot < 0) return Result::Waiting;
         if (!original) {   // the game's own WKTT, so its sound can be kept quiet until the takeover
+            stock = stockManager = 0;
             std::uintptr_t owner = 0, own = 0;
             if (read(base + managerGlobal, owner) && owner &&
-                read(owner + tableOffset + static_cast<std::size_t>(foundSlot) * sizeof(std::uintptr_t), own)) stock = own;
+                read(owner + tableOffset + static_cast<std::size_t>(foundSlot) * sizeof(std::uintptr_t), own)) {
+                stock = own;
+                stockManager = owner;
+            }
         }
         if (selected == foundSlot && !whileTuned) return Result::Waiting;
 
@@ -240,6 +266,12 @@ public:
         activeTracks = 0;
         const std::uintptr_t own = original ? original : stock;
         if (failed || !base || !own || !ownershipSupported(base)) return false;
+        if (!published) {
+            // follow() cannot validate an unpublished station during reload or before takeover.
+            std::uint32_t total = 0;
+            if (!slotMatches(base, original ? manager : stockManager, original ? wkttSlot : seenSlot, own, total))
+                return false;
+        }
         const bool found = streamsOf(own, out, outCount, activeTracks);
         if (published || !replacement) return found;
         // Between a reload and the takeover a radio can still be on our own station, playing the show it carries.
@@ -304,7 +336,7 @@ public:
                 std::uintptr_t dec = 0, decVt = 0;
                 std::uint32_t streamId = 0;
                 if (!read(wp + wavePlayerDecoderOffset, dec) || !dec || !read(dec, decVt) || decVt != decVtExpected ||
-                    !read(dec + opusDecoderStreamOffset, streamId) || !streamId)
+                    !read(dec + opusDecoderStreamOffset, streamId) || (nativeStreamIds ? streamId >= 256 : !streamId))
                     continue;
                 bool dup = false;
                 for (std::size_t j = 0; j < outCount; ++j) if (out[j] == streamId) { dup = true; break; }
@@ -346,15 +378,30 @@ public:
         return report;
     }
 
-    void restore() {
-        if (!published || wkttSlot < 0 || !follow()) return;
-        Lock guard(base);
-        std::uintptr_t current = 0, actual = 0;
-        const auto slotIndex = static_cast<std::uint32_t>(wkttSlot);
-        if (read(base + managerGlobal, current) && current == manager &&
-            read(current + tableOffset + slotIndex * sizeof(std::uintptr_t), actual) && actual == replacement)
-            tableEntry(manager, slotIndex) = original;
+    // A recount can move either object, even after follow() lost the swap. True: our object is not in the
+    // radio's table (any more), so ViceHook can take its own station off.
+    bool restore() {
         published = false;
+        if (!replacement) return true;
+        std::uintptr_t current = 0;
+        if (!read(base + managerGlobal, current)) return false;
+        if (!current || current != manager) return true;   // the game made its radio anew, without ours
+        std::uint32_t total = 0;
+        slotMatches(base, manager, wkttSlot, replacement, total);
+        if (!total) return false;
+        Lock guard(base);
+        for (std::uint32_t i = 0; i < total; ++i) {
+            if (slotMatches(base, manager, i, replacement, total)) {
+                tableEntry(manager, i) = original;
+                wkttSlot = static_cast<int>(i);
+                return slotMatches(base, manager, i, original, total);
+            }
+            if (slotMatches(base, manager, i, original, total)) {
+                wkttSlot = static_cast<int>(i);
+                return true;
+            }
+        }
+        return true;
     }
 
 private:
@@ -376,6 +423,10 @@ private:
 
     bool build(std::uintptr_t current, const std::array<std::uintptr_t, maxStations>& stations, std::uint32_t total,
                std::uint32_t foundSlot, bool useCarrier, std::uint32_t unlocked) {
+        // A regenerated extra station may not have the previous one's independent track list.
+        carrier = ownedTrackList = streamLookupReady = false;
+        vaultIndex = -1;
+        vaultMatches = 0;
         std::uintptr_t wkttAddr = 0;
         Descriptor wkttData{};
         if (!stations[foundSlot] || !read(stations[foundSlot] + metadataOffset, wkttAddr) || !read(wkttAddr, wkttData) ||
@@ -491,7 +542,7 @@ private:
         return Result::Unsupported;
     }
 
-    std::uintptr_t base = 0, manager = 0, original = 0, replacement = 0, stock = 0;
+    std::uintptr_t base = 0, manager = 0, original = 0, replacement = 0, stock = 0, stockManager = 0;
     std::uint32_t ours = key;
     int wkttSlot = -1;
     bool published = false, failed = false, carrier = false, ownedTrackList = false, streamLookupReady = false;

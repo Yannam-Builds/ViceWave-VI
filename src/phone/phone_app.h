@@ -18,7 +18,7 @@ struct Input {
 // the runner reads by itself (a PlayStation pad on VODKA), so Kerosene's is asked too.
 using KeepFn = void (*)(bool typing);
 
-bool start(LogFn log, KeepFn keep = nullptr);   // false: this ViceHook or game build can't have a phone app
+bool start(LogFn log, KeepFn keep = nullptr, bool reportFailure = true);
 void stop();
 void tick(unsigned long long now, const Input& input);
 bool open();                      // the app is on the phone's screen

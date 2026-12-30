@@ -45,11 +45,14 @@ struct Status {
 };
 
 // The library and the queue, for lists (the phone app). Songs are named by an id that stays the same all session.
+struct ResumePoint { int song = -1; double seconds = 0; std::wstring folder; };
+ResumePoint resumePoint();
 struct SongInfo {
     int id = -1;
     std::string title, artist, album;
     std::wstring file, cover;    // the song file; a cover image file beside it ("" if none)
     double seconds = 0;
+    std::wstring folder;         // playlist path from the music folder, including shortcut names
 };
 struct Queue {
     std::vector<int> songs;      // ids, in play order
@@ -69,8 +72,8 @@ void previous();                 // restarts the song if more than 3 s in
 void seekBy(double seconds);
 void seekTo(double seconds);
 // Plays a song now. `scope` limits the queue to these ids (one artist or album); empty is the whole library.
-// id -1: starts the scope from its first song (shuffled when shuffle is on).
-void playSong(int id, std::vector<int> scope = {});
+// A folder playlist supplies its own scope. id -1 starts the scope from its first song (shuffled when shuffle is on).
+void playSong(int id, std::vector<int> scope = {}, std::wstring playlist = {});
 // Plays a file from outside the library now (a song found by the phone's search); the queue goes on after it.
 // cuts: parts of it to leave out, from and to in seconds, in order; lengths and places are then those of what is left.
 struct File {

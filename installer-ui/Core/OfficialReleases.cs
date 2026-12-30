@@ -329,21 +329,41 @@ namespace ViceWaveStudio.Core
             finally { if (File.Exists(staged)) { try { File.Delete(staged); } catch { } } }
         }
 
-        // The newest ViceHook.dll into the mods folder. program: the folder of a larp.exe that needs ViceHook's small loader beside it.
         public static async Task<string> InstallViceHookAsync(string targetDir, string program, Action<string> onProgress)
         {
+            if (RunnerDiscovery.IsViseFolder(targetDir) || RunnerDiscovery.HasVise(targetDir))
+                throw new InvalidOperationException(RunnerDiscovery.ProtectedHook);
+            await EnsureLoaderAsync(program, onProgress).ConfigureAwait(false);
             string backup = BackupFolder(targetDir);
-            string version = await WithPackageAsync(ViceHook, onProgress, folder =>
+            return await WithPackageAsync(ViceHook, onProgress, folder =>
             {
                 string dll = Path.Combine(folder, "bin", "ViceHook.dll");
                 ViceHookVersion(dll, out bool official);
                 if (!official) throw new InvalidDataException("The ViceHook release did not hold ViceHook.dll.");
                 ReplaceFile(dll, Path.Combine(targetDir, "ViceHook.dll"), backup);
             }).ConfigureAwait(false);
-            string loader = program == null ? null : Path.Combine(program, "xinput1_4.dll");
-            if (loader != null && !File.Exists(loader))
-                await WithPackageAsync(Loader, onProgress, folder => ReplaceFile(Path.Combine(folder, "xinput1_4.dll"), loader, backup)).ConfigureAwait(false);
-            return version;
+        }
+
+        internal static async Task EnsureLoaderAsync(string program, Action<string> onProgress)
+        {
+            if (program == null) return;
+            string loader = Path.Combine(program, "xinput1_4.dll");
+            string issue = RunnerDiscovery.LoaderIssue(program);
+            if (issue == null) return;
+            if (File.Exists(loader) || File.Exists(loader + ".off") || RunnerDiscovery.HasVise(program))
+                throw new InvalidOperationException(issue);
+            try
+            {
+                await WithPackageAsync(Loader, onProgress, folder =>
+                {
+                    string source = Path.Combine(folder, "xinput1_4.dll");
+                    if (!RunnerDiscovery.IsValidPe64(source, true)) throw new InvalidDataException(issue);
+                    File.Copy(source, loader);
+                }).ConfigureAwait(false);
+            }
+            catch (Exception ex) { throw new IOException(issue, ex); }
+            string after = RunnerDiscovery.LoaderIssue(program);
+            if (after != null) throw new InvalidOperationException(after);
         }
     }
 }

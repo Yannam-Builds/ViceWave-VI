@@ -249,9 +249,16 @@ namespace ViceWaveStudio.Core
             File.WriteAllText(valuesPath, string.Join("\r\n", lines) + "\r\n", new UTF8Encoding(false));
         }
 
+        internal static string StationFile(string target, string name)
+        {
+            string local = Path.Combine(target, "ViceWaveStation", name);
+            string workshop = Path.Combine(target, "Kerosene", "addons", "local.pranav.spotify-radio", "ViceWaveStation", name);
+            return !File.Exists(local) && File.Exists(workshop) ? workshop : local;
+        }
+
         public static string ReadStationName(string targetDir)
         {
-            string ini = Path.Combine(targetDir, "ViceWaveStation", "station.ini");
+            string ini = StationFile(targetDir, "station.ini");
             if (!File.Exists(ini)) return "Vice Spotify";
             foreach (string line in File.ReadAllLines(ini, Encoding.UTF8))
             {
@@ -284,9 +291,22 @@ namespace ViceWaveStudio.Core
 
         // WKTT gets its own logo back, and the station's picture goes where the game shows it for ViceWave's own station: swapping it
         // in memory doesn't work on every PC.
+        internal static byte[] InstalledArtwork(string target)
+        {
+            string logo = StationFile(target, "logo.png");
+            string original = ResolvePayloadFile(Path.Combine("ViceWaveStation", "logo.png"), Path.Combine("installer", "ViceWaveStation", "logo.png"));
+            if (File.Exists(logo) && (original == null || Sha256File(logo) != Sha256File(original)))
+                return RadioIconPatcher.LoadIconAsBc1(logo);
+            string bc1 = ResolvePayloadFile(Path.Combine("assets", "SpotifyRadioLogo.bc1"), Path.Combine("installer", "assets", "SpotifyRadioLogo.bc1"));
+            if (bc1 == null) throw new FileNotFoundException("Default station artwork missing.");
+            return File.ReadAllBytes(bc1);
+        }
+
         private static void PlaceIcon(string gameFolder, string targetDir, byte[] bc1, Action<string> onProgress)
         {
-            if (string.IsNullOrEmpty(gameFolder) || !File.Exists(RadioIconPatcher.ArchivePath(gameFolder))) return;
+            if (string.IsNullOrEmpty(gameFolder)) throw new InvalidDataException(Strings.T("ErrPickGame"));
+            string archive = RadioIconPatcher.ArchivePath(gameFolder);
+            if (!File.Exists(archive)) throw new FileNotFoundException(Strings.F("MsgIconMissing", archive));
             onProgress?.Invoke("Checking the station's radio-wheel icon...");
             if (!RadioIconPatcher.PlaceIcons(gameFolder, bc1)) throw new InvalidDataException(Strings.T("MsgWkttNoCopy"));
         }
@@ -336,7 +356,9 @@ namespace ViceWaveStudio.Core
             }
             else
             {
-                if (!File.Exists(targetPng) && defaultPng != null) File.Copy(defaultPng, targetPng, true);
+                string installed = StationFile(targetDir, "logo.png");
+                if (!File.Exists(targetPng) && File.Exists(installed)) File.Copy(installed, targetPng);
+                else if (!File.Exists(targetPng) && defaultPng != null) File.Copy(defaultPng, targetPng);
                 bc1 = null;
                 if (File.Exists(targetPng) && defaultPng != null && Sha256File(targetPng) != Sha256File(defaultPng))
                     try { bc1 = RadioIconPatcher.LoadIconAsBc1(targetPng); }
@@ -359,6 +381,8 @@ namespace ViceWaveStudio.Core
             if (running.Count > 0)
                 throw new InvalidOperationException(Strings.F("MsgCloseGame", string.Join(", ", running)));
 
+            var plan = KeroseneInstaller.PlanFor(cleanTarget);
+            KeroseneInstaller.CheckReady(plan, edition == ViceWaveEdition.Kerosene);
             string asiName = AsiFor(edition);
             string asiSource = ResolvePayloadFile(asiName, Path.Combine("src", asiName));
             if (string.IsNullOrEmpty(asiSource))
@@ -630,12 +654,22 @@ namespace ViceWaveStudio.Core
 
         public static string ExportDiagnosticLog(string gameFolder, string targetDir)
         {
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            string outFile = Path.Combine(desktop, $"ViceWave-log-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+            File.WriteAllText(outFile, BuildReport(gameFolder, targetDir), new UTF8Encoding(false));
+            return outFile;
+        }
+
+        public static string BuildReport(string gameFolder, string targetDir)
+        {
             var sb = new StringBuilder();
             sb.AppendLine($"ViceWave {UpdateService.CurrentVersion} diagnostic log");
             sb.AppendLine("Made: " + DateTime.UtcNow.ToString("O"));
             sb.AppendLine("OS: " + Environment.OSVersion);
             sb.AppendLine("Game folder: " + (gameFolder ?? "(unset)"));
             sb.AppendLine("Target folder: " + (targetDir ?? "(unset)"));
+            try { sb.AppendLine("Station artwork: " + RadioIconPatcher.StationPictureStatus(gameFolder)); }
+            catch (Exception ex) { sb.AppendLine("Station artwork unreadable: " + ex.Message); }
             if (!string.IsNullOrEmpty(targetDir))
                 sb.AppendLine("Detected build: " + RunnerDiscovery.DetectBuildName(targetDir));
             sb.AppendLine();
@@ -670,28 +704,45 @@ namespace ViceWaveStudio.Core
                     Path.Combine(parent, "vise.log")
                 }.Distinct(StringComparer.OrdinalIgnoreCase).Where(File.Exists).ToList();
 
-                var rx = new Regex(@"vicewave|spotify radio|spotify-radio|\[Kerosene\]|plugin .* loaded|loaded plain ASI|ViceHook|textures:|phone apps?:|game ui (?:phone|picture|radio)|error|fail|crash", RegexOptions.IgnoreCase);
+                var rx = new Regex(@"^\s*(?:\[(?:\d{1,2}(?::\d{2}){0,2}(?:\.\d+)?|TRACE|DEBUG|INFO|WARN(?:ING)?|ERR(?:OR)?|FATAL)\]\s*)*vicewave:", RegexOptions.IgnoreCase);
+                // A long drive can push the entire mixer history out of the last 500 lines.
+                // Keep a bounded, chronological excerpt and avoid loading the whole runner log.
+                var mixer = new Regex(@"vicewave: (game mixer:|station icon:|its own station|WKTT replaced|taking WKTT|station still waiting|this game build|car radio switched)", RegexOptions.IgnoreCase);
                 foreach (string logFile in logs)
                 {
-                    var linesList = new List<string>();
+                    var recent = new Queue<string>();
+                    var setup = new List<string>();
+                    var earlier = new Queue<string>();
+                    long count = 0;
                     using (var fs = new FileStream(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     using (var sr = new StreamReader(fs, Encoding.UTF8))
                     {
-                        while (!sr.EndOfStream) linesList.Add(sr.ReadLine() ?? "");
+                        while (sr.ReadLine() is string line)
+                        {
+                            ++count;
+                            if (!rx.IsMatch(line)) continue;
+                            recent.Enqueue(line);
+                            if (recent.Count <= 500) continue;
+                            string old = recent.Dequeue();
+                            if (!mixer.IsMatch(old)) continue;
+                            if (setup.Count < 12) setup.Add(old);
+                            else
+                            {
+                                earlier.Enqueue(old);
+                                if (earlier.Count > 80) earlier.Dequeue();
+                            }
+                        }
                     }
-                    sb.AppendLine($"== {Path.GetFileName(logFile)} ({logFile}) [{linesList.Count} lines] ==");
-                    foreach (string l in linesList.Where(x => rx.IsMatch(x)).Reverse().Take(500).Reverse())
-                        sb.AppendLine("  " + l);
+                    sb.AppendLine($"== {Path.GetFileName(logFile)} ({logFile}) [{count} lines] ==");
+                    foreach (string l in setup.Concat(earlier).Concat(recent)) sb.AppendLine("  " + l);
                     sb.AppendLine();
                 }
                 if (logs.Count == 0)
                     sb.AppendLine("== No ViceHook.log or vise.log found yet (launch the game once first). ==");
             }
 
-            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-            string outFile = Path.Combine(desktop, $"ViceWave-log-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
-            File.WriteAllText(outFile, sb.ToString(), new UTF8Encoding(false));
-            return outFile;
+            sb.AppendLine("Review this report for personal details before sharing.");
+            return Regex.Replace(sb.ToString(), @"([\\/]+Users[\\/]+)[^\\/\r\n]+", "$1<user>", RegexOptions.IgnoreCase);
         }
 
         public static bool UninstallFromBuild(string gameFolder, string targetDir)

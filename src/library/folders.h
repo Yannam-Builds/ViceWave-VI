@@ -41,6 +41,22 @@ inline std::wstring join(const std::wstring& path, const std::wstring& name) {
     if (path == kDrives) return name;
     return path.back() == L'\\' ? path + name : path + L"\\" + name;
 }
+// The folder a song is in, seen from the music folder: "Party", "Party\\2024", "" right in it. A song of a folder that a
+// shortcut leads to is elsewhere: that folder's own name then.
+inline std::wstring under(const std::wstring& root, const std::wstring& song) {
+    const auto file = clean(song);
+    const auto cut = file.find_last_of(L'\\');
+    if (cut == std::wstring::npos) return L"";
+    const auto dir = file.substr(0, cut);
+    const size_t n = root.size() - (!root.empty() && root.back() == L'\\' ? 1 : 0);
+    if (dir.size() >= n && _wcsnicmp(dir.c_str(), root.c_str(), n) == 0 && (dir.size() == n || dir[n] == L'\\')) {
+        // walk() appends a separator even to a drive root or a path pasted with a trailing slash.
+        const auto first = dir.find_first_not_of(L'\\', n);
+        return first == std::wstring::npos ? L"" : dir.substr(first);
+    }
+    const auto last = dir.find_last_of(L'\\');
+    return last == std::wstring::npos ? L"" : dir.substr(last + 1);
+}
 inline bool audio(const wchar_t* name) {
     const wchar_t* dot = wcsrchr(name, L'.');
     if (!dot) return false;

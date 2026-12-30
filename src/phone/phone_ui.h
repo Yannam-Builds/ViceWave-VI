@@ -24,6 +24,7 @@ struct Song {
     int id = -1;
     std::wstring title, artist, album, cover;
     double seconds = 0;
+    std::wstring folder, file;    // where it is under the music folder ("": right in it), and its path, for the order
 };
 using Songs = std::shared_ptr<const std::vector<Song>>;
 
@@ -74,6 +75,9 @@ constexpr const char* kFonts[] = {"Bahnschrift", "Segoe UI", "Trebuchet", "Georg
 constexpr const char* kColours[] = {"Cover Color", "Pink", "Blue", "Green", "Amber", "White"};
 
 struct Model {
+    int resumeId = -1;
+    double resumeTime = 0;
+    std::wstring resumeFolder;
     int font = 0, colour = 0;     // of the app itself: kFonts, kColours
     bool tint = true;             // the colour behind everything
     std::vector<std::wstring> pages;      // the settings pages, and what is on them
@@ -129,14 +133,15 @@ struct Action {
     int dir = 0;                  // Set: -1 or 1 a step down or up, 0 the next one round
 };
 
-enum class Kind { Header, Note, ShuffleAll, Artists, Albums, Artist, Album, PlayAll, Song, Local, Any, App, Downloads, Paste, Download, Settings, Page, Setting, Folder, FolderUp, UseFolder, PastePath, PickFolder, PasteList, Search, SearchBox, PhoneKeys, Hit, PlayPage, SavePage, Past, ForgetPast };
+enum class Kind { Header, Note, Resume, ShuffleAll, Artists, Albums, Playlists, Artist, Album, Playlist, PlayAll, Song, Local, Any, App, Downloads, Paste, Download, Settings, Page, Setting, Folder, FolderUp, UseFolder, PastePath, PickFolder, PasteList, Search, SearchBox, PhoneKeys, Hit, PlayPage, SavePage, Past, ForgetPast };
 struct Row {
     Kind kind = Kind::Song;
     int id = -1;
     std::wstring title, sub, cover, video;   // video: a hit's id
     Hit::What what = Hit::What::Song;
     bool on = false;              // chosen, or making sound
-    std::shared_ptr<const std::vector<int>> songs;   // an artist's or album's
+    std::shared_ptr<const std::vector<int>> songs;   // an artist's, album's or playlist's
+    std::wstring folder;          // a playlist's, under the music folder
     bool selectable() const { return kind != Kind::Header && kind != Kind::Note; }
 };
 using Rows = std::shared_ptr<const std::vector<Row>>;
@@ -152,6 +157,8 @@ struct List {
     std::wstring web;             // a page there
     int page = -1;                // a settings page
     std::wstring path;            // a folder being looked at
+    Kind group = Kind::Note;       // Artists, Albums or Playlists, on both the list and detail pages
+    std::wstring groupName;       // empty for the list, full folder path for playlist details
 };
 
 struct View {
@@ -182,6 +189,7 @@ public:
     void setModel(Model model);
     void open();                                    // back to Playing
     void openTab(Tab tab);
+    void turnTab(int dir);        // to the next one round, with each tab left as it was
     void openDownloads();
     bool showFolder(const std::wstring& path, Action& action);   // false: no folder is being picked
     // Moves through the screens. False when Back leaves the app. `action` is what the press asks for.

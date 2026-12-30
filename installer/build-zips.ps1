@@ -25,6 +25,20 @@ function Pack([string]$zip, [System.Collections.Specialized.OrderedDictionary]$f
 
 $stage = Join-Path $OutDir 'msi-stage'
 $top = "ViceWave-$Version"
+# Workshop skips unchanged payload hashes, leaving the installed custom files in place.
+# Omitting either entry can delete the old file, and changing the PNG can overwrite it.
+# Keep the 2.1 defaults for this upgrade path. Full Setup has its own artwork handling.
+$legacyStationHashes = @{
+    'logo.png' = '97c6c84c24ddd8dd31ad195dac6c9da7b3fc0e3f5800c07cb8784a5385261ba9'
+    'station.ini' = 'f7caa7ded9647ca650de35cc0939a3d3fe486c9755705902c75bb4ae62e71d45'
+}
+foreach ($leaf in $legacyStationHashes.Keys) {
+    $asset = Join-Path $here "ViceWaveStation\$leaf"
+    if ((Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash -ne $legacyStationHashes[$leaf]) {
+        throw "Workshop upgrade would change its 2.1 station defaults ($leaf). Preserve the old payload or add a tested artwork migration before packaging."
+    }
+}
+
 $win = [ordered]@{}
 # Only the .bat files sit at the top; everything else is in folders.
 foreach ($bat in Get-ChildItem $here -Filter *.bat | Sort-Object Name) { $win["$top/$($bat.Name)"] = $bat.FullName }

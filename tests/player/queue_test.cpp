@@ -23,6 +23,8 @@ int wmain(int argc, wchar_t** argv) {
     s.shuffle = false; s.autoplay = false; s.level = false; s.crossfade = 0;
     player::start(argv[1], argv[2], s, nullptr);
     for (int i = 0; i < 300 && !player::status().ready; ++i) Sleep(20);
+    // ready and the first non-busy library snapshot can arrive on different ticks.
+    for (int i = 0; i < 250 && player::library()->empty(); ++i) Sleep(20);
     const auto songs = player::library();
     check(songs->size() == 5, "all five test songs are listed");
     check(songs == player::library(), "the list is the same until something changes");
@@ -142,6 +144,38 @@ int wmain(int argc, wchar_t** argv) {
         check(!player::status().file.empty() && player::library()->size() == before->size(), "with the library as it was");
     }
     player::stop();
+
+    // A folder picked on the phone, with a searched song playing and one queued behind it.
+    const std::wstring root = std::wstring(argv[2]) + L"\\rescan-" + std::to_wstring(GetCurrentProcessId()), folder = root + L"\\Sets";
+    CreateDirectoryW(root.c_str(), nullptr);
+    CreateDirectoryW(folder.c_str(), nullptr);
+    const auto copy = [&](const wchar_t* name) {
+        const auto& file = songs->front().file;
+        const auto path = folder + L"\\" + name + file.substr(file.find_last_of(L'.'));
+        check(CopyFileW(file.c_str(), path.c_str(), TRUE) != 0, "copied folder fixture");
+        return path;
+    };
+    const auto original = copy(L"first");
+    s.shuffle = true;
+    player::start(root, argv[2], s, nullptr);
+    for (int i = 0; i < 300 && player::library()->empty(); ++i) Sleep(20);
+    player::playSong(0, {0}, L"sets");
+    player::playFile({songs->front().file, L"", "Playing", "", {}});
+    player::queueFile({songs->back().file, L"", "By hand", "", {}});
+    settle();
+    const auto prior = player::queue();
+    const auto added = copy(L"second");
+    for (int i = 0; i < 300 && player::queue().songs.size() != 4; ++i) Sleep(20);
+    q = player::queue();
+    check(prior.songs.size() == 3 && q.songs.size() == 4 && q.at == prior.at &&
+        std::equal(prior.songs.begin(), prior.songs.end(), q.songs.begin()) &&
+        player::status().title == "Playing", "shuffle adds after the current and hand-queued songs");
+    player::next();
+    settle();
+    check(player::status().title == "By hand", "the hand-queued song still plays next");
+    player::stop();
+    DeleteFileW(added.c_str()); DeleteFileW(original.c_str());
+    RemoveDirectoryW(folder.c_str()); RemoveDirectoryW(root.c_str());
     printf("%d failure(s)\n", failures);
     return failures ? 1 : 0;
 }

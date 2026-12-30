@@ -1,5 +1,5 @@
 #pragma once
-// Keeps the d-pad, A and B from the game while ViceWave uses them, for every controller. ViceHook only does that for pads the
+// Keeps the d-pad, A and B (and LB and RB when asked) from the game while ViceWave uses them, for every controller. ViceHook only does that for pads the
 // runner reads through XInput or SDL 3; a PlayStation pad it reads from HID got through, so the phone behind the app moved too.
 // Every runner hands the game its pads through GameInput, so the filter sits there: IGameInputReading::GetGamepadState leaves the
 // buttons out until a time keep() renews. The Kerosene edition doesn't need it: Kerosene's input_capture does the same.
@@ -22,6 +22,7 @@ struct Data {
 };
 constexpr uint32_t kMagic = 0x56415756;                                 // "VWAV"
 constexpr uint32_t kNav = 0x4 | 0x8 | 0x40 | 0x80 | 0x100 | 0x200;      // GameInput's A, B and d-pad
+constexpr uint32_t kShoulders = 0x400 | 0x800;                         // its LB and RB
 constexpr uint32_t kGamepad = 0x40000;
 constexpr int kRelease = 2, kCurrentReading = 4, kGamepadState = 22;    // places in the two interfaces' tables (GameInput v0)
 
@@ -150,8 +151,10 @@ inline void tick(unsigned long long now, bool pad, void (*log)(const char*)) {
                             : "vicewave: pads: the game's pad input wasn't found; a PlayStation controller's buttons can reach the game too");
 }
 // Every frame the d-pad, A and B are ViceWave's. They are the game's again a quarter of a second after the last call.
-inline void keep() {
-    if (detail::data) detail::data->until = GetTickCount64() + 250;
+inline void keep(bool shoulders = false) {
+    if (!detail::data) return;
+    detail::data->left = ~(detail::kNav | (shoulders ? detail::kShoulders : 0));
+    detail::data->until = GetTickCount64() + 250;
 }
 inline void stop() {
     if (detail::data) detail::data->until = 0;

@@ -66,7 +66,9 @@ int wmain(int argc, wchar_t** argv) {
         const auto& s = made[i % std::size(made)];
         std::wstring t = s.title;
         if (i >= int(std::size(made))) t += L" " + std::to_wstring(i / std::size(made) + 1);
-        songs->push_back({i, t, s.artist, s.album, i % 3 ? L"" : art, s.s});
+        const wchar_t* folders[] = {L"", L"Party", L"Party\\2024", L"Night drive", L"\x6D77\x5CB8"};
+        const std::wstring folder = folders[i % std::size(folders)];
+        songs->push_back({i, t, s.artist, s.album, i % 3 ? L"" : art, s.s, folder, L"D:\\Music\\" + folder + L"\\" + std::to_wstring(1000 - i) + L".mp3"});
     }
     auto queue = std::make_shared<std::vector<int>>();
     for (int i = 0; i < 220; ++i) queue->push_back((i * 37) % 220);
@@ -134,6 +136,12 @@ int wmain(int argc, wchar_t** argv) {
     m.title = L"Against All Odds (Take a Look at Me Now) [Live from the Serious Tour 1990]"; m.artist = L"Phil Collins"; screen.setModel(m); screen.open(); shot(L"04b-playing-long");
     m.title = L"Neon Causeway"; m.artist = L"Harbour Lights"; screen.setModel(m); screen.openTab(Tab::Library);
     shot(L"05-library");
+    m.resumeId = 3; m.resumeTime = 108; m.resumeFolder = L"Night drive";
+    screen.setModel(m); press(Key::Up); shot(L"05-continue");
+    press(Key::Ok);
+    check(act.act == Act::PlaySong && act.id == -1 && act.scope.size() == 44 && act.exe == m.resumeFolder, "resume targets the right folder");
+    m.resumeId = -1; m.resumeFolder.clear(); screen.setModel(m);
+    screen.openTab(Tab::Library);
     const auto pad = [&](Key k, int times = 1) { bool stay = true; while (times--) stay = screen.key(k, false, act, true); return stay; };
     press(Key::Ok); check(act.act == Act::None && screen.typing(), "Search YouTube opens on the box"); shot(L"05e-search");
     press(Key::Ok); check(act.act == Act::None, "nothing typed, nothing searched");
@@ -209,7 +217,33 @@ int wmain(int argc, wchar_t** argv) {
     press(Key::Ok); shot(L"07-artist");
     press(Key::Down); press(Key::Ok); check(act.act == Act::PlaySong && act.id >= 0 && !act.scope.empty(), "a song in an artist keeps the queue to that artist");
     press(Key::Back, 2); press(Key::Down); press(Key::Ok); shot(L"08-albums");
-    press(Key::Back); press(Key::Down, 14, true); shot(L"09-library-fast");
+    press(Key::Back); press(Key::Down); press(Key::Ok); shot(L"08a-playlists");
+    press(Key::Down); press(Key::Ok); shot(L"08b-playlist");   // Party, after Night drive
+    press(Key::Ok); check(act.act == Act::PlaySong && act.id == -1 && act.scope.size() == 88, "a folder is a playlist, with the songs of the folder in it");
+    press(Key::Down); press(Key::Ok); check(act.id == 217, "its songs are in the order of their files");
+    press(Key::Back); press(Key::Down); press(Key::Ok); press(Key::Ok); check(act.scope.size() == 44, "and the folder in it is one of its own");
+    press(Key::Back);
+    press(Key::Ok); check(screen.tab() == Tab::Library, "in a playlist");
+    for (int i = 0; i < kTabs; ++i) screen.turnTab(1);
+    check(screen.tab() == Tab::Library, "RB goes round all the tabs");
+    screen.turnTab(-1); check(screen.tab() == Tab::Playing, "LB back to the one before");
+    screen.turnTab(-1); check(screen.tab() == Tab::Sources, "and from the first to the last");
+    screen.turnTab(1); screen.turnTab(1); press(Key::Down); press(Key::Ok);
+    check(act.act == Act::PlaySong && !act.scope.empty(), "the playlist is still open there");
+    {   // songs come and go while the playlist is open (the one open: Party\\2024, then Party's list under it)
+        const auto all = m.songs;
+        const size_t before = act.scope.size();
+        auto more = std::make_shared<std::vector<Song>>(*all);
+        more->push_back({int(more->size()), L"Just added", L"Somebody", L"", L"", 100, L"Party\\2024", L"D:\\Music\\Party\\2024\\0.mp3"});
+        m.songs = more; screen.setModel(m); press(Key::Up, 60); press(Key::Ok);
+        check(act.id == -1 && act.scope.size() == before + 1, "a song added to the folder is in the open playlist");
+        auto fewer = std::make_shared<std::vector<Song>>();
+        for (const auto& s : *all) if (s.folder != L"Party\\2024") fewer->push_back(s);
+        m.songs = fewer; screen.setModel(m); press(Key::Ok);
+        check(act.act != Act::PlaySong, "with its folder empty it closes, and nothing plays by mistake");
+        m.songs = all; screen.setModel(m); screen.openTab(Tab::Library);
+    }
+    press(Key::Up, 9); press(Key::Down, 14, true); shot(L"09-library-fast");
     press(Key::Ok); check(act.act == Act::PlaySong && act.id >= 0 && act.scope.empty(), "a song in the full list queues the library");
     press(Key::Right); shot(L"10-queue");
     press(Key::Down); press(Key::Ok); check(act.act == Act::PlayQueued && act.id == 37, "a queued song is jumped to");

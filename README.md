@@ -79,7 +79,7 @@ Setup can't replace files the game is using.
 |---|---|
 | [**ViceWave-2.1.0-Setup.msi**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.1.0/ViceWave-2.1.0-Setup.msi) (recommended) | A normal Windows installer, English or Español. Finds your build by itself |
 | [**ViceWave-2.1.0-win64.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.1.0/ViceWave-2.1.0-win64.zip) | The `.bat` setup, in a console window |
-| [**ViceWave-2.1.0-Kerosene-Workshop.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.1.0/ViceWave-2.1.0-Kerosene-Workshop.zip) | Installing it from inside Kerosene |
+| [**ViceWave-2.1.0-Kerosene-Workshop.zip**](https://github.com/Yannam-Builds/spotify-radio-kerosene/releases/download/v2.1.0/ViceWave-2.1.0-Kerosene-Workshop.zip) | Install from Kerosene. Plex and Subsonic sync require the full setup |
 
 ### 3. Install
 
@@ -127,7 +127,7 @@ Something not working, installing by hand, or uninstalling? See [troubleshooting
 
 ## Tested on
 
-2.1 was tested on VODKA and LARP More Better (VISE). The radio itself was tested earlier on SHADDER and Kelvaroq (VISE), and setup also finds LARP, VIctory, Darner, Foxhound and Ocean Drive. ViceWave checks the game code it reads before using it, and turns a feature off rather than guessing when something doesn't match.
+2.1 was tested on VODKA and LARP More Better (VISE). The radio itself was tested earlier on SHADDER and Kelvaroq (VISE), and setup also finds LARP, VIctory, Darner, Foxhound and Ocean Drive. Setup in 2.2.0 also finds [Suspect](docs/guide.md#suspect) and Vodka Continued. ViceWave checks the game code it reads before using it, and turns a feature off rather than guessing when something doesn't match.
 
 ## Credits
 

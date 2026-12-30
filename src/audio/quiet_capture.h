@@ -16,7 +16,7 @@
 namespace quiet {
 
 constexpr float low = 1e-4f;              // -80 dB
-constexpr float lowLimit = low * 1.5f;    // at or under this it is us, not you
+constexpr float lowLimit = low * 1.5f;    // positive volumes up to here are ours
 constexpr ULONGLONG settle = 200;         // ms until everything captured is at the new volume
 
 struct App {
@@ -28,6 +28,7 @@ struct App {
 namespace detail {
 using Microsoft::WRL::ComPtr;
 inline std::mutex& lock() { static std::mutex m; return m; }
+inline std::mutex& sessionsLock() { static std::mutex m; return m; }   // note and mixer changes on the worker or on close
 inline std::vector<App>& held() { static std::vector<App> v; return v; }   // turned down now
 inline std::vector<App>& left() { static std::vector<App> v; return v; }   // still down as the app or the output was gone
 inline std::atomic<ULONGLONG> openAt{0};                                   // captured audio counts from then on, 0 not at all
@@ -87,24 +88,48 @@ template <class Fn> void each(IMMDeviceEnumerator& devices, const std::wstring& 
         }
     }
 }
-// Your volume back, wherever it is still at ours. True if the app had a sound open there.
+// Your volume back, wherever it is still at ours.
 inline bool putBack(IMMDeviceEnumerator& devices, const App& a) {
-    bool seen = false;
+    bool seen = false, pending = false;
     each(devices, a.exe, [&](const std::wstring& id, ISimpleAudioVolume& v) {
+        if (id != a.device) return;
+        seen = true;
         float now = 0;
-        if (id != a.device || FAILED(v.GetMasterVolume(&now))) return;
-        seen = now > lowLimit || SUCCEEDED(v.SetMasterVolume(a.volume, nullptr)) || seen;
+        if (FAILED(v.GetMasterVolume(&now)) ||
+            (now > 0.f && now <= lowLimit && FAILED(v.SetMasterVolume(a.volume, nullptr))))
+            pending = true;
     });
-    return seen;
+    return seen && !pending;
 }
-inline void putBackAll(IMMDeviceEnumerator& devices, std::vector<App> apps) {
-    for (auto& a : apps) {
-        if (putBack(devices, a)) continue;
+// With sessionsLock held. Keep the notes until restoration succeeds.
+inline void putBackAll(IMMDeviceEnumerator& devices, const std::vector<App>& apps) {
+    bool changed = false;
+    for (const auto& a : apps) {
+        if (!putBack(devices, a)) continue;
         const std::lock_guard<std::mutex> guard(lock());
-        if (!find(left(), a.device, a.exe)) left().push_back(std::move(a));
+        if (App* old = find(left(), a.device, a.exe)) {
+            left().erase(left().begin() + (old - left().data()));
+            changed = true;
+        }
     }
-    const std::lock_guard<std::mutex> guard(lock());
-    writeNotes();
+    if (changed) {
+        const std::lock_guard<std::mutex> guard(lock());
+        writeNotes();
+    }
+}
+inline void putBackHeld(IMMDeviceEnumerator& devices, const std::wstring* keep = nullptr) {
+    std::vector<App> apps;
+    {
+        const std::lock_guard<std::mutex> guard(lock());
+        for (auto it = held().begin(); it != held().end();) {
+            if (keep && same(it->exe, *keep)) { ++it; continue; }
+            apps.push_back(*it);
+            left().push_back(std::move(*it));
+            it = held().erase(it);
+        }
+        if (!keep || !apps.empty()) openAt = 0;
+    }
+    putBackAll(devices, apps);
 }
 }  // namespace detail
 
@@ -112,39 +137,38 @@ inline void putBackAll(IMMDeviceEnumerator& devices, std::vector<App> apps) {
 // it opens later is turned down too. False if there was nothing to turn down, or no way to note it first.
 inline bool lower(IMMDeviceEnumerator& devices, const std::wstring& exe) {
     using namespace detail;
-    if (exe.empty() || GetTickCount64() < blockedUntil.load()) return false;
-    std::vector<App> others;
-    {
-        const std::lock_guard<std::mutex> guard(lock());
-        for (auto it = held().begin(); it != held().end();) {
-            if (same(it->exe, exe)) { ++it; continue; }
-            others.push_back(*it);
-            it = held().erase(it);
-        }
-    }
-    if (!others.empty()) { openAt = 0; putBackAll(devices, std::move(others)); }
+    if (exe.empty()) return false;
+    const std::unique_lock<std::mutex> sessions(sessionsLock(), std::try_to_lock);
+    if (!sessions || GetTickCount64() < blockedUntil.load()) return false;
+    putBackHeld(devices, &exe);
     bool any = false;
     each(devices, exe, [&](const std::wstring& id, ISimpleAudioVolume& v) {
         float now = 0;
-        if (FAILED(v.GetMasterVolume(&now))) return;
+        BOOL muted = FALSE;
+        if (GetTickCount64() < blockedUntil.load() || FAILED(v.GetMasterVolume(&now)) || now <= 0.f ||
+            FAILED(v.GetMute(&muted)) || muted) return;
         {
             const std::lock_guard<std::mutex> guard(lock());
-            App* mine = find(held(), id, exe);
-            const bool change = !mine || now > lowLimit;
-            if (mine && now > lowLimit) mine->volume = now;         // you moved its slider meanwhile
-            if (!mine) {
-                App a{id, exe, now};
-                if (App* old = find(left(), id, exe)) {
-                    if (now <= lowLimit) a.volume = old->volume;
-                    left().erase(left().begin() + (old - left().data()));
-                } else if (now <= lowLimit) a.volume = 1.f;         // nobody listens at -80 dB: a crash nothing is left of
+            if (App* mine = find(held(), id, exe)) {
+                if (now > lowLimit) {
+                    const float before = mine->volume;
+                    mine->volume = now;                        // you moved its slider meanwhile
+                    if (!writeNotes()) { mine->volume = before; return; }
+                }
+            } else {
+                App* old = find(left(), id, exe);
+                const float before = old ? old->volume : -1.f;
+                App a{id, exe, now > lowLimit ? now : (before >= 0.f ? before : 1.f)};
+                if (old) left().erase(left().begin() + (old - left().data()));
                 held().push_back(a);
-            }
-            if (change && !writeNotes()) {                                    // before it goes quiet, or not at all
-                if (!mine) held().pop_back();
-                return;
+                if (!writeNotes()) {                         // before it goes quiet, or not at all
+                    held().pop_back();
+                    if (before >= 0.f) left().push_back({id, exe, before});
+                    return;
+                }
             }
         }
+        if (GetTickCount64() < blockedUntil.load()) return;
         if (now > lowLimit) {
             openAt = 0;
             if (FAILED(v.SetMasterVolume(low, nullptr))) return;
@@ -152,6 +176,10 @@ inline bool lower(IMMDeviceEnumerator& devices, const std::wstring& exe) {
         any = true;
         if (!openAt.load()) openAt = GetTickCount64() + settle;
     });
+    if (GetTickCount64() < blockedUntil.load()) {
+        putBackHeld(devices);
+        return false;
+    }
     return any;
 }
 
@@ -162,23 +190,20 @@ inline bool holding() {
 
 // Every app back to your volume.
 inline void restore(IMMDeviceEnumerator& devices) {
-    std::vector<App> apps;
-    {
-        const std::lock_guard<std::mutex> guard(detail::lock());
-        detail::openAt = 0;
-        apps.swap(detail::held());
-    }
-    if (!apps.empty()) detail::putBackAll(devices, std::move(apps));
+    const std::unique_lock<std::mutex> sessions(detail::sessionsLock(), std::try_to_lock);
+    if (sessions) detail::putBackHeld(devices);
 }
 // The same from any thread, as the game closes.
 inline void restoreNow() {
     detail::blockedUntil = GetTickCount64() + 5000;
-    if (!holding()) return;
+    // The worker can be inside a mixer call. Leave the persisted notes with it.
+    const std::unique_lock<std::mutex> sessions(detail::sessionsLock(), std::try_to_lock);
+    if (!sessions || !holding()) return;
     const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     {
         Microsoft::WRL::ComPtr<IMMDeviceEnumerator> devices;
         if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&devices))))
-            restore(*devices.Get());
+            detail::putBackHeld(*devices.Get());
     }
     if (com) CoUninitialize();
 }
@@ -216,17 +241,14 @@ inline void readNotes() {
 }
 // Now and then: apps that were closed, or whose output was off, when their volume was due back.
 inline void recover(IMMDeviceEnumerator& devices) {
+    const std::unique_lock<std::mutex> sessions(detail::sessionsLock(), std::try_to_lock);
+    if (!sessions) return;
     std::vector<App> waiting;
     {
         const std::lock_guard<std::mutex> guard(detail::lock());
         waiting = detail::left();
     }
-    for (const auto& a : waiting) {
-        if (!detail::putBack(devices, a)) continue;
-        const std::lock_guard<std::mutex> guard(detail::lock());
-        if (App* old = detail::find(detail::left(), a.device, a.exe)) detail::left().erase(detail::left().begin() + (old - detail::left().data()));
-        detail::writeNotes();
-    }
+    detail::putBackAll(devices, waiting);
 }
 
 // The app's volume as you know it, 0..1, while it is turned down (-1 when it isn't), and a new one for it.

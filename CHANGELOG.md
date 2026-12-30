@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.2.0 (in testing)
+
+### New
+
+- **Suspect Native and Darner**: music plays through the car's own radio there too. These builds decode the game's sound themselves, and ViceWave can now work with that. If Game Mixer can't set up the radio, ViceWave uses Windows audio.
+- **Your folders are playlists.** Every folder in your music folder is under Library > Playlists on the phone, with the songs of its subfolders. New songs join when ViceWave rescans. Thanks to Daniel for the idea and the first version.
+- **Smart resume** remembers where you were in each folder playlist and in local mixes of 10 minutes or more. It's off by default: switch it on in the phone app, or with Remember Position under Music Library.
+- **A new look for the phone player**: colors from the cover, a sunset when a song has no cover, larger synced lyrics, and a selection that's easier to see.
+- **LB and RB change tabs** anywhere in the phone app, and long download errors scroll. Both by Daniel.
+- **Setup finds Suspect and Vodka Continued.** It also says which features need ViceHook, and the Windows app has Repair wheel for the station's logo.
+
+### Fixed
+
+- With VISE, the station could go missing, and stay missing after loading a save. On some builds it still takes WKTT's place.
+- The phone app never came back if it couldn't be added the first time. ViceWave tries again now, and tells you when the station isn't available.
+- With some controllers, the phone moved behind ViceWave and opened other apps. Thanks to Ms. Mizna for the logs.
+- A damaged song could freeze playback. It's skipped now.
+- After you replaced a song file with one of a different size, playback could start in the middle of the new one.
+- Quiet Capture could turn an app you had at zero volume all the way up.
+- The radio wheel could show color bars instead of the station's logo.
+- Replace WKTT was out of reach at the bottom of the Standalone and VISE menus. Thanks to Daniel for the report.
+- Switching from the Workshop version to full setup lost your station name and logo.
+- The `.bat` setup could delete your own yt-dlp settings when you changed the YouTube sign-in.
+- Log reports could show your Windows user name and unrelated programs.
+
 ## 2.1.0
 
 - **WKTT keeps its own logo.** Setup puts it back where an older ViceWave had written over it, and writes ViceWave's logo over a test picture the game never uses.

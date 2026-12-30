@@ -4,17 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { printBanner, terminal } from './installer-banner.mjs';
-import { dropOriginalIcon, hasOriginalIcon, radioIconMatches, restoreRadioIcon, restoreStationPicture } from './installer-radio-icon.mjs';
-import { chooseFolders, files as editions, findOldAddons, loadPaths } from './installer-menu.mjs';
-import { toolsFolder } from './installer-extras.mjs';
+import { archivePath, stationPictureStatus, dropOriginalIcon, hasOriginalIcon, radioIconMatches, restoreRadioIcon, restoreStationPicture } from './installer-radio-icon.mjs';
+import { chooseFolders, files as editions, loadPaths } from './installer-menu.mjs';
+import { runningFrom, toolsFolder } from './installer-extras.mjs';
 import { startedAs, viceHookDetails } from './official.mjs';
 
 const addon = 'SpotifyRadio.asi';
 
 export function iconFiles(game) {
-    const archive = path.join(game, 'data', 'ttdb', 'ui', 'ttdb_ui.ttpf');
+    const archive = archivePath(game);
     return { archive, backup: archive + '.spotify-radio-v08-vicewave.previous' };
 }
 
@@ -52,33 +52,12 @@ function sha256(file) {
     return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-function listing(folder) {
-    if (!fs.existsSync(folder)) return ['  (missing)'];
-    return fs.readdirSync(folder, { withFileTypes: true }).map(entry => {
-        const full = path.join(folder, entry.name);
-        if (entry.isDirectory()) return '  [dir] ' + entry.name;
-        const stat = fs.statSync(full);
-        return '  ' + String(stat.size).padStart(10) + '  ' + stat.mtime.toISOString().slice(0, 16).replace('T', ' ') + '  ' + entry.name;
-    });
-}
-
-function runningPlayers() {
-    try {
-        const out = execFileSync('tasklist', ['/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true });
-        const names = new Set();
-        for (const line of out.split(/\r?\n/)) {
-            const name = line.split('","')[0].replace(/^"/, '');
-            if (/^(spotify|spotifast)\.exe$/i.test(name)) names.add(name);
-        }
-        return [...names];
-    } catch { return ['(could not list processes)']; }
-}
-
 // Everything needed to see why ViceWave misbehaves on someone's PC, in one text file.
 export function buildReport(game, mods, now = new Date()) {
     const lines = [];
     const add = (...items) => lines.push(...items);
     add('ViceWave log', 'Made: ' + now.toISOString(), 'Windows: ' + os.release() + ' ' + os.arch(), '');
+    add('Review this report before sharing. Log messages may contain personal details.');
     add('Game folder: ' + game, 'Mods folder: ' + mods, '');
 
     const asi = path.join(mods, addon);
@@ -94,25 +73,15 @@ export function buildReport(game, mods, now = new Date()) {
         const details = viceHookDetails(dll);
         if (details) add('ViceHook: ' + (details.version || 'unknown version') + (details.official ? '' : ' (not ViceHook\'s own, VISE\'s perhaps)') + ', ' + dll);
     }
-    const old = findOldAddons(mods);
-    add('Other station add-ons: ' + (old.length ? old.join(', ') : 'none'), '');
-
-    const { archive, backup } = iconFiles(game);
+    const { archive } = iconFiles(game);
     let icon = 'archive missing';
     if (fs.existsSync(archive)) {
         try { icon = radioIconMatches(archive) ? 'ViceWave icon in the game file' : 'the game file has another icon (the original, usually)'; }
         catch (error) { icon = 'could not read: ' + error.message; }
     }
-    add('Radio icon: ' + icon, 'Icon backup: ' + (hasOriginalIcon(game) ? 'present' : 'none'), '');
-    add('Music apps running: ' + (runningPlayers().join(', ') || 'none (Spotify / Spotifast not open)'), '');
-
-    const modsDir = path.resolve(mods, '..', 'mods');
-    const pluginsDir = path.resolve(mods, '..', 'plugins');
-    add('== target folder (' + path.basename(mods) + ')', ...listing(mods), '');
-    for (const [label, dir] of [['mods', modsDir], ['plugins', pluginsDir]]) {
-        if (dir.toLowerCase() !== path.resolve(mods).toLowerCase())
-            add('== ' + label + ' folder', ...listing(dir), '');
-    }
+    try { add('Station artwork: ' + stationPictureStatus(game)); }
+    catch (error) { add('Station artwork unreadable: ' + error.message); }
+    add('WKTT icon: ' + icon, 'Icon backup: ' + (hasOriginalIcon(game) ? 'present' : 'none'), '');
 
     const logCandidates = [
         path.join(mods, 'ViceHook.log'),
@@ -128,16 +97,18 @@ export function buildReport(game, mods, now = new Date()) {
         return fs.existsSync(file);
     });
     if (foundLogs.length) {
-        const wanted = /vicewave|spotify radio|spotify-radio|\[Kerosene\]|plugin .* loaded|loaded plain ASI|ViceHook|textures:|phone apps?:|game ui (?:phone|picture|radio)|error|fail|crash/i;
+        const wanted = /^\s*(?:\[(?:\d{1,2}(?::\d{2}){0,2}(?:\.\d+)?|TRACE|DEBUG|INFO|WARN(?:ING)?|ERR(?:OR)?|FATAL)\]\s*)*vicewave:/i;
         for (const logFile of foundLogs) {
             const name = path.basename(logFile);
             const log = fs.readFileSync(logFile, 'utf8').split(/\r?\n/);
-            add('== ' + name + ' (' + logFile + '): ViceWave, add-on and error lines (' + log.length + ' lines in total)');
-            add(...log.filter(line => wanted.test(line)).slice(-600).map(line => '  ' + line), '');
-            add('== ' + name + ': last 150 lines', ...log.slice(-150).map(line => '  ' + line), '');
+            add('== ' + name + ' (' + logFile + '): ViceWave lines (' + log.length + ' lines in total)');
+            const selected = log.filter(line => wanted.test(line));
+            const earlier = selected.slice(0, -600).filter(line =>
+                /vicewave: (game mixer:|station icon:|its own station|WKTT replaced|taking WKTT|station still waiting|this game build|car radio switched)/i.test(line));
+            add(...[...earlier.slice(0, 12), ...earlier.slice(12).slice(-80), ...selected.slice(-600)].map(line => '  ' + line), '');
         }
     } else add('== ViceHook.log / vise.log not found (start the game once first)');
-    return lines.join('\r\n') + '\r\n';
+    return (lines.join('\r\n') + '\r\n').replace(/([\\/]+Users[\\/]+)[^\\/\r\n]+/gi, '$1<user>');
 }
 
 function desktop() {
@@ -164,11 +135,12 @@ async function main(mode) {
             fs.writeFileSync(file, buildReport(chosen.game, chosen.mods));
             ui.section('Log saved');
             ui.row('File', file);
-            ui.note('Send this file to the ViceWave author. It lists your game and mod folders and files, nothing else.');
+            ui.note('Review the report for personal details before sharing it.');
             try { spawn('explorer.exe', ['/select,', file], { detached: true, stdio: 'ignore' }).unref(); } catch {}
             return;
         }
 
+        if (runningFrom(path.dirname(chosen.mods)).length) throw new Error('Close the selected game build first.');
         const plan = uninstallPlan(chosen.game, chosen.mods);
         ui.section('Review uninstall');
         if (!plan.files.length) ui.row('Add-on', 'not installed in ' + chosen.mods);

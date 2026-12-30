@@ -30,7 +30,7 @@ constexpr float kW = float(kWidth), kH = float(kHeight);
 // tuner needle, on the song's place, the volume, the picked row and the open tab.
 constexpr float kSide = 32, kTop = 104, kTabsTop = 912, kMiniTop = 820;
 constexpr float kRowH = 80, kHeadH = 52, kNoteH = 116;
-constexpr unsigned kText = 0xEEEEF0, kDim = 0xA6A7AD, kFaint = 0x7E8087, kPink = 0xF2699F, kBase = 0x101113, kRaised = 0x1D1F22;
+constexpr unsigned kText = 0xFAF8F6, kDim = 0xBAB8BF, kFaint = 0x98969F, kPink = 0xFF779D, kBase = 0x0F0E12, kRaised = 0x222126;
 
 // Segoe MDL2 Assets: on every Windows 10 and 11.
 constexpr wchar_t kPlay = 0xF5B0, kPause = 0xF8AE, kPrev = 0xF8AC, kNext = 0xF8AD, kShuffle = 0xE8B1, kRepeat = 0xE8EE,
@@ -64,6 +64,7 @@ bool before(const std::wstring& a, const std::wstring& b) {
 }
 std::wstring folded(std::wstring s) { for (auto& c : s) c = wchar_t(towlower(c)); return s; }
 
+std::wstring leaf(const std::wstring& path);
 Row songRow(const Song& s, bool albumPage = false) {
     Row r;
     r.kind = Kind::Song;
@@ -95,9 +96,15 @@ void replaceRows(List& list, Rows rows) {
     if (had) was = (*list.rows)[list.at];
     int at = -1;
     if (had) {
-        if (list.at < int(rows->size()) && (*rows)[list.at].kind == was.kind && (*rows)[list.at].title == was.title) at = list.at;
+        const auto same = [&](const Row& r) {
+            if (r.kind != was.kind) return false;
+            if (r.kind == Kind::Playlist) return _wcsicmp(r.folder.c_str(), was.folder.c_str()) == 0;
+            if (r.kind == Kind::Song) return r.id == was.id;
+            return r.title == was.title && r.id == was.id;
+        };
+        if (list.at < int(rows->size()) && same((*rows)[list.at])) at = list.at;
         for (size_t i = 0; at < 0 && i < rows->size(); ++i)
-            if ((*rows)[i].kind == was.kind && (*rows)[i].id == was.id && (*rows)[i].title == was.title) at = int(i);
+            if (same((*rows)[i])) at = int(i);
     }
     if (at < 0) {
         at = had ? std::min(list.at, int(rows->size()) - 1) : -1;
@@ -108,9 +115,40 @@ void replaceRows(List& list, Rows rows) {
 }
 
 // ---- library lists -----------------------------------------------------------------------------------------------------
+// Always advance over separators, including those left in a path by a shortcut or a pasted folder.
+template <class Visit>
+void playlistPaths(const std::wstring& folder, Visit visit) {
+    std::wstring path;
+    for (auto start = folder.find_first_not_of(L'\\'); start != std::wstring::npos;) {
+        const auto end = folder.find(L'\\', start);
+        if (!path.empty()) path += L'\\';
+        path.append(folder, start, end - start);
+        visit(path);
+        if (end == std::wstring::npos) break;
+        start = folder.find_first_not_of(L'\\', end);
+    }
+}
 Rows rootRows(const Model& m) {
     std::vector<Row> rows;
-    rows.push_back(plain(Kind::Search, L"Search YouTube", L"Play any song right here"));
+    if (m.songs && m.resumeId >= 0) {
+        for (const auto& s : *m.songs) if (s.id == m.resumeId) {
+            Row r = plain(Kind::Resume, s.title, m.resumeFolder.empty() ? s.artist : m.resumeFolder);
+            r.id = s.id;
+            r.cover = s.cover;
+            r.folder = m.resumeFolder;
+            if (!r.folder.empty()) {
+                auto ids = std::make_shared<std::vector<int>>();
+                const auto prefix = folded(r.folder) + L"\\";
+                for (const auto& track : *m.songs)
+                    if ((folded(track.folder) + L"\\").find(prefix) == 0) ids->push_back(track.id);
+                if (ids->empty()) break;
+                r.songs = ids;
+            }
+            rows.push_back(std::move(r));
+            break;
+        }
+    }
+    rows.push_back(plain(Kind::Search, L"Search YouTube", L"Songs, albums and playlists"));
     rows.push_back(plain(Kind::Downloads, L"Add a link", L"-"));   // its second line is made as it is drawn
     if (!m.folderSet) {
         rows.push_back(plain(Kind::PickFolder, L"Choose music folder", L"Any folder on this PC"));
@@ -122,14 +160,16 @@ Rows rootRows(const Model& m) {
                                   : note(L"The music folder is empty", L"Add MP3, FLAC, WAV, OGG or M4A files to it."));
         return share(std::move(rows));
     }
-    std::set<std::wstring> artists, albums;
+    std::set<std::wstring> artists, albums, lists;
     for (const auto& s : *m.songs) {
         if (!s.artist.empty()) artists.insert(folded(s.artist));
         if (!s.album.empty()) albums.insert(folded(s.album));
+        playlistPaths(s.folder, [&](const auto& path) { lists.insert(folded(path)); });
     }
     rows.push_back(plain(Kind::ShuffleAll, L"Shuffle all", counted(m.songs->size(), L"song", L"songs")));
     if (!artists.empty()) rows.push_back(plain(Kind::Artists, L"Artists", std::to_wstring(artists.size())));
     if (!albums.empty()) rows.push_back(plain(Kind::Albums, L"Albums", std::to_wstring(albums.size())));
+    if (!lists.empty()) rows.push_back(plain(Kind::Playlists, L"Playlists", std::to_wstring(lists.size())));
     rows.push_back(head(L"Songs"));
     const size_t from = rows.size();
     for (const auto& s : *m.songs) rows.push_back(songRow(s));
@@ -158,6 +198,46 @@ Rows groupRows(const Model& m, bool albums) {
         rows.push_back(std::move(r));
     }
     std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return before(a.title, b.title); });
+    return share(std::move(rows));
+}
+// Every folder in the music folder is a playlist, with the songs of the folders in it.
+Rows playlistRows(const Model& m) {
+    struct List { std::wstring path, cover; std::vector<int> songs; };
+    std::map<std::wstring, List> lists;
+    if (m.songs) for (const auto& s : *m.songs) {
+        playlistPaths(s.folder, [&](const auto& path) {
+            auto& l = lists[folded(path)];
+            if (l.path.empty()) l.path = path;
+            if (l.cover.empty()) l.cover = s.cover;
+            l.songs.push_back(s.id);
+        });
+    }
+    std::vector<List*> sorted;
+    for (auto& [key, l] : lists) sorted.push_back(&l);
+    std::sort(sorted.begin(), sorted.end(), [](const List* a, const List* b) { return before(a->path, b->path); });
+    std::vector<Row> rows;
+    for (auto* l : sorted) {
+        const auto cut = l->path.find_last_of(L'\\');
+        const auto n = counted(l->songs.size(), L"song", L"songs");
+        Row r = plain(Kind::Playlist, cut == std::wstring::npos ? l->path : l->path.substr(cut + 1),
+            cut == std::wstring::npos ? n : L"in " + leaf(l->path.substr(0, cut)) + L"  " + n);
+        r.cover = l->cover;
+        r.folder = l->path;
+        r.songs = std::make_shared<const std::vector<int>>(std::move(l->songs));
+        rows.push_back(std::move(r));
+    }
+    return share(std::move(rows));
+}
+Rows playlistSongs(const Model& m, const std::vector<int>& ids) {   // in the order they play: by file name
+    std::vector<Row> rows;
+    Row all = plain(Kind::PlayAll, L"Play all", counted(ids.size(), L"song", L"songs"));
+    all.songs = std::make_shared<const std::vector<int>>(ids);
+    rows.push_back(all);
+    const std::set<int> want(ids.begin(), ids.end());
+    std::vector<std::pair<std::wstring, const Song*>> songs;
+    if (m.songs) for (const auto& s : *m.songs) if (want.count(s.id)) songs.push_back({folded(s.file), &s});
+    std::stable_sort(songs.begin(), songs.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [name, s] : songs) { Row r = songRow(*s); r.songs = all.songs; rows.push_back(std::move(r)); }
     return share(std::move(rows));
 }
 Rows songsOf(const Model& m, const std::vector<int>& ids, bool album) {
@@ -338,7 +418,7 @@ public:
         target->SetTransform(Matrix3x2F::Identity());
         style(v.model);
         accentFrom(v.model);
-        backdrop(v.model);
+        backdrop(v.model, v.tab == Tab::Playing || v.tab == Tab::Lyrics);
         header(v);
         const bool letters = v.keys && v.tab == Tab::Library && !v.library.empty() && v.library.back().search;
         const bool mini = !letters && v.tab != Tab::Playing && !v.model.nothing;
@@ -350,6 +430,7 @@ public:
             case Tab::Lyrics: words(v, bottom, dt); break;
             case Tab::Sources: list(v.settings.empty() ? v.sources : v.settings.back(), v, bottom, dt); break;
         }
+        if (v.tab != Tab::Playing) onPlayer = false;
         if (mini) miniPlayer(v);
         if (letters) keys(v);
         tabs(v);
@@ -494,6 +575,16 @@ private:
         height = m.height;
         return layout;
     }
+    // One line that is too long for its place slides to its end and starts over (Daniel, pull request #2).
+    void slide(const std::wstring& s, const ComPtr<IDWriteTextFormat>& f, float x, float y, float w, float h, D2D1_COLOR_F c) {
+        const float over = widthOf(s, f) - w;
+        if (w <= 0 || over <= 0) { text(s, f, x, y, w, h, c); return; }
+        const double way = over / 50., at = std::fmod(last, way + 3.6);   // a moment to read at both ends
+        target->PushAxisAlignedClip(RectF(x, y, x + w, y + h), D2D1_ANTIALIAS_MODE_ALIASED);
+        text(s, f, x - float(std::clamp(at - 1.8, 0., way) * 50), y, w + over + 8, h, c);
+        target->PopAxisAlignedClip();
+        moving = true;
+    }
     float widthOf(const std::wstring& s, const ComPtr<IDWriteTextFormat>& f) {
         ComPtr<IDWriteTextLayout> layout;
         DWRITE_TEXT_METRICS m{};
@@ -565,9 +656,49 @@ private:
         target->FillRoundedRectangle(RoundedRect(RectF(x, y, x + size, y + size), radius, radius), brush.Get());
     }
     // A cover, or a plain tile until there is one.
-    void cover(const std::wstring& path, const std::wstring&, float x, float y, float size, float radius, int pixelsWide,
+    // A small print for tracks with no jacket. The title chooses the palette,
+    // sun position and reflection, so the same sleeve follows the track around.
+    void sleeve(const std::wstring& title, float x, float y, float side, float radius) {
+        unsigned seed = 2166136261u;
+        for (auto c : title) seed = (seed ^ unsigned(c)) * 16777619u;
+        constexpr unsigned colours[][3] = {
+            {0x45223B,0xF86C71,0xFFDC94}, {0x103044,0x35B4BD,0xFFDF98},
+            {0x392239,0xDD6284,0xFFAE79}, {0x272844,0x7589D3,0xFFDAB2},
+            {0x172E2C,0x609E83,0xFFE5AD}, {0x462334,0xE2724D,0xFFE5AA}
+        };
+        const auto& c = colours[title.empty() ? 0 : seed % 6];
+        box(x,y,side,side,radius,rgb(c[0]));
+        const float h = y + side * .59f;
+        const float cx = x + side * (title.empty() ? .5f : .38f + float((seed >> 8) % 25) * .01f);
+        const float r = side * .262f;
+        const bool large = side > 160;
+        const int steps = large ? 48 : 9;
+        for (int i = 0; i < steps; ++i) {
+            float a = float(i) / steps;
+            box(x, h - side * .42f * (1-a), side, side * .42f / steps + .6f, 0, rgb(c[1], a*a*.95f));
+        }
+        ink->SetColor(rgb(c[2]));
+        target->FillEllipse(Ellipse(Point2F(cx,h - .055f*side), r,r),ink.Get());
+        box(x,h,side,.23f*side,0,rgb(c[0]));
+        for (int i = 0; i < (large ? 22 : 6); ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            float a = float(i) / (large ? 22 : 6);
+            float w = side * (.55f - .46f*a) * (.55f + (seed >> 24) / 580.f);
+            float dx = side * (float((seed >> 12) & 255) - 128.f) * .00053f;
+            box(cx + dx - w/2,h + side * (.013f + a*.32f),w,side*(large ? .008f : .021f),1,rgb(c[2],.93f-a*.86f));
+        }
+        if (large) {
+            for (int i = 0; i < 32; ++i) {
+                seed = seed * 1664525u + 1013904223u;
+                float z = float(1 + seed % 3);
+                box(x+side*(.06f+float(seed>>24)*.0034f),y+side*(.05f+float((seed>>12)&255)*.0008f),z,z,z*.5f,rgb(kText,.68f));
+            }
+        }
+    }
+    void cover(const std::wstring& path, const std::wstring& label, float x, float y, float size, float radius, int pixelsWide,
                wchar_t sign = kNote, bool now = false) {
         if (auto* bitmap = picture(path, pixelsWide, now)) { paint(bitmap, x, y, size, radius); return; }
+        if (sign == kNote || sign == kDisc || sign == kList) { sleeve(label,x,y,size,radius); return; }
         box(x, y, size, size, radius, rgb(kText, .08f));
         glyph(sign, size > 200 ? icon52 : icon26, x + size / 2, y + size / 2, rgb(kFaint));
     }
@@ -587,16 +718,29 @@ private:
         toned = coverTone(wic.Get(), m.art, accent);
     }
     // The cover's hue, very dark, falling off into the neutral base. Nothing brighter than the text needs.
-    void backdrop(const Model& m) {
+    ComPtr<ID2D1LinearGradientBrush> wash, edgeFade;
+    unsigned washKey = 0;
+    void backdrop(const Model& m, bool hero) {
         target->Clear(rgb(kBase));
-        if (!toned || !m.tint) return;
-        const auto mixed = [&](int shift) { return unsigned(mixf(float(kBase >> shift & 255), float(accent >> shift & 255), .17f)) << shift; };
-        ComPtr<ID2D1GradientStopCollection> stops;
-        ComPtr<ID2D1LinearGradientBrush> fade;
-        const D2D1_GRADIENT_STOP s[] = {{0, rgb(mixed(16) | mixed(8) | mixed(0))}, {1, rgb(kBase)}};
-        if (SUCCEEDED(target->CreateGradientStopCollection(s, 2, &stops)) &&
-            SUCCEEDED(target->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(0, 0), Point2F(0, 820)), stops.Get(), &fade)))
-            target->FillRectangle(RectF(0, 0, kW, 820), fade.Get());
+        if (!m.tint) return;
+        const unsigned key = accent | (hero ? 0x1000000u : 0);
+        if (!wash || key != washKey) {
+            wash.Reset();
+            ComPtr<ID2D1GradientStopCollection> stops;
+            const D2D1_GRADIENT_STOP s[] = {{0,rgb(accent,hero ? .28f : .105f)},
+                {.58f,rgb(accent,hero ? .08f : .012f)}, {1,rgb(accent,0)}};
+            if (SUCCEEDED(target->CreateGradientStopCollection(s,3,&stops)) &&
+                SUCCEEDED(target->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(0,0),Point2F(132,hero ? 694.f : 420.f)),stops.Get(),&wash)))
+                washKey = key;
+        }
+        if (wash) target->FillRectangle(RectF(0,0,kW,760),wash.Get());
+    }
+    void signal(float x, float y, bool active) {
+        constexpr float levels[] = {9,20,14,24,10};
+        for (int i=0;i<5;++i) {
+            float h = active ? levels[i] : 4;
+            box(x+i*6,y-h/2,3.5f,h,1.75f,rgb(accent));
+        }
     }
 
     // ---- parts ----
@@ -606,8 +750,9 @@ private:
             const auto& m = v.model;
             const std::wstring to = !m.enabled ? L"Off in the mod menu" : m.output;
             const float half = (kW - 2 * kSide) / 2;
-            text(m.nothing || m.source.empty() ? L"ViceWave" : m.source, small19, kSide, 34, to.empty() ? half * 2 : half, 32, rgb(kDim));
-            text(to, small19, kSide + half, 34, half, 32, rgb(kText), DWRITE_TEXT_ALIGNMENT_TRAILING);
+            text(m.nothing || m.source.empty() ? L"ViceWave" : m.source, small19, kSide+40, 34, (to.empty() ? half * 2 : half)-40, 32, rgb(kText));
+            signal(kSide,50,m.playing);
+            text(to, small19, kSide + half, 34, half, 32, rgb(kDim), DWRITE_TEXT_ALIGNMENT_TRAILING);
             return;
         }
         switch (v.tab) {
@@ -633,18 +778,41 @@ private:
     }
     static double place(const Model& m) { return placeOf(m); }
 
+    std::wstring lastJacket, lastTitle;
+    double jacketAt = -1, transportAt = -1;
+    bool wasPlaying = false, onPlayer = false;
+    static float ease(double elapsed) {
+        const float u = unit(float(elapsed));
+        return 1 - (1-u)*(1-u)*(1-u);
+    }
     void playing(const View& v) {
         const auto& m = v.model;
         constexpr float wide = kW - 2 * kSide;
         const float extra = m.onFoot ? 0.f : 1.f;   // in a car there is no output row: the rest takes its room
-        const float top = 80 + 12 * extra;
-        cover(m.nothing ? L"" : m.art, m.title, kSide, top, wide, 12, 512, kNote, true);
-        ring(kSide + .5f, top + .5f, wide - 1, wide - 1, 12, 1, rgb(kText, .08f));
+        const float top = 90 + 12 * extra;
+        constexpr float edge = 48, artSize = kW - 2*edge;
+        if (!onPlayer || lastJacket != m.art || lastTitle != m.title) {
+            lastJacket = m.art;
+            lastTitle = m.title;
+            jacketAt = onPlayer ? last : last - 1;
+        }
+        if (!onPlayer || wasPlaying != m.playing) {
+            transportAt = onPlayer ? last : last - 1;
+            wasPlaying = m.playing;
+        }
+        onPlayer = true;
+        const float reveal = ease((last-jacketAt)/.26);
+        const float press = ease((last-transportAt)/.19);
+        if (reveal < 1 || press < 1) moving = true;
+        const float inset = 9*(1-reveal);
+        cover(m.nothing ? L"" : m.art, m.nothing ? L"" : m.title, edge+inset, top+inset, artSize-2*inset, 20, 512, kNote, true);
+        if (reveal < 1) box(edge+inset,top+inset,artSize-2*inset,artSize-2*inset,20,rgb(kBase,.55f*(1-reveal)));
+        if (m.art.empty() && reveal >= 1) ring(edge + .5f, top + .5f, artSize - 1, artSize - 1, 20, 1, rgb(kText, .10f));
 
         // The title on one line, or smaller on two when it is long; the artist under it.
         const float base = 604 + 24 * extra;
         const std::wstring title = m.nothing ? L"Nothing playing" : m.title.empty() ? m.source : m.title;
-        const std::wstring under = m.nothing ? L"Pick a song or an app" : m.artist;
+        const std::wstring under = m.nothing ? L"Choose music in Library or Apps" : m.artist;
         const float ty = under.empty() ? base + 16 : base;
         float oneLine = 0;
         if (widthOf(title, bold38) <= wide) text(title, bold38, kSide, ty - 48, wide, 44, rgb(kText));
@@ -667,8 +835,10 @@ private:
         const double at = v.scrub >= 0 ? v.scrub : place(m);
         if (!m.nothing && at >= 0 && m.duration > 0) {
             const float part = unit(float(at / m.duration));
-            track(kSide, py, wide, seeking ? 8.f : 4.f, part, rgb(accent));
-            needle(kSide + std::clamp(wide * part, 2.f, wide - 2), py, seeking ? 28.f : 20.f);
+            track(kSide, py, wide, seeking ? 10.f : 6.f, part, rgb(accent));
+            const float dx = kSide + std::clamp(wide * part, 3.f, wide - 3);
+            if (seeking) ring(dx-13,py-13,26,26,13,2,rgb(accent));
+            box(dx-7,py-7,14,14,7,rgb(kText));
             text(clockText(at), small19, kSide, py + 12, 120, 24, seeking ? rgb(kText) : rgb(kDim));
             text(clockText(m.duration), small19, kW - kSide - 120, py + 12, 120, 24, rgb(kDim), DWRITE_TEXT_ALIGNMENT_TRAILING);
         }
@@ -677,7 +847,7 @@ private:
         const float cy = 740 + 40 * extra;
         const struct { wchar_t sign; float x, r; bool shown, on; } keys[] = {
             {kShuffle, kSide + 24, 28, m.local, m.shuffle}, {kPrev, kW / 2 - 104, 32, true, false},
-            {m.playing ? kPause : kPlay, kW / 2, 40, true, false}, {kNext, kW / 2 + 104, 32, true, false},
+            {m.playing ? kPause : kPlay, kW / 2, 36 + 4*press, true, false}, {kNext, kW / 2 + 104, 32, true, false},
             {kRepeat, kW - kSide - 24, 28, m.local, m.repeating}};
         for (int i = 0; i < 5; ++i) {
             const auto& k = keys[i];
@@ -713,7 +883,8 @@ private:
             for (int i = 0; i < count; ++i) {
                 const bool here = v.focusRow == 2 && v.focusCol == i;
                 const float x = kSide + i * (w + gap);
-                box(x, oy, w, h, 8, here ? rgb(kText) : rgb(kText, spots[i].on ? .14f : .05f));
+                if (!i) box(kSide,oy,wide,h,h/2,rgb(kText,.06f));
+                if (here || spots[i].on) box(x, oy, w, h, h/2, here ? rgb(kText) : rgb(kText,.10f));
                 const auto c = here ? rgb(kBase) : rgb(spots[i].on ? kText : kDim);
                 const float label = widthOf(spots[i].name, small19), sign = spots[i].sign ? 36.f : 0.f, from = x + (w - label - sign) / 2;
                 if (sign) glyph(spots[i].sign, icon26, from + 13, oy + h / 2, here ? rgb(kBase) : spots[i].on ? rgb(accent) : rgb(kDim));
@@ -766,12 +937,12 @@ private:
         // What to look for: left and right change it.
         float words = 0;
         for (const auto* k : kKinds) words += widthOf(k, small19);
-        const float gap = 6, pad = std::max(6.f, (kW - 2 * kSide - gap * 4 - words) / 10);
+        const float gap = 4, pad = std::max(0.f, (kW - 2 * kSide - gap * 4 - words) / 10);
         float cx = kSide;
         for (int i = 0; i < 5; ++i) {
-            const float w = widthOf(kKinds[i], small19) + pad * 2;
+            const float w = widthOf(kKinds[i], small19) * std::min(1.f,(kW - 2*kSide - gap*4)/std::max(words,1.f)) + pad * 2;
             const bool on = v.kind == i;
-            box(cx, y + 80, w, 40, 8, on ? (here ? rgb(kText) : rgb(kText, .2f)) : rgb(kText, .05f));
+            if (on) box(cx, y + 80, w, 40, 20, here ? rgb(kText) : rgb(kText, .16f));
             text(kKinds[i], small19, cx, y + 80, w, 40, on ? (here ? rgb(kBase) : rgb(kText)) : rgb(kDim), DWRITE_TEXT_ALIGNMENT_CENTER);
             cx += w + gap;
         }
@@ -786,13 +957,16 @@ private:
         for (int i = 0; i < kTabs; ++i) {
             const bool here = int(v.tab) == i;
             const float cx = 16 + w * (i + .5f);
-            if (here) box(cx - 16, kTabsTop - 1, 32, 4, 2, rgb(accent));
-            glyph(kAll[i].sign, icon26, cx, kTabsTop + 30, here ? rgb(kText) : rgb(kFaint));
+            if (here) box(cx - 13, kTabsTop - 1, 26, 3, 1.5f, rgb(accent));
+            glyph(kAll[i].sign, icon26, cx, kTabsTop + 30, here ? rgb(accent) : rgb(kFaint));
             text(kAll[i].name, small19, cx - w / 2, kTabsTop + 50, w, 28, here ? rgb(kText) : rgb(kFaint), DWRITE_TEXT_ALIGNMENT_CENTER);
         }
     }
 
-    static float heightOf(const Row& r) { return r.kind == Kind::Header ? kHeadH : r.kind == Kind::Note ? kNoteH : r.kind == Kind::Setting ? kSettingH : r.kind == Kind::SearchBox ? kBoxH : kRowH; }
+    static bool category(const Row& r) {
+        return r.kind == Kind::Albums || r.kind == Kind::Artists || r.kind == Kind::Playlists;
+    }
+    static float heightOf(const Row& r) { return r.kind == Kind::Resume ? 140.f : category(r) ? 58.f : r.kind == Kind::Header ? kHeadH : r.kind == Kind::Note ? kNoteH : r.kind == Kind::Setting ? kSettingH : r.kind == Kind::SearchBox ? kBoxH : kRowH; }
 
     void list(const List& l, const View& v, float bottom, double dt) {
         if (!l.rows) return;
@@ -822,6 +996,18 @@ private:
             if (y >= bottom) break;
         }
         target->PopAxisAlignedClip();
+        if (bottom >= kMiniTop - 8 && top + high - scroll <= room - 36 && most-scroll > .5f) {
+            if (!edgeFade) {
+                ComPtr<ID2D1GradientStopCollection> stops;
+                const D2D1_GRADIENT_STOP s[] = {{0,rgb(kBase,0)},{1,rgb(kBase)}};
+                if (SUCCEEDED(target->CreateGradientStopCollection(s,2,&stops)))
+                    target->CreateLinearGradientBrush(LinearGradientBrushProperties(Point2F(0,0),Point2F(0,36)),stops.Get(),&edgeFade);
+            }
+            if (edgeFade) {
+                edgeFade->SetTransform(Matrix3x2F::Translation(0,bottom-36));
+                target->FillRectangle(RectF(0,bottom-36,kW,bottom),edgeFade.Get());
+            }
+        }
         if (most > 0) {   // where you are in a long list
             const float size = std::max(40.f, room * room / total);
             box(kW - 8, kTop + (room - size) * (scroll / most), 3, size, 1.5f, rgb(kText, .24f));
@@ -834,6 +1020,26 @@ private:
 
     void row(const Row& r, float y, bool here, const View& v) {
         const auto& m = v.model;
+        if (r.kind == Kind::Resume) {
+            box(16,y+2,kW-32,124,18,rgb(accent,here ? .17f : .07f));
+            if (here) ring(17,y+3,kW-34,122,17,2,rgb(accent,.85f));
+            cover(r.cover,r.title,32,y+18,92,10,120);
+            text(L"Continue listening",small19,142,y+15,260,26,rgb(accent));
+            text(r.title,bold26,142,y+44,265,34,rgb(kText));
+            const auto time = clockText(v.model.resumeTime);
+            text(time + (r.sub.empty() ? L"" : L"  ·  " + r.sub),small19,142,y+80,265,28,rgb(kDim));
+            box(422,y+40,48,48,24,rgb(kText,here ? 1.f : .12f));
+            glyph(kPlay,icon26,447,y+64,here ? rgb(kBase) : rgb(kText));
+            return;
+        }
+        if (category(r)) {
+            if (here) { box(16,y+2,kW-32,54,12,rgb(kText,.11f)); needle(18,y+29,24); }
+            glyph(r.kind == Kind::Albums ? kDisc : r.kind == Kind::Artists ? kPeople : kList,icon26,60,y+29,rgb(here ? accent : kDim));
+            text(r.title,bold26,104,y,244,58,rgb(kText));
+            text(r.sub,small19,350,y,84,58,rgb(kDim),DWRITE_TEXT_ALIGNMENT_TRAILING);
+            glyph(kChevron,icon18,466,y+29,rgb(kFaint));
+            return;
+        }
         if (r.kind == Kind::Header) { text(r.title, small19, kSide, y + 16, kW - 2 * kSide, 32, rgb(kFaint)); return; }
         if (r.kind == Kind::Note) {
             float h1 = 0, h2 = 0;
@@ -848,8 +1054,8 @@ private:
         if (r.kind == Kind::Setting) { setting(r, y, here, m); return; }
         if (r.kind == Kind::SearchBox) { searchBox(v, y, here); return; }
         if (here) {
-            box(16, y + 2, kW - 32, kRowH - 4, 12, rgb(kText, .10f));
-            needle(18, y + kRowH / 2, 32);
+            box(16, y + 2, kW - 32, kRowH - 4, 14, rgb(kText,.105f));
+            needle(18, y + kRowH / 2, 26);
         }
         const float x = kSide, s = 56, cy = y + kRowH / 2;
         const bool now = r.kind == Kind::Hit ? r.video == m.hitPlaying : r.kind == Kind::Song && r.id >= 0 && r.id == m.songId && m.local;
@@ -859,6 +1065,7 @@ private:
             case Kind::PlayAll: sign = kPlay; break;
             case Kind::Artists: sign = kPeople; break;
             case Kind::Albums: sign = kDisc; break;
+            case Kind::Playlists: sign = kList; break;
             case Kind::Local: sign = kFolder; break;
             case Kind::Any: sign = kVolume; break;
             case Kind::Downloads: sign = kLink; break;
@@ -888,23 +1095,22 @@ private:
         }
         const bool lead = r.kind == Kind::ShuffleAll || r.kind == Kind::PlayAll || r.kind == Kind::PlayPage || (r.kind == Kind::SavePage && r.on) || r.kind == Kind::Paste || r.kind == Kind::PasteList || r.kind == Kind::UseFolder;
         if (sign) {
-            box(x, y + 12, s, s, 8, rgb(kText, .08f));
-            glyph(sign, icon26, x + s / 2, cy, lead ? rgb(accent) : rgb(kDim));
+            glyph(sign, icon26, x + s / 2, cy, lead || here ? rgb(accent) : rgb(kDim));
         } else if (r.kind == Kind::App) {
             box(x, y + 12, s, s, 8, rgb(kText, .08f));
             if (auto* icon = picture(r.cover, 64)) paint(icon, x + 10, y + 22, 36, 0);
             else glyph(kApps, icon26, x + s / 2, cy, rgb(kDim));
         } else {
-            cover(r.cover, r.kind == Kind::Song ? r.sub : r.title, x, y + 12, s, person ? s / 2 : 8, 120,
-                person ? kPeople : r.kind == Kind::Album || (web && r.what == Hit::What::Album) ? kDisc : web && r.what == Hit::What::Playlist ? kList : kNote);
+            cover(r.cover, r.title, x, y + 12, s, person ? s / 2 : 8, 120,
+                person ? kPeople : r.kind == Kind::Album || (web && r.what == Hit::What::Album) ? kDisc : r.kind == Kind::Playlist || (web && r.what == Hit::What::Playlist) ? kList : kNote);
         }
         float right = kW - 34;
         const bool source = r.kind == Kind::App || r.kind == Kind::Local || r.kind == Kind::Any;
-        const bool opens = (web && r.what != Hit::What::Song) || r.kind == Kind::Artists || r.kind == Kind::Albums || r.kind == Kind::Artist || r.kind == Kind::Album || r.kind == Kind::Downloads || r.kind == Kind::Search ||
+        const bool opens = (web && r.what != Hit::What::Song) || r.kind == Kind::Artists || r.kind == Kind::Albums || r.kind == Kind::Playlists || r.kind == Kind::Artist || r.kind == Kind::Album || r.kind == Kind::Playlist || r.kind == Kind::Downloads || r.kind == Kind::Search ||
             r.kind == Kind::Settings || r.kind == Kind::Page || r.kind == Kind::Folder || r.kind == Kind::PickFolder;
         if (opens) { glyph(kChevron, icon26, right - 8, cy, rgb(kDim)); right -= 32; }
         if (source && r.on) { glyph(kCheck, icon26, right - 10, cy, rgb(accent)); right -= 38; }
-        if (now) { glyph(kVolume, icon26, right - 10, cy, rgb(accent)); right -= 38; }
+        if (now) { signal(right - 26, cy, m.playing); right -= 40; }
         const float tx = x + s + 16;
         const std::wstring under = r.kind == Kind::Downloads ? linkLine(m) : r.sub;
         if (here && d && d->state != Download::State::Done) {   // what A does to it
@@ -923,7 +1129,9 @@ private:
             text(r.title, bold26, tx, y + 9, right - tx, 34, now ? rgb(accent) : rgb(kText));
             const bool loud = r.kind == Kind::App && r.id == 1;
             if (loud) box(tx, y + 53, 8, 8, 4, rgb(accent));
-            text(under, small19, tx + (loud ? 16 : 0), y + 43, right - tx - (loud ? 16 : 0), 28, rgb(kDim));
+            const bool why = (d && d->state == Download::State::Failed) || (r.kind == Kind::Hit && !m.hitFailed.empty() && r.video == m.hitFailed);
+            if (why) slide(under, small19, tx, y + 43, right - tx, 28, rgb(kDim));
+            else text(under, small19, tx + (loud ? 16 : 0), y + 43, right - tx - (loud ? 16 : 0), 28, rgb(kDim));
         }
     }
 
@@ -977,7 +1185,7 @@ private:
                 const auto first = w.find_first_not_of(L" \t");
                 w = first == std::wstring::npos ? L"\u266A" : w.substr(first);
                 float h = 0;
-                auto layout = wrapped(w, bold30, kW - 2 * kSide, h);
+                auto layout = wrapped(w, bold38, kW - 2 * kSide, h);
                 h += 22;
                 lines.push_back({std::move(layout), y, h});
                 y += h;
@@ -994,7 +1202,8 @@ private:
             const float ly = kTop + l.y - wordScroll;
             if (!l.layout || ly + l.h < kTop || ly > bottom) continue;
             const float away = float(std::abs(int(i) - now));
-            ink->SetColor(int(i) == now ? rgb(kText) : rgb(kDim, std::max(.28f, .72f - away * .08f)));
+            if (int(i)==now) needle(15,ly + (l.h-22)/2,26);
+            ink->SetColor(int(i) == now ? rgb(kText) : rgb(kDim, std::max(.38f, .82f - away * .13f)));
             target->DrawTextLayout(Point2F(kSide, ly), l.layout.Get(), ink.Get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         }
         target->PopAxisAlignedClip();
@@ -1012,8 +1221,14 @@ void Screen::openTab(Tab tab) {
     view.focusRow = 0;
     view.focusCol = 2;
     view.fast = false;
+    view.keys = view.typed = view.jump = false;
     if (view.library.size() > 1) view.library.resize(1);
     view.settings.clear();
+}
+void Screen::turnTab(int dir) {
+    std::lock_guard<std::mutex> g(lock);
+    view.tab = Tab((int(view.tab) + dir + kTabs) % kTabs);
+    view.fast = false;
 }
 // The song jumps once, when the bar has been left alone for a moment, not at every step on the way.
 bool Screen::settle(unsigned long long now, Action& action) {
@@ -1033,6 +1248,23 @@ void Screen::buildLibrary() {
     auto& stack = view.library;
     if (stack.empty()) stack.push_back({L"Library", nullptr, 0, nextKey++});
     replaceRows(stack[0], rootRows(view.model));
+    // A rescan can replace every id while an artist, album or playlist is still open.
+    Rows groups;
+    for (size_t i = 1; i < stack.size(); ++i) {
+        auto& l = stack[i];
+        if (l.group == Kind::Note) continue;
+        const bool playlists = l.group == Kind::Playlists;
+        const bool albums = l.group == Kind::Albums;
+        if (!groups) groups = playlists ? playlistRows(view.model) : groupRows(view.model, albums);
+        if (!view.model.folderSet || groups->empty()) { stack.resize(i); break; }
+        if (l.groupName.empty()) { replaceRows(l, groups); continue; }
+        const auto it = std::find_if(groups->begin(), groups->end(), [&](const Row& r) {
+            return _wcsicmp((playlists ? r.folder : r.title).c_str(), l.groupName.c_str()) == 0;
+        });
+        if (it == groups->end()) { stack.resize(i); break; }
+        l.title = it->title;
+        replaceRows(l, playlists ? playlistSongs(view.model, *it->songs) : songsOf(view.model, *it->songs, albums));
+    }
 }
 void Screen::showDownloads() {
     auto& stack = view.library;
@@ -1201,14 +1433,15 @@ void Screen::setModel(Model model) {
         if (other || !canSeek(model) || (sent && ((model.stamp > sent && std::abs(placeOf(model) - view.scrub) < 3) || GetTickCount64() - sent > 1500)))
             view.scrub = -1;
     }
-    const bool library = view.library.empty() || model.songs != old.songs || model.folderSet != old.folderSet || model.scanning != old.scanning;
+    const bool library = view.library.empty() || model.songs != old.songs || model.resumeId != old.resumeId || model.resumeFolder != old.resumeFolder || model.folderSet != old.folderSet || model.scanning != old.scanning;
     const bool found = old.searching && !model.searching && model.hits && !model.hits->empty();
     const bool queue = !view.queue.rows || model.online || old.online || model.title != old.title || library || model.queue != old.queue || model.queueAt != old.queueAt || model.local != old.local ||
         model.shuffle != old.shuffle || model.queueScoped != old.queueScoped;
     view.model = std::move(model);
     if (view.focusRow == -1 && !canSeek(view.model)) view.focusRow = 0;
-    if (view.tab == Tab::Playing && view.focusRow == 2 && !view.model.boombox && view.model.onFoot) view.focusCol = std::min(view.focusCol, 1);
-    if (view.tab == Tab::Playing && view.focusRow == 2 && !view.model.onFoot) { view.focusRow = 0; view.focusCol = 2; }
+    if (!view.model.local && view.focusRow == 0) view.focusCol = std::clamp(view.focusCol, 1, 3);
+    if (view.focusRow == 2 && !view.model.boombox && view.model.onFoot) view.focusCol = std::min(view.focusCol, 1);
+    if (view.focusRow == 2 && !view.model.onFoot) { view.focusRow = 0; view.focusCol = 2; }
     if (library) buildLibrary();
     if (view.library.size() > 1 && view.library[1].downloads) showDownloads();
     if (view.library.size() > 1 && view.library[1].search) {
@@ -1349,6 +1582,8 @@ bool Screen::key(Key k, bool repeating, Action& action, bool pad) {
         else if (k == Key::Ok && !repeating) action.act = Act::Toggle;
         return true;
     }
+    // Bumpers can reach Library before the first model update on a freshly opened phone.
+    if (v.tab == Tab::Library && v.library.empty()) buildLibrary();
     List& l = v.tab == Tab::Library ? v.library.back() : v.tab == Tab::Queue ? v.queue : v.settings.empty() ? v.sources : v.settings.back();
     if (k == Key::Back) {
         if (v.tab == Tab::Sources && !v.settings.empty()) {
@@ -1371,11 +1606,14 @@ bool Screen::key(Key k, bool repeating, Action& action, bool pad) {
     if (repeating) return true;
     const Row r = (*l.rows)[l.at];
     switch (r.kind) {
+        case Kind::Resume:
+            action = {Act::PlaySong, r.songs ? -1 : r.id, r.songs ? *r.songs : std::vector<int>{}, r.folder};
+            break;
         case Kind::ShuffleAll: action = {Act::PlaySong, -1, {}, {}}; break;
-        case Kind::PlayAll: action = {Act::PlaySong, -1, *r.songs, {}}; break;
+        case Kind::PlayAll: action = {Act::PlaySong, -1, *r.songs, l.group == Kind::Playlists ? l.groupName : L""}; break;
         case Kind::Song:
             if (v.tab == Tab::Queue) action = {Act::PlayQueued, r.id, {}, {}};
-            else action = {Act::PlaySong, r.id, r.songs ? *r.songs : std::vector<int>{}, {}};
+            else action = {Act::PlaySong, r.id, r.songs ? *r.songs : std::vector<int>{}, l.group == Kind::Playlists ? l.groupName : L""};
             break;
         case Kind::Settings: openSettings(-1); break;
         case Kind::Page: openSettings(r.id); break;
@@ -1425,11 +1663,21 @@ bool Screen::key(Key k, bool repeating, Action& action, bool pad) {
         case Kind::Paste: action.act = Act::Paste; break;
         case Kind::PasteList: action.act = Act::PasteList; break;
         case Kind::Download: action.act = Act::Download; action.id = r.id; break;
-        case Kind::Artists: v.library.push_back({L"Artists", groupRows(m, false), 0, nextKey++}); break;
-        case Kind::Albums: v.library.push_back({L"Albums", groupRows(m, true), 0, nextKey++}); break;
-        case Kind::Artist: case Kind::Album:
-            v.library.push_back({r.title, songsOf(m, *r.songs, r.kind == Kind::Album), 0, nextKey++});
+        case Kind::Artists: case Kind::Albums: case Kind::Playlists: {
+            auto rows = r.kind == Kind::Playlists ? playlistRows(m) : groupRows(m, r.kind == Kind::Albums);
+            List groups{r.title, rows, 0, nextKey++};
+            groups.group = r.kind;
+            v.library.push_back(std::move(groups));
             break;
+        }
+        case Kind::Artist: case Kind::Album: case Kind::Playlist: {
+            auto rows = r.kind == Kind::Playlist ? playlistSongs(m, *r.songs) : songsOf(m, *r.songs, r.kind == Kind::Album);
+            List detail{r.title, rows, 0, nextKey++};
+            detail.group = l.group;
+            detail.groupName = r.kind == Kind::Playlist ? r.folder : r.title;
+            v.library.push_back(std::move(detail));
+            break;
+        }
         case Kind::Local: action.act = Act::UseLocal; break;
         case Kind::Any: action.act = Act::UseAny; break;
         case Kind::App:

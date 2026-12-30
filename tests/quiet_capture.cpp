@@ -2,7 +2,22 @@
 // turns it down, gets it back at full size, puts its volume back, and does the same after a "game" that crashed. Needs
 // Windows with a sound output. Nothing stays changed.
 //   cl /std:c++17 /EHsc /utf-8 /await:strict quiet_capture.cpp winmm.lib ole32.lib user32.lib advapi32.lib mmdevapi.lib xaudio2.lib
+#include "../src/audio/audio_route.h"
+static bool closeOnNote = false;
+static BOOL WINAPI writeRecoveryNote(LPCWSTR from, LPCWSTR to, DWORD flags);
+#define MoveFileExW writeRecoveryNote
+#include "../src/audio/quiet_capture.h"
+#undef MoveFileExW
 #include "../src/audio/spatial.cpp"
+
+static BOOL WINAPI writeRecoveryNote(LPCWSTR from, LPCWSTR to, DWORD flags) {
+    const BOOL ok = MoveFileExW(from, to, flags);
+    if (ok && closeOnNote) {
+        closeOnNote = false;
+        quiet::detail::blockedUntil = GetTickCount64() + 5000;   // close begins just after the note is installed
+    }
+    return ok;
+}
 #include <mmsystem.h>
 #include <cstdio>
 using Microsoft::WRL::ComPtr;
@@ -119,6 +134,59 @@ int wmain(int argc, wchar_t** argv) {
     auto app = run(copy, L"tone");
     Sleep(700);
     check(std::fabs(now(*all.Get()) - yours) < 1e-3f, "the test app plays at its own volume");
+    for (bool mute : {false, true}) {
+        const float initial = mute ? quiet::low : 0.f;
+        quiet::detail::each(*all.Get(), tone, [&](const std::wstring&, ISimpleAudioVolume& v) {
+            v.SetMasterVolume(initial, nullptr);
+            v.SetMute(mute, nullptr);
+        });
+        check(!quiet::lower(*all.Get(), tone) && !quiet::holding(), mute ? "muted session left alone" : "zero session left alone");
+        quiet::restore(*all.Get());
+        quiet::detail::each(*all.Get(), tone, [&](const std::wstring&, ISimpleAudioVolume& v) {
+            BOOL muted = FALSE;
+            float level = -1;
+            v.GetMute(&muted);
+            v.GetMasterVolume(&level);
+            check(bool(muted) == mute && std::fabs(level - initial) < 1e-5f, "original silence survives restore");
+            v.SetMasterVolume(yours, nullptr);
+            v.SetMute(FALSE, nullptr);
+        });
+    }
+    closeOnNote = true;
+    const bool loweredWhileClosing = quiet::lower(*all.Get(), tone);
+    check(!closeOnNote && !loweredWhileClosing && std::fabs(now(*all.Get()) - yours) < 1e-5f,
+        "close after writing the note leaves the session untouched");
+    closeOnNote = false;
+    quiet::restore(*all.Get());
+    quiet::detail::blockedUntil = 0;
+
+    for (bool mute : {false, true}) {
+        check(quiet::lower(*all.Get(), tone), "recovery note installed before the slider changes");
+        quiet::detail::each(*all.Get(), tone, [&](const std::wstring&, ISimpleAudioVolume& v) {
+            if (mute) v.SetMute(TRUE, nullptr);
+            else v.SetMasterVolume(0.f, nullptr);
+        });
+        quiet::restore(*all.Get());
+        quiet::detail::each(*all.Get(), tone, [&](const std::wstring&, ISimpleAudioVolume& v) {
+            BOOL muted = FALSE;
+            float level = -1;
+            v.GetMute(&muted);
+            v.GetMasterVolume(&level);
+            check(bool(muted) == mute && std::fabs(level - (mute ? yours : 0.f)) < 1e-6f,
+                mute ? "restore puts the owned slider back and keeps it muted" : "restore leaves a manually zeroed slider alone");
+            v.SetMute(FALSE, nullptr);
+            v.SetMasterVolume(yours, nullptr);
+        });
+        quiet::recover(*all.Get());
+    }
+
+    // Left at our own level with nothing in the notes: a crash, and never your choice.
+    quiet::detail::each(*all.Get(), tone, [&](const std::wstring&, ISimpleAudioVolume& v) { v.SetMasterVolume(quiet::low, nullptr); });
+    quiet::lower(*all.Get(), tone);
+    quiet::restore(*all.Get());
+    check(now(*all.Get()) > .99f, "our own level without a note comes back up");
+    quiet::detail::each(*all.Get(), tone, [&](const std::wstring&, ISimpleAudioVolume& v) { v.SetMasterVolume(yours, nullptr); });
+
     spatial::set(mix, tone);
     spatial::feedGame(true, false);
     spatial::start();
@@ -142,11 +210,16 @@ int wmain(int argc, wchar_t** argv) {
     auto game = run(me, L"crash");
     WaitForSingleObject(game.hProcess, 15000);
     check(now(*all.Get()) < quiet::lowLimit, "a crashed game leaves it turned down");
+    quiet::detail::each(*all.Get(), tone, [&](const std::wstring&, ISimpleAudioVolume& v) { v.SetMute(TRUE, nullptr); });
     quiet::detail::blockedUntil = 0;
     spatial::set({}, nullptr);
     spatial::start();
     Sleep(1500);
     check(std::fabs(now(*all.Get()) - yours) < 1e-3f, "the next start puts it back");
+    quiet::detail::each(*all.Get(), tone, [&](const std::wstring&, ISimpleAudioVolume& v) {
+        BOOL muted = FALSE;
+        check(SUCCEEDED(v.GetMute(&muted)) && muted, "crash recovery keeps the restored session muted");
+    });
     spatial::stop();
     check(GetFileAttributesW(quiet::detail::noteFile().c_str()) == INVALID_FILE_ATTRIBUTES, "and nothing is left in the notes");
     TerminateProcess(app.hProcess, 0);

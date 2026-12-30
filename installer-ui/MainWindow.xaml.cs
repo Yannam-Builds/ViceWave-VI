@@ -19,6 +19,7 @@ namespace ViceWaveStudio
         private List<RunnerCandidate> _discoveredPcBuilds = new List<RunnerCandidate>();
         private List<RunnerCandidate> _candidates = new List<RunnerCandidate>();
         private RunnerCandidate _selected;
+        private string _lastBuildInput;
         private UpdateInfo _availableUpdate;
         private string _customLogoPath;
         private bool _resetLogoRequested;
@@ -94,7 +95,7 @@ namespace ViceWaveStudio
             if (_selected == null)
             {
                 if (SelectedEdition == ViceWaveEdition.Kerosene) return Offer.InstallKerosene;
-                if (SelectedEdition == ViceWaveEdition.Vise) return Offer.None;
+                if (SelectedEdition == ViceWaveEdition.Vise) { note = RunnerDiscovery.ViseProblem(TxtBuildFolder.Text); return Offer.None; }
                 try
                 {
                     var plan = KeroseneInstaller.PlanFor(TxtBuildFolder.Text);
@@ -284,7 +285,7 @@ namespace ViceWaveStudio
             if (string.IsNullOrWhiteSpace(TxtBuildFolder.Text) && _discoveredPcBuilds.Count > 0)
             {
                 _loading = true;
-                TxtBuildFolder.Text = _discoveredPcBuilds[0].BuildRoot;
+                TxtBuildFolder.Text = _discoveredPcBuilds[0].TargetDir;
                 _loading = false;
             }
         }
@@ -368,7 +369,7 @@ namespace ViceWaveStudio
                     row.MouseLeftButtonUp += (s, args) =>
                     {
                         _loading = true;
-                        TxtBuildFolder.Text = captured.BuildRoot;
+                        TxtBuildFolder.Text = captured.TargetDir;
                         if (captured.Edition == ViceWaveEdition.Vise) RbVise.IsChecked = true;
                         else if (captured.HasViceWave && captured.Edition == ViceWaveEdition.Kerosene) RbKerosene.IsChecked = true;
                         else if (captured.HasViceWave || RbVise.IsChecked == true) RbStandalone.IsChecked = true;
@@ -462,15 +463,19 @@ namespace ViceWaveStudio
                 GameCheckText.Foreground = (Brush)FindResource("ErrorBrush");
             }
 
-            _candidates = RunnerDiscovery.DiscoverTargets(TxtBuildFolder.Text, SelectedEdition);
-            _selected = _candidates.FirstOrDefault();
+            string buildInput = TxtBuildFolder.Text.Trim();
+            string previousTarget = string.Equals(buildInput, _lastBuildInput, StringComparison.OrdinalIgnoreCase) ? _selected?.TargetDir : null;
+            _lastBuildInput = buildInput;
+            _candidates = RunnerDiscovery.DiscoverTargets(buildInput, SelectedEdition);
+            _selected = _candidates.FirstOrDefault(c => string.Equals(c.TargetDir, previousTarget, StringComparison.OrdinalIgnoreCase))
+                ?? _candidates.FirstOrDefault();
 
             if (_candidates.Count > 1)
             {
                 _loading = true;
                 CmbTargets.Items.Clear();
                 foreach (var c in _candidates) CmbTargets.Items.Add($"{c.BuildName} ({c.TargetDir})");
-                CmbTargets.SelectedIndex = 0;
+                CmbTargets.SelectedIndex = _candidates.IndexOf(_selected);
                 MultiTargetRow.Visibility = Visibility.Visible;
                 _loading = false;
             }
@@ -511,7 +516,8 @@ namespace ViceWaveStudio
                 else
                     parts.Add(Strings.T(SelectedEdition == ViceWaveEdition.Vise ? "DetectViseReady" : "DetectStandaloneReady"));
 
-                if (_selected.ViceHookVersion != null) parts.Add("ViceHook " + _selected.ViceHookVersion);
+                if (_selected.IsVise) parts.Add(_selected.ViseWarning ?? "Use VISE setup to update its ViceHook.dll bridge.");
+                else if (_selected.ViceHookVersion != null) parts.Add("ViceHook " + _selected.ViceHookVersion);
                 if (note != null) parts.Add(note);
 
                 if (_selected.OldAdapters.Count > 0)
@@ -553,6 +559,8 @@ namespace ViceWaveStudio
                         DetectDetail.Text = Strings.T("DetectNoKeroOrVhDetail");
                     }
                     ShowOffer(out _);
+                    string problem = RunnerDiscovery.ViseProblem(rawBuild);
+                    if (problem != null) DetectDetail.Text = problem;
                 }
                 else
                 {
@@ -582,6 +590,7 @@ namespace ViceWaveStudio
             ManageBuildTitle.Text = _selected.BuildName;
             string status = Strings.T(StatusKey(_selected));
             ManageBuildDetail.Text = $"{_selected.TargetDir}\n{status}";
+            if (_selected.ViseWarning != null) ManageBuildDetail.Text += "\n" + _selected.ViseWarning;
 
             BtnManageUpdate.Content = Strings.T("BtnUpdate");
             BtnManageUpdate.IsEnabled = hasAny && !_busy;
@@ -625,7 +634,7 @@ namespace ViceWaveStudio
         private void ScanRunners_Click(object sender, RoutedEventArgs e)
         {
             var games = RunnerDiscovery.ScanCommonGameFolders();
-            if (games.Count > 0 && RunnerDiscovery.ValidateGameFolder(TxtGameFolder.Text) == null)
+            if (games.Count > 0 && string.IsNullOrWhiteSpace(TxtGameFolder.Text))
                 TxtGameFolder.Text = games[0];
 
             ScanPcBuilds(TxtBuildFolder.Text);
@@ -634,9 +643,9 @@ namespace ViceWaveStudio
                 SetStatus(Strings.T("ErrNoRunnersFound"), true);
                 return;
             }
-            TxtBuildFolder.Text = _discoveredPcBuilds[0].BuildRoot;
             SetStatus(Strings.F("MsgFoundBuild", _discoveredPcBuilds[0].BuildName), false);
             RefreshDetection();
+            RefreshHomeUi();
         }
 
         private async void InstallKerosene_Click(object sender, RoutedEventArgs e)
@@ -645,8 +654,7 @@ namespace ViceWaveStudio
             var offer = _offer;
             try
             {
-                var plan = KeroseneInstaller.PlanFor(TxtBuildFolder.Text);
-                if (_selected != null) plan.TargetDir = _selected.TargetDir;
+                var plan = KeroseneInstaller.PlanFor(_selected?.TargetDir ?? TxtBuildFolder.Text);
                 var running = RunnerDiscovery.RunningGameProcesses(plan.BuildRoot, RunnerDiscovery.ValidateGameFolder(TxtGameFolder.Text));
                 if (running.Count > 0)
                 {
@@ -658,33 +666,19 @@ namespace ViceWaveStudio
                 BtnInstall.IsEnabled = false;
                 if (offer == Offer.InstallViceHook || offer == Offer.UpdateViceHook)
                 {
-                    string got = await OfficialReleases.InstallViceHookAsync(plan.TargetDir, _selected == null ? KeroseneInstaller.LoaderFolder(plan) : null, msg => SafeUi(() => SetStatus(msg, false)));
+                    string got = await OfficialReleases.InstallViceHookAsync(plan.TargetDir, KeroseneInstaller.LoaderFolder(plan, forViceHook: true), msg => SafeUi(() => SetStatus(msg, false)));
                     ScanPcBuilds(TxtBuildFolder.Text);
                     RefreshDetection();
                     SetStatus(Strings.F("MsgVhInstalled", got), false, true);
                     return;
                 }
-                string updater = offer == Offer.UpdateKerosene && _selected != null ? KeroseneInstaller.Updater(_selected.TargetDir) : null;
-                if (updater != null)
-                {
-                    SetStatus(Strings.T("MsgKeroUpdating"), false);
-                    string mods = plan.TargetDir;
-                    await Task.Run(() => OfficialReleases.KeepNewerViceHookAsync(mods, () =>
-                    {
-                        using (var p = Process.Start(new ProcessStartInfo(updater) { WorkingDirectory = Path.GetDirectoryName(updater), UseShellExecute = true }))
-                            p?.WaitForExit();
-                        return Task.FromResult(true);
-                    }));
-                    ScanPcBuilds(TxtBuildFolder.Text);
-                    RefreshDetection();
-                    bool stillOld = _selected != null && KeroseneInstaller.TooOld(_selected.KeroseneVersion);
-                    SetStatus(stillOld ? Strings.F("DetectKeroOld", KeroseneInstaller.RecommendedVersion) : Strings.T("MsgKeroUpdated"), stillOld, !stillOld);
-                    return;
-                }
-                string version = await KeroseneInstaller.InstallAsync(plan, msg => SafeUi(() => SetStatus(msg, false)));
+                Action<string> progress = msg => SafeUi(() => SetStatus(msg, false));
+                string version = offer == Offer.UpdateKerosene
+                    ? await Task.Run(() => KeroseneInstaller.UpdateAsync(plan, progress))
+                    : await KeroseneInstaller.InstallAsync(plan, progress);
                 ScanPcBuilds(TxtBuildFolder.Text);
                 RefreshDetection();
-                SetStatus(Strings.F("MsgKeroInstalled", version, plan.TargetDir), false, true);
+                SetStatus(offer == Offer.UpdateKerosene ? Strings.T("MsgKeroUpdated") : Strings.F("MsgKeroInstalled", version, plan.TargetDir), false, true);
             }
             catch (Exception ex)
             {
@@ -742,6 +736,9 @@ namespace ViceWaveStudio
             RefreshManageCard();
             try
             {
+                var plan = KeroseneInstaller.PlanFor(target);
+                await OfficialReleases.EnsureLoaderAsync(KeroseneInstaller.LoaderFolder(plan, forViceHook: true),
+                    msg => SafeUi(() => ReportOp(fromManage, msg, false)));
                 string note = null;
                 string backup = await Task.Run(() =>
                     ViceWaveInstaller.Install(game, target, edition, music, station, customLogo,
@@ -750,7 +747,7 @@ namespace ViceWaveStudio
                 ViceWaveInstaller.SavePaths(new SavedPaths
                 {
                     GameFolder = game,
-                    BuildFolder = TxtBuildFolder.Text.Trim(),
+                    BuildFolder = target,
                     MusicFolder = music,
                     Edition = (int)edition,
                     Language = Strings.IsSpanish ? "es" : "en"
@@ -767,7 +764,7 @@ namespace ViceWaveStudio
                 string edText = Strings.T(key);
                 if (!string.IsNullOrEmpty(backup)) edText += Strings.T("MsgBackedUp");
                 if (note != null) edText += " " + note;
-                ReportOp(fromManage, edText, false, true);
+                ReportOp(fromManage, edText, note != null, note == null);
 
                 // The YouTube tools, once ViceWave itself is in: without them only the imports are missing.
                 var tools = OfficialReleases.MissingTools(target);
@@ -776,7 +773,7 @@ namespace ViceWaveStudio
                     try
                     {
                         if (await DownloadToolsAsync(target, tools, msg => ReportOp(fromManage, msg, false)))
-                            ReportOp(fromManage, edText + " " + Strings.T("MsgToolsReady"), false, true);
+                            ReportOp(fromManage, edText + " " + Strings.T("MsgToolsReady"), note != null, note == null);
                     }
                     catch (Exception ex) { ReportOp(fromManage, edText + " " + ex.Message, true); }
                 }
@@ -814,8 +811,59 @@ namespace ViceWaveStudio
             if (!_loading) _stationNameDirty = true;
         }
 
+        private int _inspection;
+        private async void CheckWheel(bool repair = false)
+        {
+            int ticket = ++_inspection;
+            bool es = Strings.IsSpanish;
+            DiskSmall.Source = DiskLarge.Source = null;
+            DiskStatus.Text = "";
+            BtnRepairIcon.Visibility = Visibility.Collapsed;
+            if (_selected == null || !(_selected.HasViceWaveKerosene || _selected.HasViceWaveStandalone || _selected.HasViceWaveVise)) return;
+            string target = _selected.TargetDir;
+            string game = RunnerDiscovery.ValidateGameFolder(TxtGameFolder.Text);
+            if (game == null) { DiskStatus.Text = Strings.T("ErrPickGame"); return; }
+            if (repair && _busy) return;
+            if (repair) { _busy = true; BtnApplyLogo.IsEnabled = false; }
+            DiskStatus.Text = es ? "Comprobando la radio…" : "Checking both wheel sizes…";
+            try
+            {
+                if (repair) {
+                    var running = RunnerDiscovery.RunningGameProcesses(target, game);
+                    if (running.Count > 0) throw new InvalidOperationException(Strings.F("MsgCloseGame", string.Join(", ", running)));
+                }
+                var result = await Task.Run(() => {
+                    var logo = ViceWaveInstaller.InstalledArtwork(target);
+                    if (repair) RadioIconPatcher.PlaceStationPicture(game, logo);
+                    return RadioIconPatcher.InspectArtwork(game, logo);
+                });
+                if (ticket != _inspection || target != _selected?.TargetDir) return;
+                DiskLarge.Source = result.Large;
+                DiskSmall.Source = result.Small;
+                DiskStatus.Text = result.Matches
+                    ? (es ? "Ambos tamaños coinciden con el logo instalado." : "Both wheel sizes match the installed logo.")
+                    : (es ? "La radio muestra otra imagen." : "The wheel artwork differs from the installed logo.");
+                BtnRepairIcon.Content = es ? "Reparar" : "Repair wheel";
+                BtnRepairIcon.Visibility = result.Matches ? Visibility.Collapsed : Visibility.Visible;
+            }
+            catch (Exception ex) {
+                if (ticket == _inspection) {
+                    DiskStatus.Text = ex.Message;
+                    BtnRepairIcon.Content = es ? "Reintentar" : "Recheck";
+                    BtnRepairIcon.Visibility = Visibility.Visible;
+                }
+            }
+            finally { if (repair) { _busy = false; BtnApplyLogo.IsEnabled = true; } }
+        }
+        private void RepairIcon_Click(object sender, RoutedEventArgs e)
+        {
+            CheckWheel(DiskLarge.Source != null);
+        }
+
         private void LoadStudioFromTarget()
         {
+            CheckWheel();
+            _customLogoPath = null;
             if (_selected == null)
             {
                 StandaloneSettingsPanel.IsEnabled = false;
@@ -828,7 +876,7 @@ namespace ViceWaveStudio
             TxtStationName.Text = ViceWaveInstaller.ReadStationName(_selected.TargetDir);
             _stationNameDirty = false;
             _resetLogoRequested = false;
-            string installedPng = Path.Combine(_selected.TargetDir, "ViceWaveStation", "logo.png");
+            string installedPng = ViceWaveInstaller.StationFile(_selected.TargetDir, "logo.png");
             LoadPreviewImage(File.Exists(installedPng) ? installedPng : null);
 
             bool keroseneOnly = _selected.HasViceWaveKerosene && !_selected.HasViceWaveStandalone && !_selected.HasViceWaveVise;
@@ -908,6 +956,7 @@ namespace ViceWaveStudio
             if (_busy) return;
             if (_selected == null) { StudioStatusText.Text = Strings.T("MsgSelectBuildFirst"); StudioStatusText.Foreground = (Brush)FindResource("ErrorBrush"); return; }
             string game = RunnerDiscovery.ValidateGameFolder(TxtGameFolder.Text);
+            if (game == null) { StudioStatusText.Text = Strings.T("ErrPickGame"); StudioStatusText.Foreground = (Brush)FindResource("ErrorBrush"); return; }
             var running = RunnerDiscovery.RunningGameProcesses(_selected.TargetDir, game);
             if (running.Count > 0)
             {
@@ -931,6 +980,8 @@ namespace ViceWaveStudio
                     msg => SafeUi(() => { StudioStatusText.Text = msg; }), reset));
                 _resetLogoRequested = false;
                 _stationNameDirty = false;
+                _customLogoPath = null;
+                CheckWheel();
                 StudioStatusText.Text = Strings.T("MsgArtworkApplied");
                 StudioStatusText.Foreground = (Brush)FindResource("SuccessBrush");
             }

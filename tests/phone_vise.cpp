@@ -3,6 +3,7 @@
 //   cl /LD /DFAKE_VICEHOOK phone_vise.cpp /Fe:ViceHook.dll /link /NOIMPLIB   and   cl /LD /DFAKE_VISE phone_vise.cpp /Fe:vise_core.dll
 //   cl /std:c++17 /EHsc /utf-8 /I..\src /I..\src\phone /I..\src\library /I..\src\audio /I..\src\screen /I..\src\radio /ISDK\inc
 //      phone_vise.cpp ..\src\radio\station_icon.cpp SDK\ViceHook.lib user32.lib ole32.lib windowscodecs.lib
+// Both folders need ViceWaveStation/logo.png from installer, or link src/voice_resources.rc compiled with rc.
 // Then the same again in another folder with ViceHook.dll built with /DVISES_OWN: VISE's ViceHook.dll, without the phone calls.
 #define NOMINMAX
 #include <windows.h>
@@ -40,6 +41,11 @@ OUT_ int panels = 0, inside = 1;
 OUT_ void drawImage(int, float x, float y, float w, float h, float) { ++panels; if (x < 0 || y < 0 || x + w > 1 || y + h > 1 || h < .5f) inside = 0; }
 OUT_ void drawRect(float, float, float, float, uint32_t) {}
 OUT_ void blockGameInput(uint32_t) {}
+OUT_ int cancelOff = 0, controlsOff = 0;     // how often the game's Back, and any control, was switched off
+static uint64_t call_[8]; static int args_ = 0; static uint64_t id_ = 0, answer_[16];
+OUT_ void nativeInit(uint64_t id) { id_ = id; args_ = 0; }
+OUT_ void nativePush64(uint64_t v) { if (args_ < 8) call_[args_++] = v; }
+OUT_ uint64_t* nativeCall() { if (id_ == 0xF863094301664992ull && args_ == 3 && !call_[0] && !call_[2]) { ++controlsOff; cancelOff += call_[1] == 0x156F7119; } return answer_; }
 #elif defined(FAKE_VISE)
 struct Api { uint32_t size, version, available, reserved; void* ctx; void* calls[90]; };
 OUT_ int ready = 0, addAnswer = 7, giveId = 1, pollAnswer = 0, launches = 0, tile = 0, overlay = 0, adds = 0, size = sizeof(Api);
@@ -85,6 +91,8 @@ namespace phone_ui {   // the screen itself isn't what is tested
 struct Renderer {};
 Screen::Screen() {} Screen::~Screen() {}
 void Screen::setModel(Model) {} void Screen::open() {} void Screen::openDownloads() {}
+static int turned = 0;
+void Screen::turnTab(int dir) { turned += dir; }
 bool Screen::showFolder(const std::wstring&, Action&) { return false; }
 static int lastKey = -1;
 bool Screen::key(Key key, bool, Action&, bool) { lastKey = int(key); return key != Key::Back; }
@@ -155,9 +163,16 @@ int main() {
     step(0x1000);
     check(kept == 1, "the phone underneath gets no buttons while it is open");
     check(phone_app::open() && V("overlay") == 1, "chosen on VISE's page: opens, and VISE leaves its pages alone");
+    step(0x0200); step(0x0200); check(phone_ui::turned == 1, "RB turns one tab, however long it is held"); kept = 1;
+    step(0x0100); check(phone_ui::turned == 0, "LB the other way"); kept = 1;
+    step(0); step(0x0300); check(phone_ui::turned == 0, "both at once: neither"); kept = 1;
     step(0); step(0x2000);
     check(!phone_app::open() && V("overlay") == 1, "Back closes it; VISE waits until the button is let go");
     check(kept == 3, "nor the press that closed it");
+    int off = H("cancelOff");
+    check(off > 5 && H("controlsOff") > off * 20, "the phone's own controls are off in the game while it is open");
+    step(0); check(H("cancelOff") == off + 1, "and just after the press that closed it");
+    step(0, 400); off = H("cancelOff"); step(0); check(H("cancelOff") == off, "then they are the game's again");
     step(0); step(0); check(kept == 3 && !V("overlay"), "then VISE has its pages back");
     V("launches") = 1; step(); H("up") = 0; step();
     check(!phone_app::open() && !V("overlay"), "putting the phone away closes it");

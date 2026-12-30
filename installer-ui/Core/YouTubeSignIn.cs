@@ -49,18 +49,27 @@ namespace ViceWaveStudio.Core
         {
             string folder = OfficialReleases.ToolsFolder(targetDir), config = ConfigFile(targetDir);
             Directory.CreateDirectory(folder);
-            if (State(targetDir) == SignInMode.Custom)   // written by the player: kept beside it
-                File.Copy(config, config + ".previous", true);
+            const string firefox = "--cookies-from-browser firefox";
+            string Generated(string line) => "# Written by ViceWave setup: the YouTube sign-in for imports.\r\n" + line + "\r\n";
+            string WithCookies(string file) => "--cookies \"" + file + "\"";
+            byte[] existing = File.Exists(config) ? File.ReadAllBytes(config) : null;
+            var known = new[] { firefox }.Concat(CookieNames.Select(name => WithCookies(Path.Combine(folder, name))));
+            if (existing != null && !known.Any(line => existing.SequenceEqual(Encoding.UTF8.GetBytes(Generated(line)))))
+            {
+                string backup = config + ".previous";
+                for (int i = 1; File.Exists(backup); i++) backup = config + ".previous." + i;
+                File.Copy(config, backup);
+            }
             if (mode == SignInMode.Off) { if (File.Exists(config)) File.Delete(config); return; }
-            string line = "--cookies-from-browser firefox";
+            string selected = firefox;
             if (mode == SignInMode.File)
             {
                 string mine = Path.Combine(folder, CookiesName);
                 if (!string.Equals(Path.GetFullPath(cookies), mine, StringComparison.OrdinalIgnoreCase)) File.Copy(cookies, mine, true);
-                line = "--cookies \"" + mine + "\"";
+                selected = WithCookies(mine);
             }
             string staged = config + ".new";
-            File.WriteAllText(staged, "# Written by ViceWave setup: the YouTube sign-in for imports.\r\n" + line + "\r\n", new UTF8Encoding(false));
+            File.WriteAllText(staged, Generated(selected), new UTF8Encoding(false));
             if (File.Exists(config)) File.Replace(staged, config, null, true); else File.Move(staged, config);
         }
 

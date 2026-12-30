@@ -2,6 +2,7 @@
 
 [Back to the README](../README.md)
 
+- [Suspect](#suspect)
 - [Phone app](#phone-app)
 - [Where it plays](#where-it-plays)
 - [Controls](#controls)
@@ -14,14 +15,23 @@
 - [Game Mixer](#game-mixer)
 - [Custom station name and artwork](#custom-station-name-and-artwork)
 
+## Suspect
+
+Select the launcher or `%LOCALAPPDATA%\Suspect` in Setup. Close both engines first. The launcher can stay open.
+
+- **Suspect (both engines)** uses the shared `mods\` folder. Choose Kerosene if you use it, otherwise choose Standalone with ViceHook. Download tools go in `%LOCALAPPDATA%\Suspect\ViceWaveTools`.
+- **Suspect Native with VISE** uses `native\native\plugins\`. **Suspect Classic with VISE** uses `versions\v*\plugins\`. Choose the VISE edition for the engine you play. Its `ViceWaveTools` folder sits beside `plugins`. Setup skips engines where `xinput1_4.dll.off` means VISE is off.
+
+Native plays music through the car's own radio. On some VISE setups the station replaces WKTT. The VISE edition needs VISE's ViceHook.dll bridge beside vise_core.dll or in compat or plugins. Use VISE setup if the loader or bridge needs repair.
+
 ## Phone app
 
-Open the phone and pick the **ViceWave** tile. The d-pad moves, **A** picks, **B** goes back, and left and right change tabs. On a keyboard: arrows, Enter and Backspace.
+Open the phone and pick the **ViceWave** tile. The d-pad moves, **A** picks, **B** goes back, and left and right or **LB** and **RB** change tabs. On a keyboard: arrows, Enter and Backspace.
 
 | Tab | What it does |
 |---|---|
 | **Playing** | Cover, seek bar, shuffle, repeat, volume, and whether it plays from the phone or the boombox. Press up from the play buttons to seek |
-| **Library** | Songs, artists and albums from your music folder, **Search YouTube** and **Add a link** |
+| **Library** | Songs, artists, albums and playlists from your music folder, **Search YouTube** and **Add a link** |
 | **Queue** | What comes next. Pick a song to jump to it |
 | **Lyrics** | The whole song, following along |
 | **Apps** | Local Files or any app with sound on your PC, and **Settings** |
@@ -29,6 +39,8 @@ Open the phone and pick the **ViceWave** tile. The d-pad moves, **A** picks, **B
 **Search YouTube:** pick **Search YouTube** in Library and type a song or an artist on your keyboard, or pick **Phone keyboard** and use the arrow keys or a controller. Left and right on the search box switch between songs, videos, albums, artists and playlists. A song plays a few seconds after you pick it, without being saved. Pick it again while it plays to save it, or open an album or playlist and pick **Save all**. If you close the game, saving goes on the next time.
 
 After a searched song, similar ones play. Songs from music videos skip the parts that aren't music. Both have a switch under **Settings > Music** and on the menu's **Music Library** page. Search needs the same tools as [downloads](#import-music).
+
+**Playlists:** every folder in your music folder is a playlist, with the songs of the folders in it, in the order of their file names. Folders inside a folder are playlists of their own too.
 
 **Add a link:** copy a YouTube link on your PC, then pick **Paste link** for that song or **Paste playlist** for the whole list. A Spotify link plays in Spotifast if it's open.
 
@@ -51,7 +63,7 @@ Outside a car the sound is placed in the world. It fades with distance, loses it
 
 **Play On** (first page) can also start the music on Radio OFF, the ON DEMAND tab, in any vehicle, or only when you press Play. **Pause On Exit** pauses it when you tune away, walk out of range or leave a car with its engine off.
 
-Vice Spotify is a station of its own, next to WKTT. That needs ViceHook 0.24.0 or newer; without it, or with **Replace WKTT** on, it takes WKTT's place. Loading a save straight into a car tuned to it is handled too: ViceWave switches that car's radio off for a moment and tunes it back.
+Full ViceHook 0.24.0 or newer adds Vice Spotify as a separate station. On some VISE setups, Vice Spotify takes WKTT's place. Older versions of ViceHook and **Replace WKTT** also use WKTT's slot. Loading a save straight into a car tuned to it is handled too: ViceWave switches that car's radio off for a moment and tunes it back.
 
 ## Controls
 
@@ -103,7 +115,9 @@ Pick the look under **Lyrics** in the menu, or on the phone under **Settings > L
 
 Set **Player** to **Local Files** and pick a folder under **Music Library > Music Folder** (setup asks for one too). The library scans subfolders and plays MP3, FLAC, WAV, OGG, M4A/AAC, WMA and MP4 audio. It needs no separate audio device.
 
-- **Shuffle**, **Repeat Current Track** with a **Repeat Count**, and **Remember Position** to resume the last track on the next launch.
+- **Shuffle**, **Repeat Current Track** with a **Repeat Count**, and **Remember Position** (called **Smart resume** on the phone). Enable it for Local Files to restore your last song and folder queue after a restart.
+- Look for **Continue listening** at the top of Library to return to a saved mix or folder playlist. Open a folder playlist and choose **Play all** to continue from the last track and time you heard in that folder. Pick an ordinary short song directly to start it from the beginning.
+- Local mixes at least 10 minutes long also keep an independent bookmark. Select a mix again to continue. The first 5 seconds and last 15 seconds are excluded. Seek to the start to start over. ViceWave keeps up to 128 recent bookmarks in `resume.tsv` in its data folder. This setting is off by default.
 - **Crossfade**: gapless playback by default, or equal-power crossfade (0–8 s) between tracks.
 - **Mood Playlists**: drop tracks into `Chase`, `HighSpeed`, `Rain`, or `Night` subfolders and switch on **Mood Playlists** so ViceWave switches automatically during chases, high-speed driving, storms, or night cruising.
 - **Level Tracks** evens out loudness to the **Loudness Target** (in LUFS).
@@ -140,10 +154,14 @@ Prefer to route it yourself? Switch **Auto-Route App Audio** off, open Windows *
 
 **Game Mixer** (first page, under **Car Radio**, on by default) plays your music through the car radio's own audio instead of Windows speakers: the car radio switches it on and off, and distance and the cabin sound like any station. What it needs is built into ViceWave (packet fingerprints only, no audio). Changing the Game Mixer toggle takes effect after a restart.
 
+If you hear another station while Vice Spotify is selected, switch to another station and back once. If that does not help, export the diagnostic log immediately. The Game Mixer lines show whether the car has a stream, how ViceWave identified it and whether music reached the decoder. A receiver waiting for a stream pauses playback after 1.5 seconds and keeps checking for the stream.
+
 ## Custom station name and artwork
 
 Open the `ViceWaveStation` folder next to ViceWave's `.asi`, double-click **Change name and logo.bat**, type a name or choose a picture, and press **Save**. You see it the next time you start the game.
 
 The logo has to be a square PNG, 256 x 256 to 2048 x 2048 pixels and at most 5 MB. ViceWave uses it at 256 x 256, and a transparent background looks best. A logo that breaks these rules is ignored and the built-in one shows.
+
+**Black, red, green and blue bars** are the game's test picture. Close the game, open ViceWave Setup, select the game folder that contains the active `data\ttdb\ui\ttdb_ui.ttpf`, and open **Station**. The two smaller previews show the actual full and reduced wheel images on disk. Setup checks both against the installed logo automatically. If they differ, click **Repair wheel** to restore the installed image. Use **Apply** for a new logo. Installation and updates also check and apply the artwork. Restart the game. If the bars remain, export the log and include your launcher and edition.
 
 **Update Station Artwork.bat** also writes the logo into the game's file, for builds where it can't be swapped in memory (VODKA without VISE).
