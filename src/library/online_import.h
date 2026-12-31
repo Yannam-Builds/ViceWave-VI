@@ -2,6 +2,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdarg>
+#include <atomic>
+#include <memory>
+#include "download_io.h"
 #include <cstring>
 #include <cwctype>
 #include <initializer_list>
@@ -22,6 +26,67 @@ inline bool wholeList = false;        // the one running, or the last one, was a
 inline int saved = 0, missed = 0;     // of a playlist's songs, once it has ended
 inline bool paused = false;           // YouTube stopped answering partway through a playlist: the rest is for later
 inline std::wstring logPath;          // %TEMP%\ViceWave-import.log: the tool's whole output, kept for the last run
+
+// Small, bounded event log. Never include URLs, commands, cookie paths or song titles.
+inline void diagnosticSync(const char* event, const char* format, ...) {
+    wchar_t temp[MAX_PATH + 1]{};
+    const DWORD n = GetTempPathW(MAX_PATH + 1, temp);
+    if (!n || n > MAX_PATH) return;
+    const auto path = std::wstring(temp) + L"ViceWave-download-diagnostics.log";
+    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER size{};
+    if (GetFileSizeEx(file, &size) && size.QuadPart > 1024 * 1024) {
+        CloseHandle(file);
+        file = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return;
+    }
+    char details[240]{};
+    va_list args;
+    va_start(args, format);
+    vsnprintf(details, sizeof details, format, args);
+    va_end(args);
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    char line[384]{};
+    const int count = snprintf(line, sizeof line, "%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu %s %s\r\n",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
+        GetCurrentProcessId(), GetCurrentThreadId(), event, details);
+    if (count > 0) {
+        DWORD written = 0;
+        WriteFile(file, line, static_cast<DWORD>(std::min<int>(count, sizeof line - 1)), &written, nullptr);
+    }
+    CloseHandle(file);
+}
+inline void diagnostic(const char* event, const char* format, ...) {
+    char details[240]{};
+    va_list args;
+    va_start(args, format);
+    vsnprintf(details, sizeof details, format, args);
+    va_end(args);
+    const std::string name(event), text(details);
+    download_io::post([name, text] { diagnosticSync(name.c_str(), "%s", text.c_str()); });
+}
+
+struct TailSnapshot { unsigned generation; std::string text; };
+inline std::shared_ptr<const TailSnapshot> tailSnapshot;
+inline std::atomic<bool> tailPending{false};
+inline unsigned tailGeneration = 0; // script thread only
+inline ULONGLONG tailNext = 0;
+inline void resetTail() { ++tailGeneration; tailNext = 0; }
+
+inline int diagnosticSong = -1, diagnosticBucket = -1;
+inline ULONGLONG diagnosticStart = 0;
+inline void diagnosticProgress(int song, int total, int percent) {
+    const int bucket = percent / 25;
+    if (song == diagnosticSong && bucket == diagnosticBucket) return;
+    diagnosticSong = song;
+    diagnosticBucket = bucket;
+    diagnostic("progress", "song=%d total=%d percent=%d elapsed_ms=%llu", song, total, percent,
+        static_cast<unsigned long long>(GetTickCount64() - diagnosticStart));
+}
 
 inline bool supportedUrl(const std::wstring& url) {
     constexpr wchar_t scheme[] = L"https://";
@@ -104,10 +169,16 @@ inline void closeHandles() {
 inline void launch(const std::wstring& binary, std::wstring& command, const std::wstring& folder,
                    const char* notice, const char* failureText) {
     failure = failureText;
+    resetTail();
+    diagnosticStart = GetTickCount64();
+    diagnosticSong = diagnosticBucket = -1;
+    diagnostic("worker_launch", "playlist=%d", wholeList ? 1 : 0);
     job = CreateJobObjectW(nullptr, nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
     limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit)) {
+        const DWORD error = GetLastError();
+        diagnostic("worker_setup_failed", "win32=%lu", error);
         closeHandles();
         message = "Could not set up the download worker.";
         return;
@@ -139,22 +210,27 @@ inline void launch(const std::wstring& binary, std::wstring& command, const std:
     const BOOL started = CreateProcessW(binary.c_str(), command.data(), nullptr, nullptr, startup.lpAttributeList != nullptr,
             CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, folder.c_str(),
             &startup.StartupInfo, &child);
+    const DWORD startError = started ? ERROR_SUCCESS : GetLastError();
     if (startup.lpAttributeList) DeleteProcThreadAttributeList(startup.lpAttributeList);
     if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
     if (!started) {
+        diagnostic("process_start_failed", "win32=%lu", startError);
         closeHandles();
         message = "Could not start the import tool.";
         return;
     }
     process = child.hProcess;
     const bool running = AssignProcessToJobObject(job, process) && ResumeThread(child.hThread) != DWORD(-1);
+    const DWORD resumeError = running ? ERROR_SUCCESS : GetLastError();
     CloseHandle(child.hThread);
     if (!running) {
+        diagnostic("worker_resume_failed", "win32=%lu", resumeError);
         TerminateProcess(process, 1);
         closeHandles();
         message = "Could not start the download worker.";
         return;
     }
+    diagnostic("worker_started", "child_pid=%lu", child.dwProcessId);
     message = notice;
 }
 
@@ -168,20 +244,29 @@ inline std::wstring idOf(const std::wstring& name) {
 }
 // Writes the songs in the folder in the tool's own "already downloaded" form. Made new each time: a song you deleted
 // comes back.
-inline std::wstring listHave(const std::wstring& folder) {
+inline std::wstring listHave(const std::wstring& musicFolder, const std::wstring& downloadFolder) {
     wchar_t temp[MAX_PATH + 1]{};
     const DWORD length = GetTempPathW(MAX_PATH + 1, temp);
     if (!length || length > MAX_PATH) return {};
     const auto path = std::wstring(temp) + L"ViceWave-have.txt";
     FILE* out = nullptr;
     if (_wfopen_s(&out, path.c_str(), L"wb") || !out) return {};
-    WIN32_FIND_DATAW data{};
-    if (const HANDLE find = FindFirstFileW((folder + L"\\*.mp3").c_str(), &data); find != INVALID_HANDLE_VALUE) {
-        do {
-            if (const auto id = idOf(data.cFileName); !id.empty() && (data.nFileSizeLow || data.nFileSizeHigh))
-                fprintf(out, "youtube %ls\n", id.c_str());
-        } while (FindNextFileW(find, &data));
-        FindClose(find);
+    const auto configured = musicFolder + L"\\" + downloadFolder;
+    const auto legacy = musicFolder + L"\\Online";
+    const auto scan = [&](const std::wstring& folder) {
+        WIN32_FIND_DATAW data{};
+        if (const HANDLE find = FindFirstFileW((folder + L"\\*.mp3").c_str(), &data); find != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                    if (const auto id = idOf(data.cFileName); !id.empty() && (data.nFileSizeLow || data.nFileSizeHigh))
+                        fprintf(out, "youtube %ls\n", id.c_str());
+            } while (FindNextFileW(find, &data));
+            FindClose(find);
+        }
+    };
+    scan(configured);
+    if (_wcsicmp(configured.c_str(), legacy.c_str()) != 0) {
+        scan(legacy);
     }
     fclose(out);
     return path;
@@ -277,7 +362,12 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
         argument(command, L"--playlist-end");
         argument(command, std::to_wstring(playlistLimit));
         argument(command, L"--ignore-errors");     // one song that is gone doesn't end the rest
-        // Playlist output is split across title-named folders; --no-overwrites protects completed files there.
+        // Check the configured download folder and the legacy Online folder for existing video IDs.
+        if (const auto have = listHave(folder, downloadFolder); !have.empty()) {
+            argument(command, L"--download-archive");
+            argument(command, have);
+        }
+        // Completed files in the new playlist folder are protected by --no-overwrites.
     } else argument(command, L"--no-playlist");
     // Made in a folder of its own and moved over when it's done: the library opens a new song as soon as it sees one, and
     // the tool couldn't finish it then (a second copy, "song.temp.mp3", was left behind).
@@ -386,8 +476,8 @@ inline const char* refusal(const std::string& log) {
     if (log.find("not a bot") != std::string::npos) return "YouTube wants a sign-in. See ViceWave setup";
     return nullptr;
 }
-inline std::string logTail() {
-    const HANDLE file = CreateFileW(logPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+inline std::string readLogTail(const std::wstring& path) {
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, 0, nullptr);
     if (file == INVALID_HANDLE_VALUE) return {};
     LARGE_INTEGER size{}, from{};
@@ -401,15 +491,33 @@ inline std::string logTail() {
     return std::string(buffer, got);
 }
 
+inline std::string logTail() {
+    const auto snapshot = std::atomic_load(&tailSnapshot);
+    const auto now = GetTickCount64();
+    if (!logPath.empty() && now >= tailNext && !tailPending.exchange(true)) {
+        const auto path = logPath;
+        const unsigned generation = tailGeneration;
+        if (download_io::post([path, generation] {
+            try {
+                auto result = std::make_shared<const TailSnapshot>(TailSnapshot{generation, readLogTail(path)});
+                std::atomic_store(&tailSnapshot, result);
+            } catch (...) {}
+            tailPending.store(false);
+        })) tailNext = now + 400;
+        else tailPending.store(false);
+    }
+    return snapshot && snapshot->generation == tailGeneration ? snapshot->text : std::string{};
+}
+
 // Nothing was saved, though the tool ends as if all went well.
 inline bool tooBig(const std::string& log) { return log.find("File is larger than max-filesize") != std::string::npos; }
 
 // The last "ERROR:" line of the tool's log, in words a player can act on.
-inline void explainFailure() {
+inline void explainFailure(const std::wstring& path, char (&detail)[200]) {
     detail[0] = 0;
-    if (logPath.empty()) return;
+    if (path.empty()) return;
     FILE* fp = nullptr;
-    if (_wfopen_s(&fp, logPath.c_str(), L"rb") || !fp) return;
+    if (_wfopen_s(&fp, path.c_str(), L"rb") || !fp) return;
     std::string text, line;
     char buffer[4096];
     for (size_t n; (n = fread(buffer, 1, sizeof buffer, fp)) > 0;) {
@@ -433,43 +541,100 @@ inline void explainFailure() {
     else snprintf(detail, sizeof detail, "Import failed:%.170s", line.c_str());
 }
 
-// True once, when a download or server sync has just ended: status() then says how.
+struct Completion {
+    std::atomic<bool> ready{false};
+    int saved = 0, missed = 0;
+    bool big = false;
+    char error[200]{};
+};
+inline std::shared_ptr<Completion> completing;
+inline DWORD completionCode = 1;
+inline const char* completionRefusal = nullptr;
+
+inline void analyzeCompletion(const std::wstring& path, bool list, bool interrupted, Completion& result) {
+    if (list) {
+        bool open = false, bad = false;
+        const auto close = [&] { if (open) ++(bad ? result.missed : result.saved); open = bad = false; };
+        FILE* fp = nullptr;
+        if (!path.empty() && !_wfopen_s(&fp, path.c_str(), L"rb") && fp) {
+            setvbuf(fp, nullptr, _IOFBF, 1 << 16);
+            char line[2048];
+            while (fgets(line, sizeof line, fp)) {
+                if (std::strncmp(line, "VW|", 3) == 0) continue;
+                if (std::strstr(line, "Downloading item ")) { close(); open = true; }
+                else if (std::strstr(line, "already been recorded in the archive")) ++result.saved;
+                else if (std::strstr(line, "ERROR:") || std::strstr(line, "File is larger than max-filesize")) bad = true;
+            }
+            fclose(fp);
+            if (!interrupted) close();
+        }
+    } else result.big = tooBig(readLogTail(path));
+    explainFailure(path, result.error);
+    result.ready.store(true, std::memory_order_release);
+}
+
+// True once, after the worker has analyzed the completed import.
 inline bool poll() {
     if (!process) return false;
-    if (WaitForSingleObject(process, 0) != WAIT_OBJECT_0) {
+    if (completing) {
+        if (!completing->ready.load(std::memory_order_acquire)) return false;
+        const auto result = completing;
+        completing.reset();
+        saved = result->saved;
+        missed = result->missed;
+        closeHandles();
+        if (completionRefusal) {
+            succeeded = false;
+            snprintf(detail, sizeof detail, "%d saved. %s.", saved, completionRefusal);
+            message = detail;
+            completionRefusal = nullptr;
+            return true;
+        }
+        succeeded = completionCode == 0 || (wholeList && saved > 0);
+        if (succeeded && !wholeList && result->big) {
+            succeeded = false;
+            message = "That song is over the 100 MB limit, so it wasn't saved.";
+        } else if (succeeded) message = "Import finished. The library will rescan.";
+        else {
+            memcpy(detail, result->error, sizeof detail);
+            message = detail[0] ? detail : failure;
+        }
+        return true;
+    }
+    const auto state = WaitForSingleObject(process, 0);
+    const char* why = nullptr;
+    DWORD code = 1;
+    if (state == WAIT_TIMEOUT) {
         static ULONGLONG next = 0;
         const auto now = GetTickCount64();
         if (!wholeList || now < next) return false;
         next = now + 1000;
-        const char* why = refusal(logTail());
+        why = refusal(logTail());
         if (!why) return false;
         paused = true;
-        closeHandles();   // ends the tool too
-        countList();
-        succeeded = false;
-        snprintf(detail, sizeof detail, "%d saved. %s.", saved, why);
-        message = detail;
-        return true;
+        diagnostic("worker_paused", "reason=refusal elapsed_ms=%llu", static_cast<unsigned long long>(now - diagnosticStart));
+        if (job) TerminateJobObject(job, 1);
+    } else {
+        GetExitCodeProcess(process, &code);
+        diagnostic("worker_exit", "code=%lu elapsed_ms=%llu", code, static_cast<unsigned long long>(GetTickCount64() - diagnosticStart));
     }
-    DWORD code = 1;
-    GetExitCodeProcess(process, &code);
-    closeHandles();
-    if (wholeList) countList();
-    // A playlist with a few songs gone ends as an error, but the others are there.
-    succeeded = code == 0 || (wholeList && saved > 0);
-    if (succeeded && !wholeList && tooBig(logTail())) {   // the tool calls that a success
-        succeeded = false;
-        message = "That song is over the 100 MB limit, so it wasn't saved.";
-    } else if (succeeded) message = "Import finished. The library will rescan.";
-    else {
-        explainFailure();
-        message = detail[0] ? detail : failure;
-    }
-    return true;
+    auto result = std::make_shared<Completion>();
+    const auto path = logPath;
+    const bool list = wholeList, interrupted = why != nullptr;
+    if (!download_io::post([result, path, list, interrupted] {
+        try { analyzeCompletion(path, list, interrupted, *result); }
+        catch (...) { result->ready.store(true, std::memory_order_release); }
+    })) return false;
+    completionCode = code;
+    completionRefusal = why;
+    completing = result;
+    return false;
 }
-
 inline void cancel() {
+    completing.reset();
+    completionRefusal = nullptr;
     if (!process) return;
+    diagnostic("worker_cancel", "elapsed_ms=%llu", static_cast<unsigned long long>(GetTickCount64() - diagnosticStart));
     closeHandles();
     message = "Download cancelled.";
 }
