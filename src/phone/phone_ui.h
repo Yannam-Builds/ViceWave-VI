@@ -110,6 +110,8 @@ struct Model {
     std::vector<App> apps;
     std::vector<Download> downloads;   // newest first
     int playlistLimit = 2000;
+    bool showAllSongs = true, showArtists = true, showAlbums = true, showPlaylists = true;
+    bool playlistsInLibrary = false; // false: current upstream layout; true: playlists and an All Songs entry at the root
     std::wstring notice;          // about the last paste
     std::shared_ptr<const std::vector<Hit>> hits;   // what the last search found
     bool searching = false;
@@ -133,7 +135,7 @@ struct Action {
     int dir = 0;                  // Set: -1 or 1 a step down or up, 0 the next one round
 };
 
-enum class Kind { Header, Note, Resume, ShuffleAll, Artists, Albums, Playlists, Artist, Album, Playlist, PlayAll, Song, Local, Any, App, Downloads, Paste, Download, Settings, Page, Setting, Folder, FolderUp, UseFolder, PastePath, PickFolder, PasteList, Search, SearchBox, PhoneKeys, Hit, PlayPage, SavePage, Past, ForgetPast };
+enum class Kind { Header, Note, Resume, ShuffleAll, AllSongs, Artists, Albums, Playlists, Artist, Album, Playlist, PlayAll, Song, Local, Any, App, Downloads, Paste, Download, Settings, Page, Setting, Folder, FolderUp, UseFolder, PastePath, PickFolder, PasteList, Search, SearchBox, PhoneKeys, Hit, PlayPage, SavePage, Past, ForgetPast };
 struct Row {
     Kind kind = Kind::Song;
     int id = -1;

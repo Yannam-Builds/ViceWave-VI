@@ -248,7 +248,10 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
         return;
     }
 
-    const std::wstring output = folder + L"\\Online";
+    // Playlist imports use yt-dlp's playlist metadata to create a named folder directly under the music root.
+    // A single link keeps the shared Downloaded folder used for one-off imports.
+    const bool isPlaylist = playlistLimit > 0;
+    const std::wstring output = isPlaylist ? folder : folder + L"\\Downloaded";
     const auto attributes = GetFileAttributesW(folder.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
         message = "Open or create the Music Folder first.";
@@ -264,18 +267,16 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
              std::wstring(L"--extract-audio"), std::wstring(L"--audio-format"), std::wstring(L"mp3"),
              std::wstring(L"--embed-metadata"), std::wstring(L"--max-filesize"), std::wstring(L"100M"),
              std::wstring(L"--ffmpeg-location"), ffmpeg, std::wstring(L"--paths"), output,
-             std::wstring(L"--output"), std::wstring(L"%(title).100B [%(id)s].%(ext)s")})
+             std::wstring(L"--output"), isPlaylist
+                 ? std::wstring(L"%(playlist_title|Downloaded)s/%(title).100B [%(id)s].%(ext)s")
+                 : std::wstring(L"%(title).100B [%(id)s].%(ext)s")})
         argument(command, value);
-    if (playlistLimit > 0) {
+    if (isPlaylist) {
         argument(command, L"--yes-playlist");
         argument(command, L"--playlist-end");
         argument(command, std::to_wstring(playlistLimit));
         argument(command, L"--ignore-errors");     // one song that is gone doesn't end the rest
-        // Songs in the folder already are skipped without asking YouTube, so a long list goes on where it stopped.
-        if (const auto have = listHave(output); !have.empty()) {
-            argument(command, L"--download-archive");
-            argument(command, have);
-        }
+        // Playlist output is split across title-named folders; --no-overwrites protects completed files there.
     } else argument(command, L"--no-playlist");
     // Made in a folder of its own and moved over when it's done: the library opens a new song as soon as it sees one, and
     // the tool couldn't finish it then (a second copy, "song.temp.mp3", was left behind).
@@ -291,7 +292,7 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
     argument(command, L"--");
     argument(command, url);
 
-    wholeList = playlistLimit > 0;
+    wholeList = isPlaylist;
     paused = false;
     launch(downloader, command, folder, "Downloading...", "Import failed. Check the link, or update the YouTube tools in ViceWave setup.");
 }

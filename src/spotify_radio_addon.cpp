@@ -250,6 +250,8 @@ struct HitState {
     std::map<std::wstring, OwnSong> library;         // videos you have
 } g_hit;
 bool g_similar = true, g_skipTalk = true;
+bool g_libraryAllSongs = true, g_libraryArtists = true, g_libraryAlbums = true, g_libraryPlaylists = true;
+bool g_playlistsInLibrary = false; // default to the current upstream layout
 std::vector<std::wstring> g_past;        // searches, newest first
 bool g_pastRead = false;
 double g_headsetAt = 0;
@@ -2454,6 +2456,11 @@ void KEROSENE_CALL onDynamicTheme(void*, int32_t enabled) { g_dynamicTheme = ena
 void KEROSENE_CALL onCrossfade(void*, int32_t seconds) { g_librarySettings.crossfade = std::clamp(seconds, 0, 8); player::configure(g_librarySettings); }
 void KEROSENE_CALL onSimilar(void*, int32_t enabled) { g_similar = enabled != 0; }
 void KEROSENE_CALL onSkipTalk(void*, int32_t enabled) { g_skipTalk = enabled != 0; youtube::skipTalk(g_skipTalk); }
+void KEROSENE_CALL onLibraryAllSongs(void*, int32_t enabled) { g_libraryAllSongs = enabled != 0; }
+void KEROSENE_CALL onLibraryArtists(void*, int32_t enabled) { g_libraryArtists = enabled != 0; }
+void KEROSENE_CALL onLibraryAlbums(void*, int32_t enabled) { g_libraryAlbums = enabled != 0; }
+void KEROSENE_CALL onLibraryPlaylists(void*, int32_t enabled) { g_libraryPlaylists = enabled != 0; }
+void KEROSENE_CALL onLibraryLayout(void*, int32_t mode) { g_playlistsInLibrary = mode != 0; }
 void KEROSENE_CALL onLookUp(void*, int32_t enabled) { g_librarySettings.lookUp = enabled != 0; player::configure(g_librarySettings); }
 void KEROSENE_CALL onDynamicMood(void*, int32_t enabled) { g_librarySettings.dynamicMood = enabled != 0; player::configure(g_librarySettings); }
 void KEROSENE_CALL txtMood(void*, char* out, uint32_t cap) {
@@ -2862,7 +2869,7 @@ double g_pasteUntil = 0, g_downloadsAt = 0;
 KeroItem g_folderItem = 0;
 std::map<KeroIntFn, KeroItem> g_items;     // the mod menu's rows, by what they call
 KeroItem bind(KeroIntFn fn, KeroItem item) { g_items[fn] = item; return item; }
-enum { MusicPage, LyricsPage, HeadphonesPage, CardPage, AppPage };
+enum { MusicPage, LyricsPage, HeadphonesPage, CardPage, AppPage, LibraryPage };
 struct Option {
     enum Kind { Toggle, List, Number } kind;
     int page;
@@ -2875,6 +2882,7 @@ struct Option {
     bool look = false;                    // of the lyrics on the screen: show a line to judge it by
 };
 constexpr int kFolderSetting = 1000;
+const char* const kLibraryLayouts[] = {"Songs", "Playlists"};
 const std::vector<Option>& options() {
     using O = Option;
     const auto list = [](int page, const wchar_t* title, int (*get)(), KeroIntFn set, const char* const* names, size_t count, bool look = false) {
@@ -2898,6 +2906,12 @@ const std::vector<Option>& options() {
         flag(MusicPage, L"Keeps going like a radio", [] { return int(g_librarySettings.radioClock); }, onClock),
         flag(MusicPage, L"Mood folders", [] { return int(g_librarySettings.dynamicMood); }, onDynamicMood),
         flag(MusicPage, L"Pause on exit", [] { return int(g_pauseExit); }, onPauseExit),
+
+        list(LibraryPage, L"Library layout", [] { return int(g_playlistsInLibrary); }, onLibraryLayout, kLibraryLayouts, std::size(kLibraryLayouts)),
+        flag(LibraryPage, L"All Songs", [] { return int(g_libraryAllSongs); }, onLibraryAllSongs),
+        flag(LibraryPage, L"Artists", [] { return int(g_libraryArtists); }, onLibraryArtists),
+        flag(LibraryPage, L"Albums", [] { return int(g_libraryAlbums); }, onLibraryAlbums),
+        flag(LibraryPage, L"Playlists", [] { return int(g_libraryPlaylists); }, onLibraryPlaylists),
 
         flag(LyricsPage, L"Show on screen", [] { return int(g_showLyrics); }, onLyrics, true),
         flag(LyricsPage, L"Find online", [] { return int(g_onlineLyrics); }, onOnlineLyrics),
@@ -2986,11 +3000,12 @@ void fillSettings(phone_ui::Model& m) {
     m.font = g_phoneFont;
     m.colour = g_phoneColour;
     m.tint = g_phoneTint;
-    m.pages = {L"Music", L"Lyrics", L"Headphones and boombox", L"Player card", L"This app"};
+    m.pages = {L"Music", L"Lyrics", L"Headphones and boombox", L"Player card", L"This app", L"Library"};
     const auto name = [](const char* const* names, int at) { return wide(names[at]); };
     m.pageNotes = {g_libraryFolder.empty() ? L"No folder yet" : g_libraryFolder,
         !g_showLyrics ? L"Off" : name(lyrics_fx::kFonts, g_lyricsFont) + L", " + name(lyrics_fx::kAnimations, g_lyricsAnimation),
-        name(phone_headphones::kStyles, g_headphones), name(kCards, g_card), name(phone_ui::kFonts, g_phoneFont) + L", " + name(phone_ui::kColours, g_phoneColour)};
+        name(phone_headphones::kStyles, g_headphones), name(kCards, g_card), name(phone_ui::kFonts, g_phoneFont) + L", " + name(phone_ui::kColours, g_phoneColour),
+        g_playlistsInLibrary ? L"Playlists" : L"Songs"};
     const auto cut = g_libraryFolder.find_last_of(L"\\/");
     m.settings.push_back({kFolderSetting, MusicPage, S::Kind::Folder, L"Music folder", g_libraryFolder.empty() ? L"Choose" :
         cut == std::wstring::npos || cut + 1 >= g_libraryFolder.size() ? g_libraryFolder : g_libraryFolder.substr(cut + 1), false});
@@ -3001,6 +3016,11 @@ void fillSettings(phone_ui::Model& m) {
         m.settings.push_back({static_cast<int>(i), o.page, o.kind == Option::Toggle ? S::Kind::Switch : S::Kind::Value, o.title,
             o.kind == Option::List ? wide(o.names[v]) : o.kind == Option::Number ? std::to_wstring(v) + o.after : L"", v != 0});
     }
+    m.showAllSongs = g_libraryAllSongs;
+    m.showArtists = g_libraryArtists;
+    m.showAlbums = g_libraryAlbums;
+    m.showPlaylists = g_libraryPlaylists;
+    m.playlistsInLibrary = g_playlistsInLibrary;
     static const std::wstring music = folders::music();
     m.folderPath = g_libraryFolder.empty() ? music : folders::clean(g_libraryFolder);
     folders::tick();
@@ -3839,6 +3859,7 @@ void writeDefaultStandaloneIni(const std::wstring& path) {
         "; SimilarSongs: a song from the phone's YouTube search goes on with similar ones. SkipTalking: leaves out the parts of a music video that aren't music (SponsorBlock)\r\n"
         "SimilarSongs=1\r\nSkipTalking=1\r\n"
         "PlaylistSongs=2000\r\n"
+        "LibraryAllSongs=1\r\nLibraryArtists=1\r\nLibraryAlbums=1\r\nLibraryPlaylists=1\r\nLibraryPlaylistsFirst=0\r\n"
         "\r\n"
         "[OnFoot]\r\n"
         "RadioPropRange=35\r\n"
@@ -3992,6 +4013,11 @@ void loadStandaloneConfig(bool initial) {
     onLookUp(nullptr, gi(L"MusicLibrary", L"SongNamesAndCovers", 1));
     onSimilar(nullptr, gi(L"MusicLibrary", L"SimilarSongs", 1));
     onSkipTalk(nullptr, gi(L"MusicLibrary", L"SkipTalking", 1));
+    onLibraryAllSongs(nullptr, gi(L"MusicLibrary", L"LibraryAllSongs", 1));
+    onLibraryArtists(nullptr, gi(L"MusicLibrary", L"LibraryArtists", 1));
+    onLibraryAlbums(nullptr, gi(L"MusicLibrary", L"LibraryAlbums", 1));
+    onLibraryPlaylists(nullptr, gi(L"MusicLibrary", L"LibraryPlaylists", 1));
+    onLibraryLayout(nullptr, gi(L"MusicLibrary", L"LibraryPlaylistsFirst", 0));
     // Up to 2.0.1 the key was PlaylistLimit, 100 unless changed.
     const int oldLimit = gi(L"MusicLibrary", L"PlaylistLimit", 100);
     onPlaylistLimit(nullptr, gi(L"MusicLibrary", L"PlaylistSongs", oldLimit == 100 ? kPlaylistMost : oldLimit));
@@ -4091,6 +4117,7 @@ void saveStandaloneConfig() {
         "RepeatCount=%d\r\n"
         "SongNamesAndCovers=%d\r\n"
         "PlaylistSongs=%d\r\nSimilarSongs=%d\r\nSkipTalking=%d\r\n"
+        "LibraryAllSongs=%d\r\nLibraryArtists=%d\r\nLibraryAlbums=%d\r\nLibraryPlaylists=%d\r\nLibraryPlaylistsFirst=%d\r\n"
         "\r\n"
         "[OnFoot]\r\n"
         "RadioPropRange=%d\r\n"
@@ -4115,6 +4142,7 @@ void saveStandaloneConfig() {
         g_librarySettings.radioClock ? 1 : 0, g_librarySettings.level ? 1 : 0,
         static_cast<int>(std::lround(g_librarySettings.levelTarget)), g_librarySettings.repeatCount,
         g_librarySettings.lookUp ? 1 : 0, g_playlistLimit, g_similar ? 1 : 0, g_skipTalk ? 1 : 0,
+        g_libraryAllSongs ? 1 : 0, g_libraryArtists ? 1 : 0, g_libraryAlbums ? 1 : 0, g_libraryPlaylists ? 1 : 0, g_playlistsInLibrary ? 1 : 0,
         g_speakerRange, g_boomboxModel, g_phoneApp ? 1 : 0, g_headphones, g_headphonesColour, g_headphonesKeep ? 1 : 0,
         g_phoneFont, g_phoneColour, g_phoneTint ? 1 : 0);
     if (fclose(f) != 0 || !MoveFileExW(staged.c_str(), g_iniPath.c_str(), MOVEFILE_REPLACE_EXISTING)) return;

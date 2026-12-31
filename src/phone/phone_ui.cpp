@@ -88,6 +88,7 @@ int step(const std::vector<Row>& rows, int at, int dir) {
     return at;
 }
 Rows share(std::vector<Row> rows) { return std::make_shared<const std::vector<Row>>(std::move(rows)); }
+Rows playlistRows(const Model& m);
 
 // New rows for a list that stays: the same row stays picked where it still exists.
 void replaceRows(List& list, Rows rows) {
@@ -166,14 +167,33 @@ Rows rootRows(const Model& m) {
         if (!s.album.empty()) albums.insert(folded(s.album));
         playlistPaths(s.folder, [&](const auto& path) { lists.insert(folded(path)); });
     }
-    rows.push_back(plain(Kind::ShuffleAll, L"Shuffle all", counted(m.songs->size(), L"song", L"songs")));
-    if (!artists.empty()) rows.push_back(plain(Kind::Artists, L"Artists", std::to_wstring(artists.size())));
-    if (!albums.empty()) rows.push_back(plain(Kind::Albums, L"Albums", std::to_wstring(albums.size())));
-    if (!lists.empty()) rows.push_back(plain(Kind::Playlists, L"Playlists", std::to_wstring(lists.size())));
-    rows.push_back(head(L"Songs"));
-    const size_t from = rows.size();
-    for (const auto& s : *m.songs) rows.push_back(songRow(s));
-    std::sort(rows.begin() + from, rows.end(), [](const Row& a, const Row& b) { return before(a.title, b.title); });
+    if (m.showAllSongs) {
+        if (m.playlistsInLibrary) {
+            Row all = plain(Kind::AllSongs, L"All Songs", counted(m.songs->size(), L"song", L"songs"));
+            std::vector<int> ids;
+            ids.reserve(m.songs->size());
+            for (const auto& s : *m.songs) ids.push_back(s.id);
+            all.songs = std::make_shared<const std::vector<int>>(std::move(ids));
+            if (!m.songs->empty()) all.cover = m.songs->front().cover;
+            rows.push_back(std::move(all));
+        }
+        rows.push_back(plain(Kind::ShuffleAll, L"Shuffle all", counted(m.songs->size(), L"song", L"songs")));
+    }
+    if (m.showArtists && !artists.empty()) rows.push_back(plain(Kind::Artists, L"Artists", std::to_wstring(artists.size())));
+    if (m.showAlbums && !albums.empty()) rows.push_back(plain(Kind::Albums, L"Albums", std::to_wstring(albums.size())));
+    if (m.showPlaylists && !lists.empty()) {
+        if (m.playlistsInLibrary) {
+            rows.push_back(head(L"Playlists"));
+            const auto playlists = playlistRows(m);
+            rows.insert(rows.end(), playlists->begin(), playlists->end());
+        } else rows.push_back(plain(Kind::Playlists, L"Playlists", std::to_wstring(lists.size())));
+    }
+    if (m.showAllSongs && !m.playlistsInLibrary) {
+        rows.push_back(head(L"Songs"));
+        const size_t from = rows.size();
+        for (const auto& s : *m.songs) rows.push_back(songRow(s));
+        std::sort(rows.begin() + from, rows.end(), [](const Row& a, const Row& b) { return before(a.title, b.title); });
+    }
     return share(std::move(rows));
 }
 Rows groupRows(const Model& m, bool albums) {
@@ -964,7 +984,7 @@ private:
     }
 
     static bool category(const Row& r) {
-        return r.kind == Kind::Albums || r.kind == Kind::Artists || r.kind == Kind::Playlists;
+        return r.kind == Kind::AllSongs || r.kind == Kind::Albums || r.kind == Kind::Artists || r.kind == Kind::Playlists;
     }
     static float heightOf(const Row& r) { return r.kind == Kind::Resume ? 140.f : category(r) ? 58.f : r.kind == Kind::Header ? kHeadH : r.kind == Kind::Note ? kNoteH : r.kind == Kind::Setting ? kSettingH : r.kind == Kind::SearchBox ? kBoxH : kRowH; }
 
@@ -1034,7 +1054,7 @@ private:
         }
         if (category(r)) {
             if (here) { box(16,y+2,kW-32,54,12,rgb(kText,.11f)); needle(18,y+29,24); }
-            glyph(r.kind == Kind::Albums ? kDisc : r.kind == Kind::Artists ? kPeople : kList,icon26,60,y+29,rgb(here ? accent : kDim));
+            glyph(r.kind == Kind::AllSongs ? kLibrary : r.kind == Kind::Albums ? kDisc : r.kind == Kind::Artists ? kPeople : kList,icon26,60,y+29,rgb(here ? accent : kDim));
             text(r.title,bold26,104,y,244,58,rgb(kText));
             text(r.sub,small19,350,y,84,58,rgb(kDim),DWRITE_TEXT_ALIGNMENT_TRAILING);
             glyph(kChevron,icon18,466,y+29,rgb(kFaint));
@@ -1081,7 +1101,7 @@ private:
             case Kind::FolderUp: sign = kUp; break;
             case Kind::UseFolder: sign = kCheck; break;
             case Kind::Page: {
-                static constexpr wchar_t kSigns[] = {kNote, kWords, kHead, kCard, kPalette};
+                static constexpr wchar_t kSigns[] = {kNote, kWords, kHead, kCard, kPalette, kLibrary};
                 sign = kSigns[std::clamp(r.id, 0, int(std::size(kSigns)) - 1)];
                 break;
             }
@@ -1106,7 +1126,7 @@ private:
         }
         float right = kW - 34;
         const bool source = r.kind == Kind::App || r.kind == Kind::Local || r.kind == Kind::Any;
-        const bool opens = (web && r.what != Hit::What::Song) || r.kind == Kind::Artists || r.kind == Kind::Albums || r.kind == Kind::Playlists || r.kind == Kind::Artist || r.kind == Kind::Album || r.kind == Kind::Playlist || r.kind == Kind::Downloads || r.kind == Kind::Search ||
+        const bool opens = (web && r.what != Hit::What::Song) || r.kind == Kind::AllSongs || r.kind == Kind::Artists || r.kind == Kind::Albums || r.kind == Kind::Playlists || r.kind == Kind::Artist || r.kind == Kind::Album || r.kind == Kind::Playlist || r.kind == Kind::Downloads || r.kind == Kind::Search ||
             r.kind == Kind::Settings || r.kind == Kind::Page || r.kind == Kind::Folder || r.kind == Kind::PickFolder;
         if (opens) { glyph(kChevron, icon26, right - 8, cy, rgb(kDim)); right -= 32; }
         if (source && r.on) { glyph(kCheck, icon26, right - 10, cy, rgb(accent)); right -= 38; }
@@ -1255,6 +1275,12 @@ void Screen::buildLibrary() {
         if (l.group == Kind::Note) continue;
         const bool playlists = l.group == Kind::Playlists;
         const bool albums = l.group == Kind::Albums;
+        if (l.group == Kind::AllSongs) {
+            std::vector<int> ids;
+            if (view.model.songs) for (const auto& song : *view.model.songs) ids.push_back(song.id);
+            replaceRows(l, songsOf(view.model, ids, false));
+            continue;
+        }
         if (!groups) groups = playlists ? playlistRows(view.model) : groupRows(view.model, albums);
         if (!view.model.folderSet || groups->empty()) { stack.resize(i); break; }
         if (l.groupName.empty()) { replaceRows(l, groups); continue; }
@@ -1433,11 +1459,13 @@ void Screen::setModel(Model model) {
         if (other || !canSeek(model) || (sent && ((model.stamp > sent && std::abs(placeOf(model) - view.scrub) < 3) || GetTickCount64() - sent > 1500)))
             view.scrub = -1;
     }
-    const bool library = view.library.empty() || model.songs != old.songs || model.resumeId != old.resumeId || model.resumeFolder != old.resumeFolder || model.folderSet != old.folderSet || model.scanning != old.scanning;
+    const bool libraryPreferences = model.showAllSongs != old.showAllSongs || model.showArtists != old.showArtists || model.showAlbums != old.showAlbums || model.showPlaylists != old.showPlaylists || model.playlistsInLibrary != old.playlistsInLibrary;
+    const bool library = view.library.empty() || model.songs != old.songs || model.resumeId != old.resumeId || model.resumeFolder != old.resumeFolder || model.folderSet != old.folderSet || model.scanning != old.scanning || libraryPreferences;
     const bool found = old.searching && !model.searching && model.hits && !model.hits->empty();
     const bool queue = !view.queue.rows || model.online || old.online || model.title != old.title || library || model.queue != old.queue || model.queueAt != old.queueAt || model.local != old.local ||
         model.shuffle != old.shuffle || model.queueScoped != old.queueScoped;
     view.model = std::move(model);
+    if (libraryPreferences && !view.library.empty()) view.library.resize(1);
     if (view.focusRow == -1 && !canSeek(view.model)) view.focusRow = 0;
     if (!view.model.local && view.focusRow == 0) view.focusCol = std::clamp(view.focusCol, 1, 3);
     if (view.focusRow == 2 && !view.model.boombox && view.model.onFoot) view.focusCol = std::min(view.focusCol, 1);
@@ -1611,6 +1639,14 @@ bool Screen::key(Key k, bool repeating, Action& action, bool pad) {
             break;
         case Kind::ShuffleAll: action = {Act::PlaySong, -1, {}, {}}; break;
         case Kind::PlayAll: action = {Act::PlaySong, -1, *r.songs, l.group == Kind::Playlists ? l.groupName : L""}; break;
+        case Kind::AllSongs: {
+            std::vector<int> ids;
+            if (m.songs) for (const auto& song : *m.songs) ids.push_back(song.id);
+            List detail{r.title, songsOf(m, ids, false), 0, nextKey++};
+            detail.group = Kind::AllSongs;
+            v.library.push_back(std::move(detail));
+            break;
+        }
         case Kind::Song:
             if (v.tab == Tab::Queue) action = {Act::PlayQueued, r.id, {}, {}};
             else action = {Act::PlaySong, r.id, r.songs ? *r.songs : std::vector<int>{}, l.group == Kind::Playlists ? l.groupName : L""};
@@ -1673,7 +1709,7 @@ bool Screen::key(Key k, bool repeating, Action& action, bool pad) {
         case Kind::Artist: case Kind::Album: case Kind::Playlist: {
             auto rows = r.kind == Kind::Playlist ? playlistSongs(m, *r.songs) : songsOf(m, *r.songs, r.kind == Kind::Album);
             List detail{r.title, rows, 0, nextKey++};
-            detail.group = l.group;
+            detail.group = r.kind == Kind::Playlist && l.group == Kind::Note ? Kind::Playlists : l.group;
             detail.groupName = r.kind == Kind::Playlist ? r.folder : r.title;
             v.library.push_back(std::move(detail));
             break;
