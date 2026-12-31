@@ -236,7 +236,8 @@ inline void signIn(std::wstring& command) {
     }
 }
 
-inline void start(const std::wstring& url, const std::wstring& folder, int playlistLimit = 0) {
+inline void start(const std::wstring& url, const std::wstring& folder, int playlistLimit = 0,
+                  const std::wstring& downloadFolder = L"Online") {
     if (!net::allowed()) { message = "Offline Mode is on. Switch it off to go online."; return; }
     if (process) { message = "A download is already running."; return; }
     if (!supportedUrl(url)) { message = "Choose a YouTube or YouTube Music HTTPS track link."; return; }
@@ -249,9 +250,9 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
     }
 
     // Playlist imports use yt-dlp's playlist metadata to create a named folder directly under the music root.
-    // A single link keeps the shared Downloaded folder used for one-off imports.
+    // A single link uses the configured folder for one-off imports.
     const bool isPlaylist = playlistLimit > 0;
-    const std::wstring output = isPlaylist ? folder : folder + L"\\Downloaded";
+    const std::wstring output = isPlaylist ? folder : folder + L"\\" + downloadFolder;
     const auto attributes = GetFileAttributesW(folder.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
         message = "Open or create the Music Folder first.";
@@ -268,7 +269,7 @@ inline void start(const std::wstring& url, const std::wstring& folder, int playl
              std::wstring(L"--embed-metadata"), std::wstring(L"--max-filesize"), std::wstring(L"100M"),
              std::wstring(L"--ffmpeg-location"), ffmpeg, std::wstring(L"--paths"), output,
              std::wstring(L"--output"), isPlaylist
-                 ? std::wstring(L"%(playlist_title|Downloaded)s/%(title).100B [%(id)s].%(ext)s")
+                 ? std::wstring(L"%(playlist_title|Online)s/%(title).100B [%(id)s].%(ext)s")
                  : std::wstring(L"%(title).100B [%(id)s].%(ext)s")})
         argument(command, value);
     if (isPlaylist) {

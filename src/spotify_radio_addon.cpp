@@ -252,6 +252,7 @@ struct HitState {
 bool g_similar = true, g_skipTalk = true;
 bool g_libraryAllSongs = true, g_libraryArtists = true, g_libraryAlbums = true, g_libraryPlaylists = true;
 bool g_playlistsInLibrary = false; // default to the current upstream layout
+std::wstring g_downloadFolderName = L"Online";
 std::vector<std::wstring> g_past;        // searches, newest first
 bool g_pastRead = false;
 double g_headsetAt = 0;
@@ -2240,13 +2241,13 @@ int g_playlistLimit = kPlaylistMost;
 void KEROSENE_CALL onImportUrl(void*, const char* text) { g_importUrl = downloads::uncut(downloads::trimmed(wide(text)), downloads::trimmed(downloads::copiedText())); }
 void KEROSENE_CALL onImportTrack(void*) {
     if (g_libraryFolder.empty()) { toast("ViceWave: choose a Music Folder first."); return; }
-    online_import::start(g_importUrl, g_libraryFolder);
+    online_import::start(g_importUrl, g_libraryFolder, 0, g_downloadFolderName);
     toast(online_import::status());
 }
 void KEROSENE_CALL onPlaylistLimit(void*, int32_t count) { g_playlistLimit = std::clamp(count, 1, kPlaylistMost); }
 void KEROSENE_CALL onImportPlaylist(void*) {
     if (g_libraryFolder.empty()) { toast("ViceWave: choose a Music Folder first."); return; }
-    online_import::start(g_importUrl, g_libraryFolder, g_playlistLimit);
+    online_import::start(g_importUrl, g_libraryFolder, g_playlistLimit, g_downloadFolderName);
     toast(online_import::status());
 }
 void KEROSENE_CALL onServerSync(void* kind) {
@@ -2461,6 +2462,22 @@ void KEROSENE_CALL onLibraryArtists(void*, int32_t enabled) { g_libraryArtists =
 void KEROSENE_CALL onLibraryAlbums(void*, int32_t enabled) { g_libraryAlbums = enabled != 0; }
 void KEROSENE_CALL onLibraryPlaylists(void*, int32_t enabled) { g_libraryPlaylists = enabled != 0; }
 void KEROSENE_CALL onLibraryLayout(void*, int32_t mode) { g_playlistsInLibrary = mode != 0; }
+bool validDownloadFolderName(const std::wstring& name) {
+    if (name.empty() || name.size() > 100 || name == L"." || name == L".." || name.back() == L'.' || name.back() == L' ') return false;
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (bytes <= 1 || bytes - 1 > KEROSENE_MAX_TEXT) return false;
+    for (wchar_t c : name) if (c < 32 || wcschr(L"<>:\"/\\|?*", c)) return false;
+    auto stem = name.substr(0, name.find(L'.'));
+    while (!stem.empty() && stem.back() == L' ') stem.pop_back();
+    for (auto& c : stem) c = static_cast<wchar_t>(towupper(c));
+    if (stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL") return false;
+    if (stem.size() == 4 && (stem.substr(0, 3) == L"COM" || stem.substr(0, 3) == L"LPT") && stem[3] >= L'1' && stem[3] <= L'9') return false;
+    return true;
+}
+void KEROSENE_CALL onDownloadFolderName(void*, const char* text) {
+    const auto name = wide(text ? text : "");
+    if (validDownloadFolderName(name)) g_downloadFolderName = name;
+}
 void KEROSENE_CALL onLookUp(void*, int32_t enabled) { g_librarySettings.lookUp = enabled != 0; player::configure(g_librarySettings); }
 void KEROSENE_CALL onDynamicMood(void*, int32_t enabled) { g_librarySettings.dynamicMood = enabled != 0; player::configure(g_librarySettings); }
 void KEROSENE_CALL txtMood(void*, char* out, uint32_t cap) {
@@ -2866,7 +2883,7 @@ void KEROSENE_CALL onPhoneApp(void*, int32_t v) {
 std::wstring g_pasteNotice;        // about the last paste, shown for a few seconds
 double g_pasteUntil = 0, g_downloadsAt = 0;
 // The settings on the phone: the same ones as in the mod menu, which shows and saves what is picked here.
-KeroItem g_folderItem = 0;
+KeroItem g_folderItem = 0, g_downloadFolderItem = 0;
 std::map<KeroIntFn, KeroItem> g_items;     // the mod menu's rows, by what they call
 KeroItem bind(KeroIntFn fn, KeroItem item) { g_items[fn] = item; return item; }
 enum { MusicPage, LyricsPage, HeadphonesPage, CardPage, AppPage, LibraryPage };
@@ -2882,6 +2899,7 @@ struct Option {
     bool look = false;                    // of the lyrics on the screen: show a line to judge it by
 };
 constexpr int kFolderSetting = 1000;
+constexpr int kDownloadFolderSetting = 1001;
 const char* const kLibraryLayouts[] = {"Songs", "Playlists"};
 const std::vector<Option>& options() {
     using O = Option;
@@ -2970,6 +2988,21 @@ void setOption(int id, int dir) {
     }
     if (o.look) lookAgain(o.set == onLyricsFont || o.set == onLyricsAnimation || o.set == onLyricsFade);
 }
+void setDownloadFolderName(const std::wstring& name) {
+    if (!validDownloadFolderName(name)) {
+        g_pasteNotice = L"Enter a valid folder name without path separators";
+        g_pasteUntil = g_clock + 6.0;
+        return;
+    }
+    if (name == g_downloadFolderName) return;
+    g_downloadFolderName = name;
+    g_saveSoon = true;
+    if (g_api && g_downloadFolderItem) {
+        char utf8[512]{};
+        if (WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, utf8, sizeof utf8, nullptr, nullptr))
+            g_api->item_set_text(g_api->context, g_downloadFolderItem, utf8);
+    }
+}
 void useFolder(const std::wstring& path) {
     char text[MAX_PATH * 3]{};
     if (path == folders::kDrives || !WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, text, sizeof text, nullptr, nullptr)) return;
@@ -3009,6 +3042,7 @@ void fillSettings(phone_ui::Model& m) {
     const auto cut = g_libraryFolder.find_last_of(L"\\/");
     m.settings.push_back({kFolderSetting, MusicPage, S::Kind::Folder, L"Music folder", g_libraryFolder.empty() ? L"Choose" :
         cut == std::wstring::npos || cut + 1 >= g_libraryFolder.size() ? g_libraryFolder : g_libraryFolder.substr(cut + 1), false});
+    m.settings.push_back({kDownloadFolderSetting, MusicPage, S::Kind::Text, L"Download folder name", g_downloadFolderName, false});
     const auto& all = options();
     for (size_t i = 0; i < all.size(); ++i) {
         const Option& o = all[i];
@@ -3521,6 +3555,9 @@ void phoneAction(const phone_ui::Action& action) {
             return;
         }
         case Act::Set: setOption(action.id, action.dir); return;
+        case Act::SetText:
+            if (action.id == kDownloadFolderSetting) setDownloadFolderName(action.exe);
+            return;
         case Act::Browse: folders::open(action.exe); return;
         case Act::UseFolder: useFolder(action.exe); break;
         case Act::PastePath: {
@@ -3617,7 +3654,7 @@ void phoneTick(unsigned long long now) {
     keepDownloads();
     if (downloads::pending() && g_clock >= g_downloadsAt) {   // they go on with the phone put away
         g_downloadsAt = g_clock + .4;
-        downloads::tick(g_libraryFolder, g_playlistLimit);
+    downloads::tick(g_libraryFolder, g_playlistLimit, g_downloadFolderName);
     }
     step("phone: lists");
     if (phone_app::wantsModel(now)) phone_app::setModel(phoneModel());
@@ -3860,6 +3897,7 @@ void writeDefaultStandaloneIni(const std::wstring& path) {
         "SimilarSongs=1\r\nSkipTalking=1\r\n"
         "PlaylistSongs=2000\r\n"
         "LibraryAllSongs=1\r\nLibraryArtists=1\r\nLibraryAlbums=1\r\nLibraryPlaylists=1\r\nLibraryPlaylistsFirst=0\r\n"
+        "DownloadFolderName=Online\r\n"
         "\r\n"
         "[OnFoot]\r\n"
         "RadioPropRange=35\r\n"
@@ -4018,6 +4056,11 @@ void loadStandaloneConfig(bool initial) {
     onLibraryAlbums(nullptr, gi(L"MusicLibrary", L"LibraryAlbums", 1));
     onLibraryPlaylists(nullptr, gi(L"MusicLibrary", L"LibraryPlaylists", 1));
     onLibraryLayout(nullptr, gi(L"MusicLibrary", L"LibraryPlaylistsFirst", 0));
+    {
+        const auto name = gs("MusicLibrary", "DownloadFolderName");
+        if (name.empty()) g_downloadFolderName = L"Online";
+        else onDownloadFolderName(nullptr, name.c_str());
+    }
     // Up to 2.0.1 the key was PlaylistLimit, 100 unless changed.
     const int oldLimit = gi(L"MusicLibrary", L"PlaylistLimit", 100);
     onPlaylistLimit(nullptr, gi(L"MusicLibrary", L"PlaylistSongs", oldLimit == 100 ? kPlaylistMost : oldLimit));
@@ -4043,6 +4086,7 @@ void saveStandaloneConfig() {
     const std::wstring staged = g_iniPath + L".new";
     if (_wfopen_s(&f, staged.c_str(), L"wb") != 0 || !f) return;
     const std::string musicUtf8 = utf8Of(g_libraryFolder);
+    const std::string downloadFolderUtf8 = utf8Of(g_downloadFolderName);
     const std::string routeAppUtf8 = utf8Of(g_routeApp);
     fprintf(f,
         "; ViceWave " VICEWAVE_EDITION " (No Kerosene required)\r\n"
@@ -4118,6 +4162,7 @@ void saveStandaloneConfig() {
         "SongNamesAndCovers=%d\r\n"
         "PlaylistSongs=%d\r\nSimilarSongs=%d\r\nSkipTalking=%d\r\n"
         "LibraryAllSongs=%d\r\nLibraryArtists=%d\r\nLibraryAlbums=%d\r\nLibraryPlaylists=%d\r\nLibraryPlaylistsFirst=%d\r\n"
+        "DownloadFolderName=%s\r\n"
         "\r\n"
         "[OnFoot]\r\n"
         "RadioPropRange=%d\r\n"
@@ -4143,6 +4188,7 @@ void saveStandaloneConfig() {
         static_cast<int>(std::lround(g_librarySettings.levelTarget)), g_librarySettings.repeatCount,
         g_librarySettings.lookUp ? 1 : 0, g_playlistLimit, g_similar ? 1 : 0, g_skipTalk ? 1 : 0,
         g_libraryAllSongs ? 1 : 0, g_libraryArtists ? 1 : 0, g_libraryAlbums ? 1 : 0, g_libraryPlaylists ? 1 : 0, g_playlistsInLibrary ? 1 : 0,
+        downloadFolderUtf8.c_str(),
         g_speakerRange, g_boomboxModel, g_phoneApp ? 1 : 0, g_headphones, g_headphonesColour, g_headphonesKeep ? 1 : 0,
         g_phoneFont, g_phoneColour, g_phoneTint ? 1 : 0);
     if (fclose(f) != 0 || !MoveFileExW(staged.c_str(), g_iniPath.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
@@ -4891,6 +4937,14 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     // ---- Music Library ----
     g_folderItem = keep(api->add_text_input(c, libraryPage, "Music Folder", "The root of your local music library. Subfolders are included.", "Full folder path", "", onMusicFolderText, nullptr));
     carryOverText(g_folderItem, "Music Library", "Music Folder", onMusicFolder);
+    g_downloadFolderItem = keep(api->add_text_input(c, libraryPage, "Download Folder Name", "Name of the folder for single song downloads inside the Music Folder.", "Folder name", "Online", onDownloadFolderName, nullptr));
+    {
+        std::string value;
+        if (g_downloadFolderItem && movedValue("Music Library", "Download Folder Name", nullptr, value, "Import Music")) {
+            api->item_set_text(c, g_downloadFolderItem, value.c_str());
+            onDownloadFolderName(nullptr, value.c_str());
+        }
+    }
     api->add_info(c, libraryPage, "Library Status", "Track count and repeat status.", txtLibrary, nullptr);
     g_shuffleItem = bind(onShuffle, keep(api->add_toggle(c, libraryPage, "Shuffle", "Shuffle the local queue.", 1, onShuffle, nullptr)));
     carryOver(g_shuffleItem, "Music Library", "Shuffle", onShuffle, kToggle);

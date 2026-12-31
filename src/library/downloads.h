@@ -218,7 +218,7 @@ inline void ended() {
     }
 }
 // A few times a second: progress of the one running, and the next one's start.
-inline void tick(const std::wstring& folder, int playlistLimit) {
+inline void tick(const std::wstring& folder, int playlistLimit, const std::wstring& downloadFolder) {
     if (running) {
         if (Item* i = find(running)) readProgress(online_import::logTail(), *i);
         return;
@@ -229,7 +229,7 @@ inline void tick(const std::wstring& folder, int playlistLimit) {
         auto& i = items[n];
         if (i.state != State::Waiting) continue;
         if (folder.empty()) { i.state = State::Failed; i.note = L"Pick a music folder first."; continue; }
-        online_import::start(i.url, folder, i.playlist ? playlistLimit : 0);
+        online_import::start(i.url, folder, i.playlist ? playlistLimit : 0, downloadFolder);
         if (!online_import::process) { i.state = State::Failed; i.note = words(online_import::status()); continue; }
         i.state = State::Running;
         running = i.id;

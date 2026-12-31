@@ -440,7 +440,7 @@ public:
         accentFrom(v.model);
         backdrop(v.model, v.tab == Tab::Playing || v.tab == Tab::Lyrics);
         header(v);
-        const bool letters = v.keys && v.tab == Tab::Library && !v.library.empty() && v.library.back().search;
+        const bool letters = v.keys && (v.editingSetting >= 0 || (v.tab == Tab::Library && !v.library.empty() && v.library.back().search));
         const bool mini = !letters && v.tab != Tab::Playing && !v.model.nothing;
         const float bottom = letters ? kKeysTop - 8 : mini ? kMiniTop - 8 : kTabsTop - 10;
         switch (v.tab) {
@@ -941,7 +941,7 @@ private:
         c = one(16 + w * 4, y, w * 3, v.keyRow == 4 && v.keyCol == 1);
         glyph(kErase, icon26, 16 + w * 5.5f, y + kKeyH / 2, c);
         c = one(16 + w * 7, y, w * 3, v.keyRow == 4 && v.keyCol == 2);
-        text(L"Search", body22, 16 + w * 7, y, w * 3, kKeyH, c, DWRITE_TEXT_ALIGNMENT_CENTER);
+        text(v.editingSetting >= 0 ? L"Done" : L"Search", body22, 16 + w * 7, y, w * 3, kKeyH, c, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
     void searchBox(const View& v, float y, bool here) {
@@ -1055,8 +1055,10 @@ private:
         if (category(r)) {
             if (here) { box(16,y+2,kW-32,54,12,rgb(kText,.11f)); needle(18,y+29,24); }
             glyph(r.kind == Kind::AllSongs ? kLibrary : r.kind == Kind::Albums ? kDisc : r.kind == Kind::Artists ? kPeople : kList,icon26,60,y+29,rgb(here ? accent : kDim));
-            text(r.title,bold26,104,y,244,58,rgb(kText));
-            text(r.sub,small19,350,y,84,58,rgb(kDim),DWRITE_TEXT_ALIGNMENT_TRAILING);
+            const float subWidth = std::clamp(widthOf(r.sub, small19) + 12.f, 84.f, 190.f);
+            const float subLeft = 434.f - subWidth;
+            text(r.title,bold26,104,y,subLeft-116.f,58,rgb(kText));
+            text(r.sub,small19,subLeft,y,subWidth,58,rgb(kDim),DWRITE_TEXT_ALIGNMENT_TRAILING);
             glyph(kChevron,icon18,466,y+29,rgb(kFaint));
             return;
         }
@@ -1071,7 +1073,7 @@ private:
             if (b) target->DrawTextLayout(Point2F(kSide, y + 16 + h1), b.Get(), ink.Get());
             return;
         }
-        if (r.kind == Kind::Setting) { setting(r, y, here, m); return; }
+        if (r.kind == Kind::Setting) { setting(r, y, here, v); return; }
         if (r.kind == Kind::SearchBox) { searchBox(v, y, here); return; }
         if (here) {
             box(16, y + 2, kW - 32, kRowH - 4, 14, rgb(kText,.105f));
@@ -1156,7 +1158,8 @@ private:
     }
 
     // A setting: its name, and a switch or its value. The picked one shows the way left and right.
-    void setting(const Row& r, float y, bool here, const Model& m) {
+    void setting(const Row& r, float y, bool here, const View& v) {
+        const auto& m = v.model;
         const Setting* s = settingOf(m, r.id);
         if (!s) return;
         const float cy = y + kSettingH / 2, right = kW - kSide;
@@ -1169,10 +1172,11 @@ private:
             box(right - 48, cy - 14, 48, 28, 14, s->on ? rgb(accent) : rgb(kText, .16f));
             box(s->on ? right - 24 : right - 44, cy - 10, 20, 20, 10, s->on ? rgb(kBase) : rgb(kDim));
         } else {
-            const bool folder = s->kind == Setting::Kind::Folder;
-            const float most = 232, w = std::min(most, widthOf(s->value, small19) + 2), side = here || folder ? 26.f : 0.f;
+            const bool folder = s->kind == Setting::Kind::Folder || s->kind == Setting::Kind::Text;
+            const auto& value = v.editingSetting == r.id ? v.settingText : s->value;
+            const float most = 232, w = std::min(most, widthOf(value, small19) + 2), side = here || folder ? 26.f : 0.f;
             if (side) glyph(kChevron, icon18, right - 8, cy, here ? rgb(accent) : rgb(kDim));
-            text(s->value, small19, right - side - w, y, w, kSettingH, here ? rgb(kText) : rgb(kDim), DWRITE_TEXT_ALIGNMENT_TRAILING);
+            text(value, small19, right - side - w, y, w, kSettingH, here ? rgb(kText) : rgb(kDim), DWRITE_TEXT_ALIGNMENT_TRAILING);
             if (here && !folder) glyph(kBack, icon18, right - side - w - 18, cy, rgb(accent));
             taken = side + w + (here && !folder ? 36.f : 12.f);
         }
@@ -1242,11 +1246,14 @@ void Screen::openTab(Tab tab) {
     view.focusCol = 2;
     view.fast = false;
     view.keys = view.typed = view.jump = false;
+    view.editingSetting = -1;
+    view.settingText.clear();
     if (view.library.size() > 1) view.library.resize(1);
     view.settings.clear();
 }
 void Screen::turnTab(int dir) {
     std::lock_guard<std::mutex> g(lock);
+    if (view.editingSetting >= 0) { view.editingSetting = -1; view.settingText.clear(); view.keys = view.typed = false; }
     view.tab = Tab((int(view.tab) + dir + kTabs) % kTabs);
     view.fast = false;
 }
@@ -1332,10 +1339,11 @@ bool Screen::onRow(Kind kind) const {
     const auto& l = view.library.back();
     return l.rows && l.at >= 0 && l.at < int(l.rows->size()) && (*l.rows)[l.at].kind == kind;
 }
-bool Screen::writing() const { return onRow(Kind::SearchBox) || (view.keys && view.tab == Tab::Library && !view.library.empty() && view.library.back().search); }
+bool Screen::writing() const { return view.editingSetting >= 0 || onRow(Kind::SearchBox) || (view.keys && view.tab == Tab::Library && !view.library.empty() && view.library.back().search); }
 bool Screen::typing() { std::lock_guard<std::mutex> g(lock); return writing() || onRow(Kind::PhoneKeys); }
 void Screen::add(const std::wstring& text) {
-    for (wchar_t c : text) if (c >= 32 && view.query.size() < kLongestQuery && !(c == L' ' && view.query.empty())) view.query += c;
+    auto& buffer = view.editingSetting >= 0 ? view.settingText : view.query;
+    for (wchar_t c : text) if (c >= 32 && buffer.size() < kLongestQuery && !(c == L' ' && buffer.empty())) buffer += c;
 }
 void Screen::type(const std::wstring& text) {
     std::lock_guard<std::mutex> g(lock);
@@ -1343,7 +1351,7 @@ void Screen::type(const std::wstring& text) {
     if (!writing()) return;
     add(text);
     view.typed = true;
-    showSearch();
+    if (view.editingSetting < 0) showSearch();
 }
 std::wstring Screen::picked() {
     std::lock_guard<std::mutex> g(lock);
@@ -1502,14 +1510,25 @@ bool Screen::key(Key k, bool repeating, Action& action, bool pad) {
         if (v.tab == Tab::Queue && v.queue.rows) v.queue.at = firstPick(*v.queue.rows);
     };
     if (writing()) {
+        auto& buffer = v.editingSetting >= 0 ? v.settingText : v.query;
+        const bool editing = v.editingSetting >= 0;
         const auto erase = [&] {
-            if (v.query.empty()) return;
-            v.query.pop_back();
-            if (!v.query.empty() && IS_HIGH_SURROGATE(v.query.back())) v.query.pop_back();
+            if (buffer.empty()) return;
+            buffer.pop_back();
+            if (!buffer.empty() && IS_HIGH_SURROGATE(buffer.back())) buffer.pop_back();
         };
         const auto go = [&] {
-            while (!v.query.empty() && v.query.back() == L' ') v.query.pop_back();
-            if (v.query.empty()) return;
+            while (!buffer.empty() && buffer.back() == L' ') buffer.pop_back();
+            if (editing) {
+                action.act = Act::SetText;
+                action.id = v.editingSetting;
+                action.exe = buffer;
+                v.editingSetting = -1;
+                v.keys = v.typed = false;
+                v.settingText.clear();
+                return;
+            }
+            if (buffer.empty()) return;
             v.keys = false;
             v.jump = true;
             v.library.back().at = 0;
@@ -1517,7 +1536,7 @@ bool Screen::key(Key k, bool repeating, Action& action, bool pad) {
             action.exe = v.query;
             action.id = v.kind;
         };
-        if (!v.keys && (k == Key::Left || k == Key::Right)) {   // songs, videos, albums...
+        if (!editing && !v.keys && (k == Key::Left || k == Key::Right)) {   // songs, videos, albums...
             const int next = std::clamp(v.kind + (k == Key::Left ? -1 : 1), 0, 4);
             if (repeating || next == v.kind) return true;
             v.kind = next;
@@ -1525,7 +1544,7 @@ bool Screen::key(Key k, bool repeating, Action& action, bool pad) {
             if (!v.query.empty()) { action.act = Act::Search; action.exe = v.query; action.id = v.kind; }
             return true;
         }
-        if (k == Key::Back && !pad && (!v.query.empty() || repeating)) { erase(); showSearch(); return true; }   // the keyboard's Backspace
+        if (k == Key::Back && !pad && (!buffer.empty() || repeating)) { erase(); if (!editing) showSearch(); return true; }   // the keyboard's Backspace
         if (k == Key::Ok && !pad && (!v.keys || v.typed)) { if (!repeating) go(); return true; }
         if (v.keys) {
             if (k != Key::Back) v.typed = false;
@@ -1541,14 +1560,17 @@ bool Screen::key(Key k, bool repeating, Action& action, bool pad) {
                     if (v.keyRow == 3) v.keyCol = v.keyCol < 4 ? 0 : v.keyCol < 7 ? 1 : 2;
                     v.keyRow = std::min(4, v.keyRow + 1);
                     break;
-                case Key::Back: v.keys = false; break;
+                case Key::Back:
+                    v.keys = false;
+                    if (editing) { v.editingSetting = -1; v.settingText.clear(); v.typed = false; }
+                    break;
                 case Key::Ok:
                     if (repeating) break;
                     if (v.keyRow < 4) add(std::wstring(1, kKeys[v.keyRow][v.keyCol]));
                     else if (v.keyCol == 0) add(L" ");
                     else if (v.keyCol == 1) erase();
                     else go();
-                    showSearch();
+                    if (!editing) showSearch();
                     break;
             }
             return true;
@@ -1597,7 +1619,7 @@ bool Screen::key(Key k, bool repeating, Action& action, bool pad) {
         const List& l = v.settings.back();
         if (!l.rows || l.at < 0 || l.at >= int(l.rows->size()) || (*l.rows)[l.at].kind != Kind::Setting) return true;
         const Setting* s = settingOf(m, (*l.rows)[l.at].id);
-        if (!s || s->kind == Setting::Kind::Folder || (repeating && s->kind == Setting::Kind::Switch)) return true;
+        if (!s || s->kind == Setting::Kind::Folder || s->kind == Setting::Kind::Text || (repeating && s->kind == Setting::Kind::Switch)) return true;
         action.act = Act::Set;
         action.id = s->id;
         action.dir = k == Key::Left ? -1 : 1;
@@ -1663,6 +1685,15 @@ bool Screen::key(Key k, bool repeating, Action& action, bool pad) {
         case Kind::Setting: {
             const Setting* s = settingOf(m, r.id);
             if (s && s->kind == Setting::Kind::Folder) { openFolder(m.folderPath.empty() ? L"PC" : m.folderPath, action); break; }
+            if (s && s->kind == Setting::Kind::Text) {
+                v.editingSetting = s->id;
+                v.settingText = s->value;
+                v.keys = true;
+                v.typed = false;
+                v.keyRow = 1;
+                v.keyCol = 0;
+                break;
+            }
             action.act = Act::Set;
             action.id = r.id;
             break;

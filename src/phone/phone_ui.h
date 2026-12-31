@@ -59,7 +59,7 @@ struct Download {
 
 // One setting on a settings page. The add-on names them, and does what a press asks for.
 struct Setting {
-    enum class Kind { Switch, Value, Folder };
+    enum class Kind { Switch, Value, Folder, Text };
     int id = 0, page = 0;
     Kind kind = Kind::Switch;
     std::wstring title, value;
@@ -124,7 +124,7 @@ struct Model {
     std::wstring app;             // the app picked by hand ("" when following)
 };
 
-enum class Act { None, Toggle, Next, Previous, Quieter, Louder, Mute, Shuffle, Repeat, Boombox, OnPhone, OnBoombox, PlaySong, PlayQueued, UseLocal, UseAny, UseApp, Paste, Download, Set, Browse, UseFolder, PastePath, Seek, PasteList, Search, PlayHit, SaveHit, PasteText, OpenPage, PlayPage, SavePage, ForgetPast };
+enum class Act { None, Toggle, Next, Previous, Quieter, Louder, Mute, Shuffle, Repeat, Boombox, OnPhone, OnBoombox, PlaySong, PlayQueued, UseLocal, UseAny, UseApp, Paste, Download, Set, SetText, Browse, UseFolder, PastePath, Seek, PasteList, Search, PlayHit, SaveHit, PasteText, OpenPage, PlayPage, SavePage, ForgetPast };
 struct Action {
     Act act = Act::None;
     int id = -1;                  // Search: kKinds; PlaySong: the song, or -1 for the first of the scope; PlayQueued: the song; Download: which
@@ -174,6 +174,8 @@ struct View {
     List queue, sources;
     std::vector<List> settings;       // over Apps: the pages, a page, then the folders opened
     std::wstring query;               // being typed
+    int editingSetting = -1;
+    std::wstring settingText;
     int kind = 0;                     // of what is searched: kKinds
     bool jump = false;                // on to the first result when it comes
     bool keys = false;                // the phone's own keyboard is on the screen
