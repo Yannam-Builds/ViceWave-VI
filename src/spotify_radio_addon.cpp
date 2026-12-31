@@ -3432,21 +3432,42 @@ void onlineTick() {
 void keepDownloads() {
     static std::string kept;
     static std::wstring file;
+    static std::shared_ptr<const std::string> loaded;
+    static bool requested = false, restored = false;
     static double nextAt = 0;
     if (g_libraryData.empty() || g_clock < nextAt) return;
     nextAt = g_clock + 1;
-    if (file.empty()) {
-        file = g_libraryData + L"\\downloads.txt";
-        if (FILE* f = nullptr; !_wfopen_s(&f, file.c_str(), L"rb") && f) {
-            char text[16384];
-            for (size_t n; kept.size() < (4u << 20) && (n = fread(text, 1, sizeof text, f)) > 0;) kept.append(text, n);
-            fclose(f);
-            if (!kept.empty()) { downloads::restore(kept); logInfo("vicewave: downloads from last time go on"); }
-        }
+    if (file.empty()) file = g_libraryData + L"\\downloads.txt";
+    if (!requested) {
+        const auto path = file;
+        requested = download_io::post([path] {
+            std::string text;
+            if (FILE* f = nullptr; !_wfopen_s(&f, path.c_str(), L"rb") && f) {
+                char buf[16384];
+                for (size_t n; text.size() < (4u << 20) && (n = fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+                fclose(f);
+            }
+            std::shared_ptr<const std::string> result = std::make_shared<const std::string>(std::move(text));
+            std::atomic_store(&loaded, result);
+        });
+        return;
+    }
+    if (!restored) {
+        const auto data = std::atomic_load(&loaded);
+        if (!data) return;
+        kept = *data;
+        restored = true;
+        if (!kept.empty()) { downloads::restore(kept); logInfo("vicewave: downloads from last time go on"); }
     }
     const auto now = downloads::unfinished();
     if (now == kept) return;
-    if (FILE* f = nullptr; !_wfopen_s(&f, file.c_str(), L"wb") && f) { fwrite(now.data(), 1, now.size(), f); fclose(f); kept = now; }
+    const auto path = file;
+    if (download_io::post([path, now] {
+        if (FILE* f = nullptr; !_wfopen_s(&f, path.c_str(), L"wb") && f) {
+            fwrite(now.data(), 1, now.size(), f);
+            fclose(f);
+        }
+    })) kept = now;
 }
 // The search's own work, every frame.
 void hitTick() {
@@ -3693,6 +3714,7 @@ void shutDown() {
     native_listening::observe(false);
     game_radio::set(false, false, 0);
     online_import::cancel();
+    download_io::stop();
     youtube::stop();
     g_hit = {};
     if (auto* left = downloads::find(downloads::running)) { left->state = downloads::State::Waiting; left->percent = -1; }
