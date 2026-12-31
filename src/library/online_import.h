@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <cstdarg>
 #include <atomic>
 #include <memory>
 #include "download_io.h"
@@ -27,66 +26,12 @@ inline int saved = 0, missed = 0;     // of a playlist's songs, once it has ende
 inline bool paused = false;           // YouTube stopped answering partway through a playlist: the rest is for later
 inline std::wstring logPath;          // %TEMP%\ViceWave-import.log: the tool's whole output, kept for the last run
 
-// Small, bounded event log. Never include URLs, commands, cookie paths or song titles.
-inline void diagnosticSync(const char* event, const char* format, ...) {
-    wchar_t temp[MAX_PATH + 1]{};
-    const DWORD n = GetTempPathW(MAX_PATH + 1, temp);
-    if (!n || n > MAX_PATH) return;
-    const auto path = std::wstring(temp) + L"ViceWave-download-diagnostics.log";
-    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;
-    LARGE_INTEGER size{};
-    if (GetFileSizeEx(file, &size) && size.QuadPart > 1024 * 1024) {
-        CloseHandle(file);
-        file = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) return;
-    }
-    char details[240]{};
-    va_list args;
-    va_start(args, format);
-    vsnprintf(details, sizeof details, format, args);
-    va_end(args);
-    SYSTEMTIME now{};
-    GetLocalTime(&now);
-    char line[384]{};
-    const int count = snprintf(line, sizeof line, "%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu %s %s\r\n",
-        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
-        GetCurrentProcessId(), GetCurrentThreadId(), event, details);
-    if (count > 0) {
-        DWORD written = 0;
-        WriteFile(file, line, static_cast<DWORD>(std::min<int>(count, sizeof line - 1)), &written, nullptr);
-    }
-    CloseHandle(file);
-}
-inline void diagnostic(const char* event, const char* format, ...) {
-    char details[240]{};
-    va_list args;
-    va_start(args, format);
-    vsnprintf(details, sizeof details, format, args);
-    va_end(args);
-    const std::string name(event), text(details);
-    download_io::post([name, text] { diagnosticSync(name.c_str(), "%s", text.c_str()); });
-}
-
 struct TailSnapshot { unsigned generation; std::string text; };
 inline std::shared_ptr<const TailSnapshot> tailSnapshot;
 inline std::atomic<bool> tailPending{false};
 inline unsigned tailGeneration = 0; // script thread only
 inline ULONGLONG tailNext = 0;
 inline void resetTail() { ++tailGeneration; tailNext = 0; }
-
-inline int diagnosticSong = -1, diagnosticBucket = -1;
-inline ULONGLONG diagnosticStart = 0;
-inline void diagnosticProgress(int song, int total, int percent) {
-    const int bucket = percent / 25;
-    if (song == diagnosticSong && bucket == diagnosticBucket) return;
-    diagnosticSong = song;
-    diagnosticBucket = bucket;
-    diagnostic("progress", "song=%d total=%d percent=%d elapsed_ms=%llu", song, total, percent,
-        static_cast<unsigned long long>(GetTickCount64() - diagnosticStart));
-}
 
 inline bool supportedUrl(const std::wstring& url) {
     constexpr wchar_t scheme[] = L"https://";
@@ -170,15 +115,10 @@ inline void launch(const std::wstring& binary, std::wstring& command, const std:
                    const char* notice, const char* failureText) {
     failure = failureText;
     resetTail();
-    diagnosticStart = GetTickCount64();
-    diagnosticSong = diagnosticBucket = -1;
-    diagnostic("worker_launch", "playlist=%d", wholeList ? 1 : 0);
     job = CreateJobObjectW(nullptr, nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
     limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit)) {
-        const DWORD error = GetLastError();
-        diagnostic("worker_setup_failed", "win32=%lu", error);
         closeHandles();
         message = "Could not set up the download worker.";
         return;
@@ -210,27 +150,22 @@ inline void launch(const std::wstring& binary, std::wstring& command, const std:
     const BOOL started = CreateProcessW(binary.c_str(), command.data(), nullptr, nullptr, startup.lpAttributeList != nullptr,
             CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, folder.c_str(),
             &startup.StartupInfo, &child);
-    const DWORD startError = started ? ERROR_SUCCESS : GetLastError();
     if (startup.lpAttributeList) DeleteProcThreadAttributeList(startup.lpAttributeList);
     if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
     if (!started) {
-        diagnostic("process_start_failed", "win32=%lu", startError);
         closeHandles();
         message = "Could not start the import tool.";
         return;
     }
     process = child.hProcess;
     const bool running = AssignProcessToJobObject(job, process) && ResumeThread(child.hThread) != DWORD(-1);
-    const DWORD resumeError = running ? ERROR_SUCCESS : GetLastError();
     CloseHandle(child.hThread);
     if (!running) {
-        diagnostic("worker_resume_failed", "win32=%lu", resumeError);
         TerminateProcess(process, 1);
         closeHandles();
         message = "Could not start the download worker.";
         return;
     }
-    diagnostic("worker_started", "child_pid=%lu", child.dwProcessId);
     message = notice;
 }
 
@@ -612,11 +547,9 @@ inline bool poll() {
         why = refusal(logTail());
         if (!why) return false;
         paused = true;
-        diagnostic("worker_paused", "reason=refusal elapsed_ms=%llu", static_cast<unsigned long long>(now - diagnosticStart));
         if (job) TerminateJobObject(job, 1);
     } else {
         GetExitCodeProcess(process, &code);
-        diagnostic("worker_exit", "code=%lu elapsed_ms=%llu", code, static_cast<unsigned long long>(GetTickCount64() - diagnosticStart));
     }
     auto result = std::make_shared<Completion>();
     const auto path = logPath;
@@ -634,7 +567,6 @@ inline void cancel() {
     completing.reset();
     completionRefusal = nullptr;
     if (!process) return;
-    diagnostic("worker_cancel", "elapsed_ms=%llu", static_cast<unsigned long long>(GetTickCount64() - diagnosticStart));
     closeHandles();
     message = "Download cancelled.";
 }

@@ -194,7 +194,6 @@ inline void readProgress(const std::string& tail, Item& item) {
         if (part[3] != "NA") item.list = text(part[3]);
     }
     item.title = text(part[4]);
-    online_import::diagnosticProgress(item.at, item.of, item.percent);
 }
 inline std::wstring words(const char* text) {
     std::wstring out;
