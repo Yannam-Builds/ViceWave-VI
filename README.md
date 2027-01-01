@@ -115,6 +115,46 @@ Something not working, installing by hand, or uninstalling? See [troubleshooting
 - **Controller and keyboard shortcuts** in and out of the radio wheel.
 - **Offline Mode** that keeps ViceWave off the internet.
 
+## Controls
+
+### In the radio wheel
+
+Open the wheel and select **Vice Spotify**.
+
+| Action | Keyboard | Xbox | PlayStation |
+| --- | --- | --- | --- |
+| Play / pause | Pause | — | — |
+| Previous / next track | Home / End | X / B | Square / Circle |
+| Seek back / forward | U / O | LT / RT | L2 / R2 |
+| Volume down / up | `-` / `=` | — | — |
+| Cycle radio volume | — | Y | Triangle |
+| Previous / next source | Page Up / Page Down | — | — |
+
+**Radio Volume** cycles High → Medium → Low. **Volume** adjusts the music source. Turn on **Controls Panel** in the **Radio Wheel** settings to show button prompts.
+
+### While the radio wheel is closed
+
+Turn on **Shortcuts → Keyboard Shortcuts** and hold **Ctrl + Alt**. On a controller, hold the **right stick click** (Xbox RS or PlayStation R3). **Stick Shortcuts** are enabled by default.
+
+| Action | Keyboard with Ctrl + Alt | Xbox with RS held | PlayStation with R3 held |
+| --- | --- | --- | --- |
+| Play / pause | Space | — | — |
+| Previous / next track | Left / Right | X / B | Square / Circle |
+| Volume down / up | Down / Up | — | — |
+| Cycle radio volume | — | A | Cross |
+| Seek back / forward 10 seconds in Local Files | Page Up / Page Down | — | — |
+| Toggle repeat in Local Files | R | — | — |
+
+### In the phone app
+
+| Action | Keyboard | Xbox | PlayStation |
+| --- | --- | --- | --- |
+| Move | Arrow keys | D-pad | D-pad |
+| Select | Enter | A | Cross |
+| Back | Backspace | B | Circle |
+
+See the [controls guide](docs/guide.md#controls) for more.
+
 ## Documentation
 
 | Page | What's in it |
