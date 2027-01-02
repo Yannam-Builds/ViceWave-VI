@@ -32,6 +32,7 @@
 #include "player.h"
 #include "loudness.h"
 #include "song_info.h"
+#include "embedded_art.h"
 #include "synced_lyrics.h"
 
 #define STB_VORBIS_HEADER_ONLY
@@ -734,7 +735,8 @@ public:
             s.modified = f.modified;
             s.lyricsAt = lyricsAt;
             readTags(s);   // outside the lock: tags can be slow on big folders
-            s.cover = coverBeside(s.path);
+            s.cover = embedded_art::extract(s.path, data, s.size, s.modified);
+            if (s.cover.empty()) s.cover = coverBeside(s.path);
             if (const auto id = song_info::videoId(s.path); !id.empty()) {
                 if (const auto k = youtube.find(id); k != youtube.end()) nameFromYouTube(s, k->second);
                 if (const auto file = song_info::coverFile(data, id); s.cover.empty() && song_info::exists(file)) s.cover = file;

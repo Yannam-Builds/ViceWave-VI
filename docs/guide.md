@@ -137,7 +137,7 @@ If downloads stop working, YouTube has usually changed something. Run setup agai
 
 If YouTube asks for a sign-in (a bot check or an age-restricted video), open **Manage > YouTube sign-in** in the Windows app, or run **YouTube Sign-in.bat**. Chrome and Edge lock their cookies, so sign in with Firefox, or save a youtube.com cookies file. A spare Google account is safer.
 
-**Import Playlist** (experimental) downloads a playlist, up to 2,000 songs (**Playlist Track Limit** sets fewer). Songs already in the `Online` folder are skipped, so importing the same playlist again goes on where it stopped. YouTube limits how many songs you can fetch in an hour: when it says stop, ViceWave stops too and tells you. Go on about an hour later with the same link. 2,000 songs take hours and several GB.
+**Import Playlist** (experimental) downloads a playlist into a folder named after the playlist, up to 2,000 songs (**Playlist Track Limit** sets fewer). When resuming, ViceWave skips video IDs already present directly in the configured download folder or the legacy `Online` folder. Those files stay where they are. Existing files with the same name in the playlist folder are also skipped. YouTube limits how many songs you can fetch in an hour: when it says stop, ViceWave stops too and tells you. Go on about an hour later with the same link. 2,000 songs take hours and several GB.
 
 ## Audio routing
 
